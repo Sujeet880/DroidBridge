@@ -32,7 +32,6 @@ import com.droidbridge.android.model.RemoteFolderPlaceholder
 import com.droidbridge.android.ui.BrowseMacUiState
 import com.droidbridge.android.ui.components.DeviceCard
 import com.droidbridge.android.ui.components.EmptyStateView
-import com.droidbridge.android.ui.components.SimulatedBadge
 
 @Composable
 fun BrowseMacScreen(
@@ -87,7 +86,6 @@ fun BrowseMacScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            SimulatedBadge(label = "Phase 3 Placeholder")
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(

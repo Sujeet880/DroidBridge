@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -36,7 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -45,54 +45,36 @@ import androidx.compose.ui.unit.dp
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.model.MacDevice
+import com.droidbridge.android.model.PeerAuthStatus
 import com.droidbridge.android.model.TransferDirection
 import com.droidbridge.android.model.TransferRecord
 import com.droidbridge.android.model.TransferStatus
 import com.droidbridge.android.model.formatFileSize
-
-@Composable
-fun SimulatedBadge(
-    modifier: Modifier = Modifier,
-    label: String = "Simulated",
-) {
-    Surface(
-        modifier = modifier,
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        shape = RoundedCornerShape(6.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
-}
+import com.droidbridge.android.ui.theme.DroidBridgeSpacing
+import com.droidbridge.android.ui.theme.DroidBridgeTheme
+import com.droidbridge.android.ui.theme.TabularNumeralStyle
 
 @Composable
 fun ConnectionIndicator(
     state: DeviceConnectionState,
+    statusLabel: String? = null,
+    authStatus: PeerAuthStatus? = null,
     modifier: Modifier = Modifier,
 ) {
-    val (dotColor, textColor, label) = when (state) {
-        DeviceConnectionState.CONNECTED -> Triple(
-            Color(0xFF16A34A),
-            MaterialTheme.colorScheme.tertiary,
-            "Connected",
-        )
-        DeviceConnectionState.CONNECTING -> Triple(
-            Color(0xFFD97706),
-            MaterialTheme.colorScheme.primary,
-            "Connecting…",
-        )
-        DeviceConnectionState.DISCONNECTED -> Triple(
-            MaterialTheme.colorScheme.outline,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "Disconnected",
-        )
+    val colors = DroidBridgeTheme.colors
+    val (dotColor, textColor, defaultLabel) = when (authStatus) {
+        PeerAuthStatus.AUTHENTICATED -> Triple(colors.success, colors.success, "Connected")
+        PeerAuthStatus.PAIRING -> Triple(colors.warning, colors.warning, "Connecting…")
+        PeerAuthStatus.AUTH_REJECTED -> Triple(colors.error, colors.error, "Pairing required")
+        PeerAuthStatus.CERT_MISMATCH -> Triple(colors.error, colors.error, "Verification failed")
+        PeerAuthStatus.UNAVAILABLE -> Triple(colors.tertiaryText, colors.secondaryText, "Offline")
+        PeerAuthStatus.TRUSTED_OFFLINE -> Triple(colors.tertiaryText, colors.secondaryText, "Offline")
+        PeerAuthStatus.UNPAIRED_DISCOVERED -> Triple(colors.mutedGold, colors.mutedGold, "Available")
+        null -> when (state) {
+            DeviceConnectionState.CONNECTED -> Triple(colors.success, colors.success, "Connected")
+            DeviceConnectionState.CONNECTING -> Triple(colors.warning, colors.warning, "Connecting…")
+            DeviceConnectionState.DISCONNECTED -> Triple(colors.tertiaryText, colors.secondaryText, "Offline")
+        }
     }
 
     Row(
@@ -107,9 +89,8 @@ fun ConnectionIndicator(
                 .background(dotColor),
         )
         Text(
-            text = label,
+            text = statusLabel?.takeIf { it.isNotBlank() } ?: defaultLabel,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
             color = textColor,
         )
     }
@@ -123,44 +104,33 @@ fun DeviceCard(
     modifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
+    val colors = DroidBridgeTheme.colors
     val border = if (isSelected) {
-        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        BorderStroke(1.5.dp, colors.primaryAccent)
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+        BorderStroke(1.dp, colors.border)
     }
 
-    val containerColor = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
+    val containerColor = if (isSelected) colors.selectedSurface else colors.surface
 
     val content: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(DroidBridgeSpacing.standard),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
         ) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-                modifier = Modifier.size(42.dp),
+                shape = MaterialTheme.shapes.small,
+                color = if (isSelected) colors.elevatedSurface else colors.navigationSurface,
+                modifier = Modifier.size(44.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Outlined.LaptopMac,
                         contentDescription = null,
-                        tint = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = if (isSelected) colors.primaryAccent else colors.secondaryText,
                     )
                 }
             }
@@ -169,28 +139,16 @@ fun DeviceCard(
                 Text(
                     text = device.name,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${device.modelLabel} • ${device.osVersion}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Spacer(modifier = Modifier.height(DroidBridgeSpacing.compact))
+                ConnectionIndicator(
+                    state = device.connectionState,
+                    statusLabel = device.lastSeenLabel,
+                    authStatus = device.authStatus,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ConnectionIndicator(state = device.connectionState)
-                    if (device.isSimulated) {
-                        SimulatedBadge()
-                    }
-                }
             }
 
             if (trailingContent != null) {
@@ -203,7 +161,7 @@ fun DeviceCard(
         Card(
             onClick = onClick,
             modifier = modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
+            shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = containerColor),
             border = border,
         ) {
@@ -212,7 +170,7 @@ fun DeviceCard(
     } else {
         Card(
             modifier = modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
+            shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(containerColor = containerColor),
             border = border,
         ) {
@@ -228,57 +186,49 @@ fun TransferProgressCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = DroidBridgeTheme.colors
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.border),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(DroidBridgeSpacing.standard)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Text(
+                    text = transfer.fileName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.primaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = transfer.fileName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (transfer.isSimulated) {
-                        SimulatedBadge()
-                    }
-                }
+                )
 
                 if (transfer.status == TransferStatus.IN_PROGRESS) {
                     TextButton(onClick = onCancel) {
-                        Text("Cancel")
+                        Text("Cancel", color = colors.primaryAccent)
                     }
                 } else {
                     TextButton(onClick = onDismiss) {
-                        Text("Dismiss")
+                        Text("Dismiss", color = colors.primaryAccent)
                     }
                 }
             }
 
             val directionText = if (transfer.direction == TransferDirection.SENT) {
-                "To: ${transfer.deviceName}"
+                "To ${transfer.deviceName}"
             } else {
-                "From: ${transfer.deviceName}"
+                "From ${transfer.deviceName}"
             }
 
             Text(
                 text = directionText,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.secondaryText,
             )
 
             Spacer(modifier = Modifier.height(10.dp))
@@ -287,6 +237,8 @@ fun TransferProgressCard(
             if (fraction != null) {
                 LinearProgressIndicator(
                     progress = { fraction },
+                    color = colors.primaryAccent,
+                    trackColor = colors.progressTrack,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)
@@ -294,6 +246,8 @@ fun TransferProgressCard(
                 )
             } else {
                 LinearProgressIndicator(
+                    color = colors.primaryAccent,
+                    trackColor = colors.progressTrack,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)
@@ -301,7 +255,7 @@ fun TransferProgressCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(DroidBridgeSpacing.related))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -309,17 +263,13 @@ fun TransferProgressCard(
             ) {
                 Text(
                     text = "${formatFileSize(transfer.transferredBytes)} / ${formatFileSize(transfer.totalBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                    color = colors.secondaryText,
                 )
                 Text(
                     text = transfer.speedLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (transfer.status == TransferStatus.CANCELLED) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                    color = if (transfer.status == TransferStatus.CANCELLED) colors.error else colors.secondaryText,
                 )
             }
         }
@@ -331,6 +281,7 @@ fun HistoryRow(
     record: TransferRecord,
     modifier: Modifier = Modifier,
 ) {
+    val colors = DroidBridgeTheme.colors
     val directionIcon = if (record.direction == TransferDirection.SENT) {
         Icons.Outlined.ArrowUpward
     } else {
@@ -339,51 +290,35 @@ fun HistoryRow(
     val directionLabel = if (record.direction == TransferDirection.SENT) "Sent" else "Received"
 
     val (statusIcon, statusColor, statusLabel) = when (record.status) {
-        TransferStatus.COMPLETED -> Triple(
-            Icons.Outlined.CheckCircle,
-            MaterialTheme.colorScheme.tertiary,
-            "Completed",
-        )
-        TransferStatus.FAILED -> Triple(
-            Icons.Outlined.ErrorOutline,
-            MaterialTheme.colorScheme.error,
-            "Failed",
-        )
-        TransferStatus.CANCELLED -> Triple(
-            Icons.Outlined.Cancel,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "Cancelled",
-        )
-        TransferStatus.IN_PROGRESS -> Triple(
-            Icons.Outlined.ArrowUpward,
-            MaterialTheme.colorScheme.primary,
-            "In progress",
-        )
+        TransferStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, colors.success, "Completed")
+        TransferStatus.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.error, "Failed")
+        TransferStatus.CANCELLED -> Triple(Icons.Outlined.Cancel, colors.secondaryText, "Cancelled")
+        TransferStatus.IN_PROGRESS -> Triple(Icons.Outlined.ArrowUpward, colors.primaryAccent, "In progress")
     }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.border),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
         ) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.small,
+                color = colors.elevatedSurface,
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = directionIcon,
                         contentDescription = directionLabel,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.secondaryText,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -394,14 +329,15 @@ fun HistoryRow(
                     text = record.fileName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
+                    color = colors.primaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "$directionLabel • ${formatFileSize(record.sizeBytes)} • ${record.deviceName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                    color = colors.secondaryText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -409,7 +345,7 @@ fun HistoryRow(
                 Text(
                     text = record.timestampLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.tertiaryText,
                 )
             }
 
@@ -440,40 +376,42 @@ fun EmptyStateView(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
+    val colors = DroidBridgeTheme.colors
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.border),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = DroidBridgeSpacing.section, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(40.dp),
+                tint = colors.secondaryText,
+                modifier = Modifier.size(36.dp),
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(DroidBridgeSpacing.component))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                color = colors.primaryText,
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.secondaryText,
                 textAlign = TextAlign.Center,
             )
             if (actionLabel != null && onAction != null) {
-                Spacer(modifier = Modifier.height(16.dp))
-                SecondaryActionButton(
+                Spacer(modifier = Modifier.height(DroidBridgeSpacing.standard))
+                PrimaryActionButton(
                     label = actionLabel,
                     onClick = onAction,
                 )
@@ -490,15 +428,22 @@ fun PrimaryActionButton(
     enabled: Boolean = true,
     icon: ImageVector? = null,
 ) {
+    val colors = DroidBridgeTheme.colors
     Button(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = colors.primaryAccent,
+            contentColor = colors.onPrimary,
+            disabledContainerColor = colors.disabledSurface,
+            disabledContentColor = colors.disabledText,
+        ),
     ) {
         if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(DroidBridgeSpacing.related))
         }
         Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -512,15 +457,21 @@ fun SecondaryActionButton(
     enabled: Boolean = true,
     icon: ImageVector? = null,
 ) {
+    val colors = DroidBridgeTheme.colors
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
+        border = BorderStroke(1.dp, if (enabled) colors.border else colors.disabledSurface),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = colors.primaryText,
+            disabledContentColor = colors.disabledText,
+        ),
     ) {
         if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(DroidBridgeSpacing.related))
         }
         Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

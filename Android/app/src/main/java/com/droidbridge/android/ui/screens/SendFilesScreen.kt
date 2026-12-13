@@ -44,7 +44,6 @@ import com.droidbridge.android.ui.components.ConnectionIndicator
 import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
-import com.droidbridge.android.ui.components.SimulatedBadge
 
 @Composable
 fun SendFilesScreen(
@@ -107,7 +106,6 @@ fun SendFilesScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                SimulatedBadge()
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             ConnectionIndicator(state = device.connectionState)

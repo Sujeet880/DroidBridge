@@ -53,6 +53,8 @@ import com.droidbridge.android.network.protocol.ProtocolJsonParser
 import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
+import com.droidbridge.android.ui.theme.DroidBridgeSpacing
+import com.droidbridge.android.ui.theme.DroidBridgeTheme
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -132,14 +134,14 @@ fun QrPairingScreen(
         when (val state = scanState) {
             QrScanUiState.Scanning -> {
                 Text(
-                    text = "Scan the QR code in DroidBridge on your MacBook",
+                    text = "Scan your Mac's pairing code",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    color = DroidBridgeTheme.colors.primaryText,
                 )
                 Text(
-                    text = "Uses pinned TLS over your local Wi-Fi network. Approval is required on your MacBook.",
+                    text = "Point your camera at the QR code shown in DroidBridge on your Mac.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = DroidBridgeTheme.colors.secondaryText,
                 )
 
                 val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -244,24 +246,24 @@ fun QrPairingScreen(
             is QrScanUiState.Pairing -> {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.large,
+                    color = DroidBridgeTheme.colors.surface,
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.padding(DroidBridgeSpacing.section),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
                     ) {
-                        CircularProgressIndicator()
+                        CircularProgressIndicator(color = DroidBridgeTheme.colors.primaryAccent)
                         Text(
-                            text = "Pairing with ${state.macName}…",
+                            text = "Connecting securely…",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            color = DroidBridgeTheme.colors.primaryText,
                         )
                         Text(
-                            text = "Confirm the pairing request on your MacBook.",
+                            text = "Approve pairing on ${state.macName}.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = DroidBridgeTheme.colors.secondaryText,
                             textAlign = TextAlign.Center,
                         )
                     }
@@ -271,28 +273,32 @@ fun QrPairingScreen(
             is QrScanUiState.Paired -> {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.large,
+                    color = DroidBridgeTheme.colors.selectedSurface,
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.padding(DroidBridgeSpacing.section),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CheckCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            tint = DroidBridgeTheme.colors.success,
                         )
                         Text(
-                            text = "Paired with ${state.macName}",
+                            text = "Device connected",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            color = DroidBridgeTheme.colors.primaryText,
+                        )
+                        Text(
+                            text = state.macName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DroidBridgeTheme.colors.secondaryText,
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(DroidBridgeSpacing.compact))
                 PrimaryActionButton(
                     label = "Done",
                     onClick = onDone,
@@ -303,29 +309,28 @@ fun QrPairingScreen(
             is QrScanUiState.Error -> {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.large,
+                    color = DroidBridgeTheme.colors.surface,
                 ) {
                     Column(
-                        modifier = Modifier.padding(24.dp),
+                        modifier = Modifier.padding(DroidBridgeSpacing.section),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.ErrorOutline,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            tint = DroidBridgeTheme.colors.error,
                         )
                         Text(
-                            text = "Pairing Failed",
+                            text = "Couldn't pair device",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            color = DroidBridgeTheme.colors.primaryText,
                         )
                         Text(
                             text = state.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            color = DroidBridgeTheme.colors.secondaryText,
                             textAlign = TextAlign.Center,
                         )
                     }

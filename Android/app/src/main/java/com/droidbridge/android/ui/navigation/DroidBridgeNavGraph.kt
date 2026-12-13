@@ -3,25 +3,24 @@ package com.droidbridge.android.ui.navigation
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -31,20 +30,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.droidbridge.android.data.AppContainer
-import com.droidbridge.android.ui.BrowseMacViewModel
 import com.droidbridge.android.ui.DevicesViewModel
 import com.droidbridge.android.ui.DroidBridgeViewModelFactory
 import com.droidbridge.android.ui.HistoryViewModel
 import com.droidbridge.android.ui.HomeViewModel
-import com.droidbridge.android.ui.SendFilesViewModel
 import com.droidbridge.android.ui.SettingsViewModel
-import com.droidbridge.android.ui.screens.BrowseMacScreen
 import com.droidbridge.android.ui.screens.DevicesScreen
 import com.droidbridge.android.ui.screens.HistoryScreen
 import com.droidbridge.android.ui.screens.HomeScreen
 import com.droidbridge.android.ui.screens.QrPairingScreen
-import com.droidbridge.android.ui.screens.SendFilesScreen
 import com.droidbridge.android.ui.screens.SettingsScreen
+import com.droidbridge.android.ui.theme.DroidBridgeTheme
 
 sealed class DroidBridgeRoute(
     val route: String,
@@ -53,19 +49,16 @@ sealed class DroidBridgeRoute(
 ) {
     data object Home : DroidBridgeRoute("home", "Home", Icons.Outlined.Home)
     data object Devices : DroidBridgeRoute("devices", "Devices", Icons.Outlined.LaptopMac)
-    data object SendFiles : DroidBridgeRoute("send", "Send", Icons.Outlined.UploadFile)
-    data object BrowseMac : DroidBridgeRoute("browse", "Browse", Icons.Outlined.FolderOpen)
     data object History : DroidBridgeRoute("history", "History", Icons.Outlined.History)
-    data object Settings : DroidBridgeRoute("settings", "Settings")
-    data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair MacBook")
+    data object Settings : DroidBridgeRoute("settings", "Settings", Icons.Outlined.Settings)
+    data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair Mac")
 }
 
 private val bottomDestinations = listOf(
     DroidBridgeRoute.Home,
     DroidBridgeRoute.Devices,
-    DroidBridgeRoute.SendFiles,
-    DroidBridgeRoute.BrowseMac,
     DroidBridgeRoute.History,
+    DroidBridgeRoute.Settings,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,17 +68,15 @@ fun DroidBridgeApp(container: AppContainer) {
     val factory = DroidBridgeViewModelFactory(container)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val isSubScreen = currentDestination?.route == DroidBridgeRoute.Settings.route ||
-        currentDestination?.route == DroidBridgeRoute.QrPairing.route
+    val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route
+    val colors = DroidBridgeTheme.colors
 
     val currentTitle = when (currentDestination?.route) {
         DroidBridgeRoute.Home.route -> "DroidBridge"
-        DroidBridgeRoute.Devices.route -> "My Devices"
-        DroidBridgeRoute.SendFiles.route -> "Send Files"
-        DroidBridgeRoute.BrowseMac.route -> "Browse Mac"
-        DroidBridgeRoute.History.route -> "Transfer History"
+        DroidBridgeRoute.Devices.route -> "Devices"
+        DroidBridgeRoute.History.route -> "History"
         DroidBridgeRoute.Settings.route -> "Settings"
-        DroidBridgeRoute.QrPairing.route -> "Pair MacBook"
+        DroidBridgeRoute.QrPairing.route -> "Pair Mac"
         else -> "DroidBridge"
     }
 
@@ -100,9 +91,15 @@ fun DroidBridgeApp(container: AppContainer) {
     }
 
     Scaffold(
+        containerColor = colors.background,
         topBar = {
             TopAppBar(
                 title = { Text(currentTitle) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.background,
+                    titleContentColor = colors.primaryText,
+                    navigationIconContentColor = colors.primaryText,
+                ),
                 navigationIcon = {
                     if (isSubScreen) {
                         IconButton(onClick = { navController.popBackStack() }) {
@@ -113,27 +110,14 @@ fun DroidBridgeApp(container: AppContainer) {
                         }
                     }
                 },
-                actions = {
-                    if (!isSubScreen) {
-                        IconButton(
-                            onClick = {
-                                navController.navigate(DroidBridgeRoute.Settings.route) {
-                                    launchSingleTop = true
-                                }
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = "Settings",
-                            )
-                        }
-                    }
-                },
             )
         },
         bottomBar = {
             if (!isSubScreen) {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = colors.navigationSurface,
+                    contentColor = colors.primaryText,
+                ) {
                     bottomDestinations.forEach { destination ->
                         val selected = currentDestination?.hierarchy?.any {
                             it.route == destination.route
@@ -141,6 +125,13 @@ fun DroidBridgeApp(container: AppContainer) {
                         NavigationBarItem(
                             selected = selected,
                             onClick = { navigateTopLevel(destination.route) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = colors.primaryAccent,
+                                selectedTextColor = colors.primaryAccent,
+                                indicatorColor = colors.selectedSurface,
+                                unselectedIconColor = colors.secondaryText,
+                                unselectedTextColor = colors.secondaryText,
+                            ),
                             icon = {
                                 destination.icon?.let { icon ->
                                     Icon(imageVector = icon, contentDescription = destination.title)
@@ -161,14 +152,18 @@ fun DroidBridgeApp(container: AppContainer) {
             composable(DroidBridgeRoute.Home.route) {
                 val vm: HomeViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
+                val devicesVm: DevicesViewModel = viewModel(factory = factory)
                 HomeScreen(
                     uiState = uiState,
+                    onAddDevice = {
+                        navController.navigate(DroidBridgeRoute.QrPairing.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
-                    onSendFiles = { navigateTopLevel(DroidBridgeRoute.SendFiles.route) },
-                    onBrowseMac = { navigateTopLevel(DroidBridgeRoute.BrowseMac.route) },
+                    onReconnectDevice = { macId -> devicesVm.verifyTrustedDevice(macId) },
                     onCancelTransfer = vm::cancelTransfer,
                     onDismissTransfer = vm::dismissTransfer,
-                    onRestoreSampleTransfers = vm::restoreSampleTransfers,
                 )
             }
 
@@ -188,9 +183,6 @@ fun DroidBridgeApp(container: AppContainer) {
                     onVerifyDevice = vm::verifyTrustedDevice,
                     onUnpairDevice = vm::unpairDevice,
                     onDismissStatusMessage = vm::dismissStatusMessage,
-                    onCycleConnectionState = vm::cycleConnectionState,
-                    onClearDevices = vm::clearAllDevices,
-                    onRestoreSampleDevices = vm::restoreSampleDevices,
                 )
             }
 
@@ -202,38 +194,10 @@ fun DroidBridgeApp(container: AppContainer) {
                 )
             }
 
-            composable(DroidBridgeRoute.SendFiles.route) {
-                val vm: SendFilesViewModel = viewModel(factory = factory)
-                val uiState by vm.uiState.collectAsStateWithLifecycle()
-                val contentResolver = LocalContext.current.contentResolver
-                SendFilesScreen(
-                    uiState = uiState,
-                    onUrisSelected = { uris -> vm.onUrisSelected(contentResolver, uris) },
-                    onRemoveFile = vm::removeFile,
-                    onClearFiles = vm::clearFiles,
-                    onDismissError = vm::dismissError,
-                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
-                )
-            }
-
-            composable(DroidBridgeRoute.BrowseMac.route) {
-                val vm: BrowseMacViewModel = viewModel(factory = factory)
-                val uiState by vm.uiState.collectAsStateWithLifecycle()
-                BrowseMacScreen(
-                    uiState = uiState,
-                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
-                )
-            }
-
             composable(DroidBridgeRoute.History.route) {
                 val vm: HistoryViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
-                HistoryScreen(
-                    records = uiState.records,
-                    isDemoModeEnabled = uiState.isDemoModeEnabled,
-                    onClearHistory = vm::clearHistory,
-                    onRestoreSampleHistory = vm::restoreSampleHistory,
-                )
+                HistoryScreen(records = uiState.records)
             }
 
             composable(DroidBridgeRoute.Settings.route) {
@@ -243,6 +207,7 @@ fun DroidBridgeApp(container: AppContainer) {
                     uiState = uiState,
                     onSaveDeviceName = vm::updateLocalDeviceName,
                     onSelectThemeMode = vm::updateThemeMode,
+                    onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                 )
             }
         }
