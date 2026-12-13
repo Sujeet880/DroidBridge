@@ -7,21 +7,26 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.android.data.AppContainer
 import com.droidbridge.android.data.DeviceRepository
+import com.droidbridge.android.data.QrPairingOutcome
 import com.droidbridge.android.data.SettingsRepository
 import com.droidbridge.android.data.TransferRepository
+import com.droidbridge.android.data.UnpairOutcome
 import com.droidbridge.android.data.UriFileMetadataReader
+import com.droidbridge.android.data.WifiDeviceRepository
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.model.PickedFileItem
 import com.droidbridge.android.model.RemoteFolderPlaceholder
 import com.droidbridge.android.model.ThemeMode
 import com.droidbridge.android.model.TransferRecord
+import com.droidbridge.android.network.discovery.DiscoveredMacEndpoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 data class HomeUiState(
     val selectedDevice: MacDevice? = null,
@@ -68,6 +73,11 @@ class HomeViewModel(
 data class DevicesUiState(
     val devices: List<MacDevice> = emptyList(),
     val selectedDeviceId: String? = null,
+    val unpairedDiscovered: List<DiscoveredMacEndpoint> = emptyList(),
+    val isDiscovering: Boolean = false,
+    val discoveryError: String? = null,
+    val storageError: String? = null,
+    val statusMessage: String? = null,
     val isDemoModeEnabled: Boolean = false,
 )
 
@@ -75,13 +85,24 @@ class DevicesViewModel(
     private val deviceRepository: DeviceRepository,
 ) : ViewModel() {
 
+    private val wifiRepo = deviceRepository as? WifiDeviceRepository
+    private val _statusMessage = MutableStateFlow<String?>(null)
+
     val uiState: StateFlow<DevicesUiState> = combine(
         deviceRepository.devices,
         deviceRepository.selectedDeviceId,
-    ) { devices, selectedId ->
+        wifiRepo?.unpairedDiscoveredDevices ?: MutableStateFlow(emptyList()),
+        wifiRepo?.isDiscovering ?: MutableStateFlow(false),
+        wifiRepo?.discoveryError ?: MutableStateFlow(null),
+    ) { devices, selectedId, unpaired, discovering, discError ->
         DevicesUiState(
             devices = devices,
             selectedDeviceId = selectedId,
+            unpairedDiscovered = unpaired,
+            isDiscovering = discovering,
+            discoveryError = discError,
+            storageError = wifiRepo?.storageError?.value,
+            statusMessage = _statusMessage.value,
             isDemoModeEnabled = deviceRepository.isDemoModeEnabled,
         )
     }.stateIn(
@@ -94,7 +115,46 @@ class DevicesViewModel(
         ),
     )
 
+    fun startDiscovery() {
+        wifiRepo?.startDiscovery()
+    }
+
+    fun stopDiscovery() {
+        wifiRepo?.stopDiscovery()
+    }
+
     fun selectDevice(deviceId: String) = deviceRepository.selectDevice(deviceId)
+
+    fun verifyTrustedDevice(macId: String, manualHost: String? = null, manualPort: Int? = null) {
+        viewModelScope.launch {
+            val endpoint = if (manualHost != null && manualPort != null) {
+                manualHost to manualPort
+            } else {
+                null
+            }
+            wifiRepo?.verifyTrustedDevice(macId, endpoint)
+        }
+    }
+
+    fun unpairDevice(macId: String) {
+        viewModelScope.launch {
+            val outcome = wifiRepo?.unpairDevice(macId)
+            if (outcome is UnpairOutcome.Removed) {
+                _statusMessage.value = outcome.note
+            } else {
+                deviceRepository.removeDevice(macId)
+            }
+        }
+    }
+
+    suspend fun pairWithQrJson(rawQrJson: String): QrPairingOutcome {
+        return wifiRepo?.pairWithQrJson(rawQrJson)
+            ?: QrPairingOutcome.Failed("Wi-Fi pairing is unavailable in demo mode.")
+    }
+
+    fun dismissStatusMessage() {
+        _statusMessage.value = null
+    }
 
     fun cycleConnectionState(deviceId: String) = deviceRepository.cycleConnectionState(deviceId)
 

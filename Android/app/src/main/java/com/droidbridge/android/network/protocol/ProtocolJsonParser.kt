@@ -1,0 +1,306 @@
+package com.droidbridge.android.network.protocol
+
+import com.droidbridge.android.network.LocalNetworkValidator
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+
+class ProtocolValidationException(message: String, cause: Throwable? = null) :
+    Exception(message, cause)
+
+/**
+ * Strict Protocol v1.0 JSON parser and validator.
+ * - Enforces 256 KiB payload ceiling
+ * - Rejects duplicate JSON object keys at any depth
+ * - Ignores unknown optional fields
+ * - Validates v=1, UUIDs, SPKI hex, 43-char base64url tokens, ports, and local literal IPs
+ */
+object ProtocolJsonParser {
+
+    const val MAX_JSON_BYTES = 256 * 1024 // 256 KiB
+    const val SUPPORTED_VERSION = 1
+
+    private val UUID_REGEX =
+        Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+    private val SPKI_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+    private val TOKEN_BASE64URL_REGEX = Regex("^[A-Za-z0-9_-]{43}$")
+
+    private val strictJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = false
+        coerceInputValues = false
+    }
+
+    fun parseQrPairingPayload(
+        rawJson: String,
+        allowLoopbackForTest: Boolean = false,
+    ): QrPairingPayload {
+        val dto: QrPairingPayload = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        requireUuid(dto.macId, "macId")
+        if (dto.name.isBlank()) throw ProtocolValidationException("Missing or blank name")
+        if (!LocalNetworkValidator.isValidLocalLiteralIp(dto.host, allowLoopbackForTest)) {
+            throw ProtocolValidationException("Non-local or invalid literal host IP")
+        }
+        if (dto.port !in 1..65535) {
+            throw ProtocolValidationException("Invalid port: ${dto.port}")
+        }
+        if (!SPKI_HEX_REGEX.matches(dto.spki)) {
+            throw ProtocolValidationException("Invalid SPKI fingerprint format")
+        }
+        if (!TOKEN_BASE64URL_REGEX.matches(dto.invite)) {
+            throw ProtocolValidationException("Invalid invitation token format")
+        }
+        return dto
+    }
+
+    fun encodePairRequest(request: PairRequestDto): String {
+        requireVersion(request.v)
+        requireUuid(request.phoneId, "phoneId")
+        if (!TOKEN_BASE64URL_REGEX.matches(request.invite)) {
+            throw ProtocolValidationException("Invalid invitation token format")
+        }
+        if (request.name.isBlank()) throw ProtocolValidationException("Missing phone name")
+        return strictJson.encodeToString(PairRequestDto.serializer(), request)
+    }
+
+    fun parsePairResponse(rawJson: String): PairResponseDto {
+        val dto: PairResponseDto = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        requireUuid(dto.macId, "macId")
+        requireUuid(dto.phoneId, "phoneId")
+        requireUuid(dto.pairId, "pairId")
+        if (!TOKEN_BASE64URL_REGEX.matches(dto.token)) {
+            throw ProtocolValidationException("Invalid bearer token format")
+        }
+        return dto
+    }
+
+    fun parseInfoResponse(rawJson: String): InfoResponseDto {
+        val dto: InfoResponseDto = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        requireUuid(dto.macId, "macId")
+        requireUuid(dto.pairId, "pairId")
+        if (dto.name.isBlank()) throw ProtocolValidationException("Missing Mac name")
+        return dto
+    }
+
+    fun parseErrorEnvelope(rawJson: String): ErrorEnvelopeDto? {
+        return runCatching {
+            val dto: ErrorEnvelopeDto = decodeStrict(rawJson)
+            requireVersion(dto.v)
+            dto
+        }.getOrNull()
+    }
+
+    fun isValidUuid(value: String): Boolean = UUID_REGEX.matches(value)
+
+    fun isValidSpkiHex(value: String): Boolean = SPKI_HEX_REGEX.matches(value)
+
+    private inline fun <reified T> decodeStrict(rawJson: String): T {
+        val bytes = rawJson.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_JSON_BYTES) {
+            throw ProtocolValidationException("JSON payload exceeds 256 KiB limit")
+        }
+        rejectDuplicateJsonKeys(rawJson)
+        return try {
+            strictJson.decodeFromString<T>(rawJson)
+        } catch (e: SerializationException) {
+            throw ProtocolValidationException("Malformed or invalid protocol JSON", e)
+        } catch (e: IllegalArgumentException) {
+            throw ProtocolValidationException("Invalid protocol JSON argument", e)
+        }
+    }
+
+    private fun requireVersion(v: Int) {
+        if (v != SUPPORTED_VERSION) {
+            throw ProtocolValidationException("Unsupported protocol version: $v")
+        }
+    }
+
+    private fun requireUuid(value: String, field: String) {
+        if (!UUID_REGEX.matches(value)) {
+            throw ProtocolValidationException("Invalid UUID for $field")
+        }
+    }
+
+    /**
+     * Lightweight recursive-descent JSON key uniqueness check.
+     * Rejects duplicate object keys even when kotlinx.serialization would overwrite them.
+     */
+    internal fun rejectDuplicateJsonKeys(input: String) {
+        val scanner = JsonKeyScanner(input)
+        scanner.scanValue()
+        scanner.skipWhitespace()
+        if (!scanner.isAtEnd()) {
+            throw ProtocolValidationException("Trailing characters after JSON payload")
+        }
+    }
+
+    private class JsonKeyScanner(private val s: String) {
+        private var pos = 0
+
+        fun isAtEnd(): Boolean = pos >= s.length
+
+        fun skipWhitespace() {
+            while (pos < s.length && s[pos] in charArrayOf(' ', '\t', '\r', '\n')) {
+                pos++
+            }
+        }
+
+        fun scanValue() {
+            skipWhitespace()
+            if (isAtEnd()) throw ProtocolValidationException("Unexpected end of JSON")
+            when (s[pos]) {
+                '{' -> scanObject()
+                '[' -> scanArray()
+                '"' -> {
+                    scanString()
+                }
+                't', 'f' -> scanBoolean()
+                'n' -> scanNull()
+                '-', in '0'..'9' -> scanNumber()
+                else -> throw ProtocolValidationException("Unexpected JSON token at index $pos")
+            }
+        }
+
+        private fun scanObject() {
+            pos++ // '{'
+            skipWhitespace()
+            if (!isAtEnd() && s[pos] == '}') {
+                pos++
+                return
+            }
+            val keys = HashSet<String>()
+            while (true) {
+                skipWhitespace()
+                if (isAtEnd() || s[pos] != '"') {
+                    throw ProtocolValidationException("Expected string key at index $pos")
+                }
+                val key = scanString()
+                if (!keys.add(key)) {
+                    throw ProtocolValidationException("Duplicate JSON key detected: $key")
+                }
+                skipWhitespace()
+                if (isAtEnd() || s[pos] != ':') {
+                    throw ProtocolValidationException("Expected ':' after key at index $pos")
+                }
+                pos++
+                scanValue()
+                skipWhitespace()
+                if (isAtEnd()) throw ProtocolValidationException("Unterminated JSON object")
+                when (s[pos]) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return
+                    }
+                    else -> throw ProtocolValidationException("Expected ',' or '}' at index $pos")
+                }
+            }
+        }
+
+        private fun scanArray() {
+            pos++ // '['
+            skipWhitespace()
+            if (!isAtEnd() && s[pos] == ']') {
+                pos++
+                return
+            }
+            while (true) {
+                scanValue()
+                skipWhitespace()
+                if (isAtEnd()) throw ProtocolValidationException("Unterminated JSON array")
+                when (s[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return
+                    }
+                    else -> throw ProtocolValidationException("Expected ',' or ']' at index $pos")
+                }
+            }
+        }
+
+        private fun scanString(): String {
+            pos++ // opening '"'
+            val sb = StringBuilder()
+            while (pos < s.length) {
+                val c = s[pos++]
+                when {
+                    c == '"' -> return sb.toString()
+                    c == '\\' -> {
+                        if (pos >= s.length) throw ProtocolValidationException("Unterminated escape")
+                        when (val esc = s[pos++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (pos + 4 > s.length) {
+                                    throw ProtocolValidationException("Invalid unicode escape")
+                                }
+                                val hex = s.substring(pos, pos + 4)
+                                val code = hex.toIntOrNull(16)
+                                    ?: throw ProtocolValidationException("Invalid unicode hex: $hex")
+                                sb.append(code.toChar())
+                                pos += 4
+                            }
+                            else -> throw ProtocolValidationException("Invalid escape '\\$esc'")
+                        }
+                    }
+                    c.code < 0x20 -> throw ProtocolValidationException("Unescaped control char in string")
+                    else -> sb.append(c)
+                }
+            }
+            throw ProtocolValidationException("Unterminated JSON string")
+        }
+
+        private fun scanBoolean() {
+            if (s.startsWith("true", pos)) {
+                pos += 4
+            } else if (s.startsWith("false", pos)) {
+                pos += 5
+            } else {
+                throw ProtocolValidationException("Invalid boolean at index $pos")
+            }
+        }
+
+        private fun scanNull() {
+            if (s.startsWith("null", pos)) {
+                pos += 4
+            } else {
+                throw ProtocolValidationException("Invalid null at index $pos")
+            }
+        }
+
+        private fun scanNumber() {
+            val start = pos
+            if (s[pos] == '-') pos++
+            if (pos >= s.length || s[pos] !in '0'..'9') {
+                throw ProtocolValidationException("Invalid number at index $start")
+            }
+            if (s[pos] == '0') {
+                pos++
+            } else {
+                while (pos < s.length && s[pos] in '0'..'9') pos++
+            }
+            if (pos < s.length && s[pos] == '.') {
+                pos++
+                if (pos >= s.length || s[pos] !in '0'..'9') {
+                    throw ProtocolValidationException("Invalid fraction at index $pos")
+                }
+                while (pos < s.length && s[pos] in '0'..'9') pos++
+            }
+            if (pos < s.length && (s[pos] == 'e' || s[pos] == 'E')) {
+                pos++
+                if (pos < s.length && (s[pos] == '+' || s[pos] == '-')) pos++
+                if (pos >= s.length || s[pos] !in '0'..'9') {
+                    throw ProtocolValidationException("Invalid exponent at index $pos")
+                }
+                while (pos < s.length && s[pos] in '0'..'9') pos++
+            }
+        }
+    }
+}

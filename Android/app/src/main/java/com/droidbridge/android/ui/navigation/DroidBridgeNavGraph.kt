@@ -42,6 +42,7 @@ import com.droidbridge.android.ui.screens.BrowseMacScreen
 import com.droidbridge.android.ui.screens.DevicesScreen
 import com.droidbridge.android.ui.screens.HistoryScreen
 import com.droidbridge.android.ui.screens.HomeScreen
+import com.droidbridge.android.ui.screens.QrPairingScreen
 import com.droidbridge.android.ui.screens.SendFilesScreen
 import com.droidbridge.android.ui.screens.SettingsScreen
 
@@ -56,6 +57,7 @@ sealed class DroidBridgeRoute(
     data object BrowseMac : DroidBridgeRoute("browse", "Browse", Icons.Outlined.FolderOpen)
     data object History : DroidBridgeRoute("history", "History", Icons.Outlined.History)
     data object Settings : DroidBridgeRoute("settings", "Settings")
+    data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair MacBook")
 }
 
 private val bottomDestinations = listOf(
@@ -73,7 +75,8 @@ fun DroidBridgeApp(container: AppContainer) {
     val factory = DroidBridgeViewModelFactory(container)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val isSettingsRoute = currentDestination?.route == DroidBridgeRoute.Settings.route
+    val isSubScreen = currentDestination?.route == DroidBridgeRoute.Settings.route ||
+        currentDestination?.route == DroidBridgeRoute.QrPairing.route
 
     val currentTitle = when (currentDestination?.route) {
         DroidBridgeRoute.Home.route -> "DroidBridge"
@@ -82,6 +85,7 @@ fun DroidBridgeApp(container: AppContainer) {
         DroidBridgeRoute.BrowseMac.route -> "Browse Mac"
         DroidBridgeRoute.History.route -> "Transfer History"
         DroidBridgeRoute.Settings.route -> "Settings"
+        DroidBridgeRoute.QrPairing.route -> "Pair MacBook"
         else -> "DroidBridge"
     }
 
@@ -100,7 +104,7 @@ fun DroidBridgeApp(container: AppContainer) {
             TopAppBar(
                 title = { Text(currentTitle) },
                 navigationIcon = {
-                    if (isSettingsRoute) {
+                    if (isSubScreen) {
                         IconButton(onClick = { navController.popBackStack() }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -110,7 +114,7 @@ fun DroidBridgeApp(container: AppContainer) {
                     }
                 },
                 actions = {
-                    if (!isSettingsRoute) {
+                    if (!isSubScreen) {
                         IconButton(
                             onClick = {
                                 navController.navigate(DroidBridgeRoute.Settings.route) {
@@ -128,7 +132,7 @@ fun DroidBridgeApp(container: AppContainer) {
             )
         },
         bottomBar = {
-            if (!isSettingsRoute) {
+            if (!isSubScreen) {
                 NavigationBar {
                     bottomDestinations.forEach { destination ->
                         val selected = currentDestination?.hierarchy?.any {
@@ -173,10 +177,28 @@ fun DroidBridgeApp(container: AppContainer) {
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 DevicesScreen(
                     uiState = uiState,
+                    onStartDiscovery = vm::startDiscovery,
+                    onStopDiscovery = vm::stopDiscovery,
+                    onOpenQrPairing = {
+                        navController.navigate(DroidBridgeRoute.QrPairing.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onSelectDevice = vm::selectDevice,
+                    onVerifyDevice = vm::verifyTrustedDevice,
+                    onUnpairDevice = vm::unpairDevice,
+                    onDismissStatusMessage = vm::dismissStatusMessage,
                     onCycleConnectionState = vm::cycleConnectionState,
                     onClearDevices = vm::clearAllDevices,
                     onRestoreSampleDevices = vm::restoreSampleDevices,
+                )
+            }
+
+            composable(DroidBridgeRoute.QrPairing.route) {
+                val vm: DevicesViewModel = viewModel(factory = factory)
+                QrPairingScreen(
+                    onPairWithQrJson = vm::pairWithQrJson,
+                    onDone = { navController.popBackStack() },
                 )
             }
 

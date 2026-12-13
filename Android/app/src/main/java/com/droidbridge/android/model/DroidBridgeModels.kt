@@ -20,6 +20,16 @@ enum class DeviceTrustState {
     REVOKED,
 }
 
+enum class PeerAuthStatus {
+    UNPAIRED_DISCOVERED,
+    PAIRING,
+    TRUSTED_OFFLINE,
+    AUTHENTICATED,
+    AUTH_REJECTED,
+    CERT_MISMATCH,
+    UNAVAILABLE,
+}
+
 data class DeviceDiscoveryInfo(
     val isDiscovered: Boolean = false,
     val endpointSummary: String? = null,
@@ -33,6 +43,7 @@ data class MacDevice(
     val connectionState: DeviceConnectionState,
     val lastSeenLabel: String,
     val trustState: DeviceTrustState = DeviceTrustState.TRUSTED,
+    val authStatus: PeerAuthStatus? = null,
     val discoveryInfo: DeviceDiscoveryInfo? = null,
     val isSimulated: Boolean = true,
 )

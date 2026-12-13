@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="droidbridge_installation_id" />
+        <exclude domain="file" path="droidbridge_trusted_peers.enc" />
+        <exclude domain="sharedpref" path="droidbridge_settings.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="droidbridge_installation_id" />
+        <exclude domain="file" path="droidbridge_trusted_peers.enc" />
+    </device-transfer>
+</data-extraction-rules>
