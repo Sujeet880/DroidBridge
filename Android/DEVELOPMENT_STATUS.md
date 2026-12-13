@@ -1,25 +1,24 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** W1 Stabilization & Production UI/UX Implementation (**Android Complete — Physical Interoperability Pending**)
+- **Current Milestone:** W1 Compatibility & Security Verification (**Android Verified Across API 26, 29, 37 — Physical Interoperability Pending**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
 - **W1 Feature Commit:** `7249b15e8fbe313eb27251fa384ebf55778d3517`
+- **W1 Stabilization & UI Commits:** `20162e3`, `2f45816`
 
-## Completed Work
+## Compatibility & TLS Verification Results
 
-- **Centralized Production Design System (`ui/theme/`):** Implemented exact Master Control Dark palette (`#191B18` background, `#282B24` surface, `#C2CB9C` sage-green accent, `#EEEBDD` ivory text) and complementary Light palette (`#F4F3EB`, `#E9EBE1`, `#505E38`), `Type.kt`, `Shape.kt`, `Spacing.kt`, and `Theme.kt` (Dark default for new installs, dynamic colors disabled).
-- **Production Screen Refinements & Demo Isolation:** Updated `HomeScreen`, `DevicesScreen`, `QrPairingScreen`, `HistoryScreen`, `SettingsScreen`, `DroidBridgeComponents`, and `DroidBridgeNavGraph` (4 tabs: `Home`, `Devices`, `History`, `Settings`; removed developer jargon, IPs/UUIDs/SPKIs from ordinary rows, and mock controls from normal UI).
-- **W1 Security Stabilization:** Enforced single self-signed leaf certificate (`chain.size == 1`, `issuer == subject`) in `PeerPinnedTls`, human-readable security/HTTP error mapping in `WifiDeviceRepository`, and `ThemeMode.DARK` default in `SettingsRepository`.
-- **Permanent UI Guidelines:** Created `Android/UI_UX_GUIDELINES.md`.
+- **Unit Tests & Lint (`./gradlew assembleDebug testDebugUnitTest lintDebug`):** **PASSED** (20/20 unit & security tests passed, 0 lint errors).
+- **API 26 (`DroidBridge_API26` — Android 8.0, `arm64-v8a`):** **PASSED** (`connectedDebugAndroidTest`). Negotiated `TLSv1.2` / `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`; rejected `TLSv1.1`, wrong SPKI, expired cert, missing `serverAuth`, changed key, and redirects; accepted same-key renewal; Keystore AES-GCM & NSD lifecycle passed.
+- **API 29 (`DroidBridge_API29` — Android 10.0, `arm64-v8a`):** **PASSED** (`connectedDebugAndroidTest` + app launch). Negotiated `TLSv1.3` / `TLS_AES_128_GCM_SHA256`; rejected `TLSv1.2`-only server, wrong SPKI, expired cert, missing `serverAuth`, changed key, and redirects; Keystore AES-GCM & NSD lifecycle passed.
+- **API 37 (`Medium_Phone_API_37.0` — Android 17.0, `arm64-v8a`):** **PASSED** (`connectedDebugAndroidTest` + 2.0x font scale + landscape layout). Negotiated `TLSv1.3` / `TLS_AES_128_GCM_SHA256`.
+- **Defects Fixed:** None required during this compatibility pass.
 
-## Automated, Emulator & Physical Verification
+## Current macOS W1 Availability & Remaining Physical Gates
 
-- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (20/20 unit & security tests passed, 0 lint errors).
-- `./gradlew connectedDebugAndroidTest` (`emulator-5554`, API 37): **PASSED** (`AndroidKeystoreTrustTest` passed).
-- **Emulator Visual QA (`emulator-5554`):** Verified Dark default, Light theme + status-bar icons, Home, Devices, History, Settings, and QR camera permission denial screenshots (`/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/prod_qa/`).
-- **API 26–28 TLS 1.2 Emulator/Device Verification:** **PENDING** (no API 26–28 emulator system image installed locally; policy verified via unit tests only).
-- **Physical Phone UI & Interoperability Verification:** **PENDING** (no physical Android phone attached and macOS `origin/dev/macos` reports Wi-Fi W1 `NOT STARTED`).
+- **macOS W1 Server:** **NOT STARTED** per `origin/dev/macos:macOS/DEVELOPMENT_STATUS.md` (macOS team is focused on USB/MTP).
+- **Remaining Physical Tests:** Final production UI check on physical phone, actual camera QR scanning, real local Wi-Fi/mDNS discovery, and the 15-point physical Android–macOS W1 interoperability & security suite.
 
 ## Unresolved Shared Protocol Issues
 
@@ -29,4 +28,4 @@
 
 ## Recommended Next Task
 
-- Run focused physical-device UI verification on an attached Android phone, test TLS 1.2 on an API 26–28 emulator/device if available, and execute the 15-point physical W1 interoperability checklist once the macOS W1 server is ready.
+- Keep the physical Android phone disconnected until the macOS W1 server is ready on `origin/dev/macos`, then run the combined physical UI + 15-point W1 interoperability acceptance session.
