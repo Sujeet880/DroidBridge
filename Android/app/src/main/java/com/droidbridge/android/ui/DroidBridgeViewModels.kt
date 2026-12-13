@@ -6,9 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.android.data.AppContainer
-import com.droidbridge.android.data.MockDeviceRepository
-import com.droidbridge.android.data.MockTransferRepository
+import com.droidbridge.android.data.DeviceRepository
 import com.droidbridge.android.data.SettingsRepository
+import com.droidbridge.android.data.TransferRepository
 import com.droidbridge.android.data.UriFileMetadataReader
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.MacDevice
@@ -19,65 +19,78 @@ import com.droidbridge.android.model.TransferRecord
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 data class HomeUiState(
     val selectedDevice: MacDevice? = null,
-    val activeTransfer: ActiveTransfer? = null,
+    val activeTransfers: List<ActiveTransfer> = emptyList(),
+    val isDemoModeEnabled: Boolean = false,
 )
 
 class HomeViewModel(
-    private val deviceRepository: MockDeviceRepository,
-    private val transferRepository: MockTransferRepository,
+    private val deviceRepository: DeviceRepository,
+    private val transferRepository: TransferRepository,
 ) : ViewModel() {
 
     val uiState: StateFlow<HomeUiState> = combine(
         deviceRepository.selectedDevice,
-        transferRepository.activeTransfer,
-    ) { device, transfer ->
-        HomeUiState(selectedDevice = device, activeTransfer = transfer)
+        transferRepository.activeTransfers,
+    ) { device, transfers ->
+        HomeUiState(
+            selectedDevice = device,
+            activeTransfers = transfers,
+            isDemoModeEnabled = transferRepository.isDemoModeEnabled,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HomeUiState(
             selectedDevice = deviceRepository.selectedDevice.value,
-            activeTransfer = transferRepository.activeTransfer.value,
+            activeTransfers = transferRepository.activeTransfers.value,
+            isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         ),
     )
 
-    fun cancelActiveTransfer() = transferRepository.cancelActiveTransfer()
+    fun cancelTransfer(transferId: String) = transferRepository.cancelTransfer(transferId)
 
-    fun dismissActiveTransfer() = transferRepository.dismissActiveTransfer()
+    fun dismissTransfer(transferId: String) = transferRepository.dismissTransfer(transferId)
 
-    fun restoreSampleTransfer() {
-        val targetName = deviceRepository.selectedDevice.value?.name ?: "MacBook Air"
-        transferRepository.restoreSampleActiveTransfer(targetName)
+    fun restoreSampleTransfers() {
+        val list = deviceRepository.devices.value
+        val primary = deviceRepository.selectedDevice.value ?: list.firstOrNull()
+        val secondary = list.firstOrNull { it.id != primary?.id } ?: primary
+        transferRepository.restoreSampleTransfers(primary, secondary)
     }
 }
 
 data class DevicesUiState(
     val devices: List<MacDevice> = emptyList(),
     val selectedDeviceId: String? = null,
+    val isDemoModeEnabled: Boolean = false,
 )
 
 class DevicesViewModel(
-    private val deviceRepository: MockDeviceRepository,
+    private val deviceRepository: DeviceRepository,
 ) : ViewModel() {
 
     val uiState: StateFlow<DevicesUiState> = combine(
         deviceRepository.devices,
         deviceRepository.selectedDeviceId,
     ) { devices, selectedId ->
-        DevicesUiState(devices = devices, selectedDeviceId = selectedId)
+        DevicesUiState(
+            devices = devices,
+            selectedDeviceId = selectedId,
+            isDemoModeEnabled = deviceRepository.isDemoModeEnabled,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DevicesUiState(
             devices = deviceRepository.devices.value,
             selectedDeviceId = deviceRepository.selectedDeviceId.value,
+            isDemoModeEnabled = deviceRepository.isDemoModeEnabled,
         ),
     )
 
@@ -97,7 +110,7 @@ data class SendFilesUiState(
 )
 
 class SendFilesViewModel(
-    private val deviceRepository: MockDeviceRepository,
+    private val deviceRepository: DeviceRepository,
 ) : ViewModel() {
 
     private val _pickedFiles = MutableStateFlow<List<PickedFileItem>>(emptyList())
@@ -121,7 +134,6 @@ class SendFilesViewModel(
 
     fun onUrisSelected(contentResolver: ContentResolver, uris: List<Uri>) {
         if (uris.isEmpty()) {
-            // Graceful cancellation: user closed the picker without choosing files.
             return
         }
 
@@ -167,7 +179,7 @@ data class BrowseMacUiState(
 )
 
 class BrowseMacViewModel(
-    private val deviceRepository: MockDeviceRepository,
+    private val deviceRepository: DeviceRepository,
 ) : ViewModel() {
 
     val uiState: StateFlow<BrowseMacUiState> = deviceRepository.selectedDevice
@@ -187,11 +199,30 @@ class BrowseMacViewModel(
         )
 }
 
+data class HistoryUiState(
+    val records: List<TransferRecord> = emptyList(),
+    val isDemoModeEnabled: Boolean = false,
+)
+
 class HistoryViewModel(
-    private val transferRepository: MockTransferRepository,
+    private val transferRepository: TransferRepository,
 ) : ViewModel() {
 
-    val history: StateFlow<List<TransferRecord>> = transferRepository.history
+    val uiState: StateFlow<HistoryUiState> = transferRepository.history
+        .map { records ->
+            HistoryUiState(
+                records = records,
+                isDemoModeEnabled = transferRepository.isDemoModeEnabled,
+            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = HistoryUiState(
+                records = transferRepository.history.value,
+                isDemoModeEnabled = transferRepository.isDemoModeEnabled,
+            ),
+        )
 
     fun clearHistory() = transferRepository.clearHistory()
 

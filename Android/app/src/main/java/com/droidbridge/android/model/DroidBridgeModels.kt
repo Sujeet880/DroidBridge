@@ -4,8 +4,8 @@ import android.net.Uri
 import java.util.Locale
 
 /**
- * UI-only models for Phase 1 Android Foundation.
- * Kept strictly separate from any future cross-platform protocol schemas.
+ * UI and Android-domain models.
+ * Kept strictly separate from any future cross-platform wire protocol schemas.
  */
 
 enum class DeviceConnectionState {
@@ -14,6 +14,17 @@ enum class DeviceConnectionState {
     DISCONNECTED,
 }
 
+enum class DeviceTrustState {
+    TRUSTED,
+    UNTRUSTED,
+    REVOKED,
+}
+
+data class DeviceDiscoveryInfo(
+    val isDiscovered: Boolean = false,
+    val endpointSummary: String? = null,
+)
+
 data class MacDevice(
     val id: String,
     val name: String,
@@ -21,6 +32,8 @@ data class MacDevice(
     val osVersion: String,
     val connectionState: DeviceConnectionState,
     val lastSeenLabel: String,
+    val trustState: DeviceTrustState = DeviceTrustState.TRUSTED,
+    val discoveryInfo: DeviceDiscoveryInfo? = null,
     val isSimulated: Boolean = true,
 )
 
@@ -34,15 +47,25 @@ data class PickedFileItem(
 data class ActiveTransfer(
     val id: String,
     val fileName: String,
+    val deviceId: String,
     val deviceName: String,
-    val totalBytes: Long,
+    val direction: TransferDirection = TransferDirection.SENT,
+    val totalBytes: Long?,
     val transferredBytes: Long,
     val speedLabel: String,
     val status: TransferStatus,
     val isSimulated: Boolean = true,
 ) {
-    val progressFraction: Float
-        get() = if (totalBytes <= 0L) 0f else (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+    /**
+     * Returns null when totalBytes is unknown so the UI can show indeterminate progress.
+     * Handles zero-byte files safely without division by zero.
+     */
+    val progressFraction: Float?
+        get() = when {
+            totalBytes == null || totalBytes < 0L -> null
+            totalBytes == 0L -> if (status == TransferStatus.COMPLETED) 1f else 0f
+            else -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        }
 }
 
 enum class TransferDirection {
@@ -60,7 +83,8 @@ enum class TransferStatus {
 data class TransferRecord(
     val id: String,
     val fileName: String,
-    val sizeBytes: Long,
+    val sizeBytes: Long?,
+    val deviceId: String,
     val deviceName: String,
     val direction: TransferDirection,
     val status: TransferStatus,

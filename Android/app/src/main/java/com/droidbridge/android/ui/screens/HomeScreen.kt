@@ -8,8 +8,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.LaptopMac
@@ -36,9 +36,9 @@ fun HomeScreen(
     onChangeDevice: () -> Unit,
     onSendFiles: () -> Unit,
     onBrowseMac: () -> Unit,
-    onCancelTransfer: () -> Unit,
-    onDismissTransfer: () -> Unit,
-    onRestoreSampleTransfer: () -> Unit,
+    onCancelTransfer: (String) -> Unit,
+    onDismissTransfer: (String) -> Unit,
+    onRestoreSampleTransfers: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -109,39 +109,47 @@ fun HomeScreen(
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Active Transfer",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (uiState.activeTransfer == null) {
-                        TextButton(onClick = onRestoreSampleTransfer) {
-                            Text("Show Mock Transfer")
-                        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (uiState.activeTransfers.size > 1) {
+                        "Active Transfers (${uiState.activeTransfers.size})"
+                    } else {
+                        "Active Transfer"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (uiState.isDemoModeEnabled && uiState.activeTransfers.isEmpty()) {
+                    TextButton(onClick = onRestoreSampleTransfers) {
+                        Text("Show Mock Transfers")
                     }
                 }
-
-                val activeTransfer = uiState.activeTransfer
-                if (activeTransfer != null) {
-                    TransferProgressCard(
-                        transfer = activeTransfer,
-                        onCancel = onCancelTransfer,
-                        onDismiss = onDismissTransfer,
-                    )
-                } else {
-                    EmptyStateView(
-                        icon = Icons.Outlined.SwapHoriz,
-                        title = "No Active Transfers",
-                        description = "Phase 1 foundation uses simulated transfer states. Live Wi-Fi transfers arrive in Phase 2.",
-                    )
-                }
             }
+        }
+
+        if (uiState.activeTransfers.isEmpty()) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.SwapHoriz,
+                    title = "No Active Transfers",
+                    description = "Active transfers will appear here when Wi-Fi transfer is enabled in Phase 2.",
+                )
+            }
+        } else {
+            items(uiState.activeTransfers, key = { it.id }) { transfer ->
+                TransferProgressCard(
+                    transfer = transfer,
+                    onCancel = { onCancelTransfer(transfer.id) },
+                    onDismiss = { onDismissTransfer(transfer.id) },
+                )
+            }
+        }
+
+        item {
             Spacer(modifier = Modifier.height(8.dp))
         }
     }

@@ -269,21 +269,37 @@ fun TransferProgressCard(
                 }
             }
 
+            val directionText = if (transfer.direction == TransferDirection.SENT) {
+                "To: ${transfer.deviceName}"
+            } else {
+                "From: ${transfer.deviceName}"
+            }
+
             Text(
-                text = "Target: ${transfer.deviceName}",
+                text = directionText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            LinearProgressIndicator(
-                progress = { transfer.progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
-            )
+            val fraction = transfer.progressFraction
+            if (fraction != null) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 

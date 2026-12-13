@@ -84,12 +84,16 @@ fun DevicesScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Tap a device to select it. Tap Status to cycle simulated states.",
+                        text = if (uiState.isDemoModeEnabled) {
+                            "Tap a device to select it. Tap Status to cycle simulated states."
+                        } else {
+                            "Tap a trusted MacBook to select it."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (uiState.devices.isNotEmpty()) {
+                if (uiState.isDemoModeEnabled && uiState.devices.isNotEmpty()) {
                     TextButton(onClick = onClearDevices) {
                         Text("Clear")
                     }
@@ -102,9 +106,13 @@ fun DevicesScreen(
                 EmptyStateView(
                     icon = Icons.Outlined.LaptopMac,
                     title = "No Trusted MacBooks",
-                    description = "Pair a MacBook via QR code in Phase 2, or restore the sample simulated devices for Phase 1 testing.",
-                    actionLabel = "Restore Sample Devices",
-                    onAction = onRestoreSampleDevices,
+                    description = if (uiState.isDemoModeEnabled) {
+                        "Pair a MacBook via QR code in Phase 2, or restore the sample simulated devices for testing."
+                    } else {
+                        "Pair a MacBook via QR code in Phase 2 to start transferring files."
+                    },
+                    actionLabel = if (uiState.isDemoModeEnabled) "Restore Sample Devices" else null,
+                    onAction = if (uiState.isDemoModeEnabled) onRestoreSampleDevices else null,
                 )
             }
         } else {
@@ -113,10 +121,14 @@ fun DevicesScreen(
                     device = device,
                     isSelected = device.id == uiState.selectedDeviceId,
                     onClick = { onSelectDevice(device.id) },
-                    trailingContent = {
-                        TextButton(onClick = { onCycleConnectionState(device.id) }) {
-                            Text("Status")
+                    trailingContent = if (uiState.isDemoModeEnabled) {
+                        {
+                            TextButton(onClick = { onCycleConnectionState(device.id) }) {
+                                Text("Status")
+                            }
                         }
+                    } else {
+                        null
                     },
                 )
             }

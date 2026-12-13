@@ -162,9 +162,9 @@ fun DroidBridgeApp(container: AppContainer) {
                     onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                     onSendFiles = { navigateTopLevel(DroidBridgeRoute.SendFiles.route) },
                     onBrowseMac = { navigateTopLevel(DroidBridgeRoute.BrowseMac.route) },
-                    onCancelTransfer = vm::cancelActiveTransfer,
-                    onDismissTransfer = vm::dismissActiveTransfer,
-                    onRestoreSampleTransfer = vm::restoreSampleTransfer,
+                    onCancelTransfer = vm::cancelTransfer,
+                    onDismissTransfer = vm::dismissTransfer,
+                    onRestoreSampleTransfers = vm::restoreSampleTransfers,
                 )
             }
 
@@ -205,9 +205,10 @@ fun DroidBridgeApp(container: AppContainer) {
 
             composable(DroidBridgeRoute.History.route) {
                 val vm: HistoryViewModel = viewModel(factory = factory)
-                val records by vm.history.collectAsStateWithLifecycle()
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
                 HistoryScreen(
-                    records = records,
+                    records = uiState.records,
+                    isDemoModeEnabled = uiState.isDemoModeEnabled,
                     onClearHistory = vm::clearHistory,
                     onRestoreSampleHistory = vm::restoreSampleHistory,
                 )

@@ -38,6 +38,7 @@ private enum class HistoryFilter(val label: String) {
 @Composable
 fun HistoryScreen(
     records: List<TransferRecord>,
+    isDemoModeEnabled: Boolean,
     onClearHistory: () -> Unit,
     onRestoreSampleHistory: () -> Unit,
     modifier: Modifier = Modifier,
@@ -73,9 +74,11 @@ fun HistoryScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        SimulatedBadge()
+                        if (isDemoModeEnabled) {
+                            SimulatedBadge()
+                        }
                     }
-                    if (records.isNotEmpty()) {
+                    if (isDemoModeEnabled && records.isNotEmpty()) {
                         TextButton(onClick = onClearHistory) {
                             Text("Clear")
                         }
@@ -99,9 +102,9 @@ fun HistoryScreen(
                 EmptyStateView(
                     icon = Icons.Outlined.History,
                     title = "No Transfer History",
-                    description = "Simulated transfer records appear here. Clear or restore sample records to test empty and populated states.",
-                    actionLabel = if (records.isEmpty()) "Restore Sample History" else null,
-                    onAction = if (records.isEmpty()) onRestoreSampleHistory else null,
+                    description = "Completed, failed, and cancelled transfers appear here.",
+                    actionLabel = if (isDemoModeEnabled && records.isEmpty()) "Restore Sample History" else null,
+                    onAction = if (isDemoModeEnabled && records.isEmpty()) onRestoreSampleHistory else null,
                 )
             }
         } else {
