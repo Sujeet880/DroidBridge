@@ -1,0 +1,49 @@
+package com.droidbridge.android.data
+
+import android.content.Context
+import android.os.Build
+import com.droidbridge.android.model.ThemeMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Lightweight persistent preferences backed by SharedPreferences.
+ */
+class SettingsRepository(context: Context) {
+
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val defaultDeviceName: String =
+        Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android Phone"
+
+    private val _localDeviceName = MutableStateFlow(
+        prefs.getString(KEY_DEVICE_NAME, defaultDeviceName) ?: defaultDeviceName,
+    )
+    val localDeviceName: StateFlow<String> = _localDeviceName.asStateFlow()
+
+    private val _themeMode = MutableStateFlow(readThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    fun updateLocalDeviceName(name: String) {
+        val sanitized = name.trim().ifEmpty { defaultDeviceName }
+        prefs.edit().putString(KEY_DEVICE_NAME, sanitized).apply()
+        _localDeviceName.value = sanitized
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+        _themeMode.value = mode
+    }
+
+    private fun readThemeMode(): ThemeMode {
+        val saved = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        return ThemeMode.entries.firstOrNull { it.name == saved } ?: ThemeMode.SYSTEM
+    }
+
+    private companion object {
+        const val PREFS_NAME = "droidbridge_settings"
+        const val KEY_DEVICE_NAME = "local_device_name"
+        const val KEY_THEME_MODE = "theme_mode"
+    }
+}
