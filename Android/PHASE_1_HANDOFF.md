@@ -51,26 +51,47 @@
     - `/Users/sujitwork/Desktop/WORK/DroidBridge/Android/app/build/outputs/apk/debug/app-debug.apk`
 
 11. **Physical-Device Test Results:**
-    - **Physical device:** Pending (no physical Android phone was attached via `adb devices -l`).
-    - **Emulator verification (`emulator-5554`, `sdk_gphone64_arm64`):** Debug APK installed, launched (`MainActivity`, PID `2014`), rendered Home screen cleanly with 0 `AndroidRuntime` crashes in `logcat`.
+    - **Physical Device:** INFINIX `Infinix X6871` (`X6871-IN`), Android 16 (SDK 36), 1080×2436, ADB serial `1206931477134931`
+    - **Tested Application Version:** `com.droidbridge.android` `0.1.0` (`versionCode = 1`, debug build)
+    - **Stabilization Commit:** `14a15bffcf52abe58b9e76cef80f8d5d4eb7e826` (`fix(android): stabilize Phase 1 after physical device QA`)
+    - **Individual Test Results:**
+      - **Home** (startup, insets, selected MacBook, connection status, Send Files / Browse Mac entry points, active mock transfer, cancel): **PASS**
+      - **My Devices** (MacBook Air & MacBook Pro mock records, connected/disconnected display): **PASS**
+      - **My Devices** (individual selection, `Status` cycling, `Add Device` placeholder dialog, empty state via `Clear`/`Restore`): **NOT TESTED** on physical device (verified in unit tests / UI code)
+      - **File Picker** (native `DocumentsUI` launch & graceful Back cancellation): **PASS**
+      - **File Picker** (picking single/multiple real files from device storage, metadata display, `Remove`/`Clear All` in UI): **NOT TESTED** on physical device (requires manual file choice in `DocumentsUI`)
+      - **Browse Mac** (placeholder screen, selected MacBook info, no real remote filesystem access): **PASS**
+      - **Transfer History** (mock sent/received records, Completed/Failed/Cancelled states): **PASS**
+      - **Transfer History** (filter chips, empty state via `Clear`/`Restore`): **NOT TESTED** on physical device
+      - **Settings** (device name edit, System/Light/Dark themes, persistence across `am force-stop`, version `0.1.0 (1)`): **PASS**
+      - **General UI** (bottom navigation, Android back navigation, text readability, touch targets, scrolling, system bars, 0 `AndroidRuntime` crashes): **PASS**
 
-12. **Screenshots:**
-    - Captured Home screen on `emulator-5554` during verification (`/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/home_screen_ready.png`).
+12. **Screenshots (Saved Locally Only):**
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/01_home_light.png`
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/02_home_dark.png`
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/03_devices.png`
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/04_send_files.png`
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/05_browse_mac.png`
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/06_history.png`
+    - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/07_settings.png`
 
-13. **Release-Signing Status:**
-    - Release signing configuration is wired in `Android/app/build.gradle.kts` via environment variables (`DROIDBRIDGE_KEYSTORE_PATH`, `DROIDBRIDGE_KEYSTORE_PASSWORD`, `DROIDBRIDGE_KEY_ALIAS`, `DROIDBRIDGE_KEY_PASSWORD`) or gitignored `Android/local.properties`, and documented in `Android/README.md`.
-    - Actual release keystore is **pending**; debug build was produced and verified.
+13. **Bugs Discovered and Fixes Applied:**
+    - `SimulatedBadge` wrapped vertically (`Sim / ulate / d`) or crushed next to long titles in `TransferProgressCard` and `DeviceCard` — fixed with `maxLines = 1, softWrap = false`, `Modifier.weight(1f, fill = false)` on transfer filename, moving `SimulatedBadge` to the status row in `DeviceCard`, and adjusting card padding/icon size.
+    - Status bar icons remained white when `Light` theme was selected in-app while the phone's system theme was `Dark` — fixed in `MainActivity.kt` by syncing `SystemBarStyle` with the active `ThemeMode`.
 
-14. **Known Limitations:**
+14. **Release-Signing Status:**
+    - Debug APK used for internal Phase 1 QA. External release keystore configuration in `Android/app/build.gradle.kts` remains intact; production release keystore is **pending**.
+
+15. **Known Limitations:**
     - All device states, active transfer progress, folder browsing, and transfer history are simulated Phase 1 mocks.
-    - Physical Android phone testing is pending until a physical device is connected.
+    - Interactive file selection inside `DocumentsUI` and empty-state toggles in Devices/History remain **NOT TESTED** on the physical phone.
 
-15. **Deviations from Master Control Instructions:**
+16. **Deviations from Master Control Instructions:**
     - None. All Phase 1 restrictions and `AGENTS.md` rules were followed.
 
-16. **Decisions Requiring Master Control Approval:**
+17. **Decisions Requiring Master Control Approval:**
     - Provisional Android identifiers & SDK baseline: `applicationId = com.droidbridge.android`, `minSdk = 26`, `versionName = 0.1.0`, `versionCode = 1`.
     - Shared communication protocol (`Docs/PROTOCOL.md`) before Phase 2 networking begins.
 
-17. **Strict Restrictions Confirmation:**
-    - Confirmed: **No** Wi-Fi networking, mDNS/Bonjour discovery, QR pairing, encryption, authentication protocol, real file transfer, HTTP/WebSocket communication, remote filesystem access, background receiving service, Share Menu integration, cloud services, analytics, or network/camera/nearby-device/storage permissions were implemented.
+18. **Strict Restrictions Confirmation:**
+    - Confirmed: Phase 2 was **not** started. **No** Wi-Fi networking, mDNS/Bonjour discovery, QR pairing, encryption, authentication protocol, real file transfer, HTTP/WebSocket communication, remote filesystem access, background receiving service, Share Menu integration, cloud services, analytics, or network/camera/nearby-device/storage permissions were implemented.
