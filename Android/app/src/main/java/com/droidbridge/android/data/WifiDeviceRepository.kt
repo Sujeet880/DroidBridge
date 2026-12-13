@@ -97,22 +97,22 @@ class WifiDeviceRepository(
             }
 
             val lastSeen = when (authStatus) {
-                PeerAuthStatus.AUTHENTICATED -> "Authenticated over Wi-Fi"
-                PeerAuthStatus.PAIRING -> "Pairing in progress…"
-                PeerAuthStatus.AUTH_REJECTED -> statusMessage ?: "Authentication rejected"
-                PeerAuthStatus.CERT_MISMATCH -> statusMessage ?: "Certificate identity mismatch"
-                PeerAuthStatus.UNAVAILABLE -> statusMessage ?: "Connection unavailable"
+                PeerAuthStatus.AUTHENTICATED -> "Connected"
+                PeerAuthStatus.PAIRING -> "Connecting…"
+                PeerAuthStatus.AUTH_REJECTED -> "Pairing required"
+                PeerAuthStatus.CERT_MISMATCH -> "Verification failed"
+                PeerAuthStatus.UNAVAILABLE -> "Offline"
                 PeerAuthStatus.TRUSTED_OFFLINE -> {
-                    if (liveEndpoint != null) "Discovered on LAN • Tap Verify" else "Trusted • Offline"
+                    if (liveEndpoint != null) "Available" else "Offline"
                 }
-                PeerAuthStatus.UNPAIRED_DISCOVERED -> "Unpaired"
+                PeerAuthStatus.UNPAIRED_DISCOVERED -> "Available"
             }
 
             MacDevice(
                 id = record.macId,
                 name = record.displayName,
-                modelLabel = "MacBook • Verified Pair",
-                osVersion = "Protocol v1",
+                modelLabel = "MacBook",
+                osVersion = "",
                 connectionState = connectionState,
                 lastSeenLabel = lastSeen,
                 trustState = DeviceTrustState.TRUSTED,
@@ -120,7 +120,7 @@ class WifiDeviceRepository(
                 discoveryInfo = if (liveEndpoint != null) {
                     DeviceDiscoveryInfo(
                         isDiscovered = true,
-                        endpointSummary = "${liveEndpoint.host}:${liveEndpoint.port}",
+                        endpointSummary = null,
                     )
                 } else {
                     DeviceDiscoveryInfo(isDiscovered = false)
@@ -205,13 +205,20 @@ class WifiDeviceRepository(
                     QrPairingOutcome.Paired(record.displayName)
                 }
                 is PairingApiResult.CertificateMismatch -> {
-                    QrPairingOutcome.Failed("Security check failed: ${result.reason}")
+                    QrPairingOutcome.Failed("Couldn't verify this device. Pair with it again to continue.")
                 }
                 is PairingApiResult.Rejected -> {
-                    QrPairingOutcome.Failed(result.message)
+                    val userMessage = when (result.httpCode) {
+                        410 -> "Pairing code expired. Generate a new code on your Mac."
+                        403 -> "Pairing was declined on your Mac."
+                        429 -> "Too many pairing attempts. Wait a moment and try again."
+                        409 -> "This pairing code was already used."
+                        else -> "Couldn't pair with this Mac. Please try again."
+                    }
+                    QrPairingOutcome.Failed(userMessage)
                 }
                 is PairingApiResult.NetworkFailure -> {
-                    QrPairingOutcome.Failed(result.message)
+                    QrPairingOutcome.Failed("Couldn't reach your Mac. Check that both devices are on the same Wi-Fi network.")
                 }
             }
         } finally {

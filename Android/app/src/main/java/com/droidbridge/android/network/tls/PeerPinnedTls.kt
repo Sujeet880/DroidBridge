@@ -37,10 +37,13 @@ object PeerPinnedTls {
         chain: Array<out X509Certificate>?,
         expectedSpkiHex: String,
     ) {
-        if (chain.isNullOrEmpty()) {
-            throw CertificateException("Empty server certificate chain")
+        if (chain.isNullOrEmpty() || chain.size != 1) {
+            throw CertificateException("Expected a single self-signed leaf certificate")
         }
         val leaf = chain[0]
+        if (leaf.issuerX500Principal != leaf.subjectX500Principal) {
+            throw CertificateException("Certificate must be self-signed")
+        }
 
         // 1. Validity dates
         leaf.checkValidity()

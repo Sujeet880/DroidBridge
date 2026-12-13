@@ -37,8 +37,8 @@ class SettingsRepository(context: Context) {
     }
 
     private fun readThemeMode(): ThemeMode {
-        val saved = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
-        return ThemeMode.entries.firstOrNull { it.name == saved } ?: ThemeMode.SYSTEM
+        val saved = prefs.getString(KEY_THEME_MODE, null) ?: return ThemeMode.DARK
+        return ThemeMode.entries.firstOrNull { it.name == saved } ?: ThemeMode.DARK
     }
 
     private companion object {
