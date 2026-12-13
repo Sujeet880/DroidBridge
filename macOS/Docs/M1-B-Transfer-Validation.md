@@ -3,7 +3,7 @@
 - **Milestone:** M1-B — Native USB/MTP Transfer Proof of Concept
 - **Date:** 2026-12-13
 - **Branch:** `dev/macos`
-- **Status:** PARTIAL (all automated tests, USB debugging-OFF MTP connectivity, integrity-verified transfers, folder operations, upload/download cancellation, and post-cancel USB-reset recovery PASSED; physical USB cable unplug/replug & mid-transfer cable unplug remain NOT TESTED)
+- **Status:** PARTIAL (all automated unit tests, USB debugging-OFF MTP connectivity, integrity-verified transfers, folder operations, upload/download cancellation lifecycle, post-cancel `recoverSession`, and physical USB cable unplug/replug/recovery PASSED; mid-transfer physical cable unplug remains NOT TESTED)
 
 ---
 
@@ -38,7 +38,7 @@ macOS/DroidBridgeCore/
 3. **Lock-free cooperative cancellation:** `TransferCancellationToken` triggers `CancelFlagBox` (`db_mtp_cancel_flag_t` with C11 `atomic_bool`) from any caller thread immediately without waiting behind the serial I/O queue. `CancelFlagBox` is ARC-managed across the token and transfer block so native memory cannot be freed while `libmtp`'s progress callback is active.
 4. **Root parent handle compatibility:** On Android `MtpServer`, `LIBMTP_Create_Folder` and `LIBMTP_Send_File_From_File` require `LIBMTP_FILES_AND_FOLDERS_ROOT` (`0xffffffff`) when targeting storage root; passing `0` fails with `PTP Layer error 2009: Invalid Object Handle`.
 5. **Collision safety & staging:** `CollisionPolicy.default` is `.fail`. Downloads write to a staging file (`.droidbridge-part-<UUID>`) and promote via `moveItem`/`replaceItemAt` only after `DB_MTP_OK`; cancelled or failed downloads delete the staging file.
-6. **Retry/backoff & post-cancel session invalidation:** `openSession` uses `RetryPolicy` (4 attempts, `0.4s -> 0.8s -> 1.6s -> 3.0s`) for transient `PTP_ERROR_IO` re-enumeration windows, while never retrying destructive operations or uploads after partial progress. Mid-transfer `downloadFile` cancellation marks the session `.disconnected` so callers reconnect cleanly rather than blocking on a desynchronized `GetObject` bulk-IN stream.
+6. **Retry/backoff, physical disconnect detection & post-cancel recovery:** `openSession` uses `RetryPolicy` (4 attempts, `0.4s -> 0.8s -> 1.6s -> 3.0s`) for transient `PTP_ERROR_IO` re-enumeration windows, while never retrying destructive operations or uploads after partial progress. In `CMTPBridge.c`, `extract_session_error` calls `LIBMTP_Check_Specific_Device(bus, dev)` on generic failures so physical cable removal transitions `SessionState` to `.disconnected` and throws `TransferError.deviceDisconnected`. Mid-transfer `downloadFile` cancellation immediately emits `.cancellationRequested` / `.cancelling` to progress handlers while `libmtp` completes its native abort, transitions `SessionState` to `.recoveryRequired` (rejecting new operations with `sessionRecoveryRequired`), emits `.cancelled` only after native cleanup finishes, and recovers cleanly via `USBMTPTransferEngine.recoverSession(closing:)`.
 
 ---
 
@@ -69,15 +69,16 @@ Binary verification:
 
 Executed via `./macOS/DroidBridgeCore/run_tests.sh`:
 
-- **Passed (8/8 in 0.008s):**
+- **Passed (9/9 in 0.006s):**
   1. `Transport-neutral identifiers and models preserve equality and Codable round-trip`
   2. `TransferProgress computes percentage, clamping, zero-byte completion, and MiB/s`
   3. `CollisionPolicy defaults to fail and handles skip, rename, and overwrite safely`
   4. `TransferCancellationToken notifies hooks immediately and is idempotent`
   5. `RetryPolicy enforces bounded exponential backoff`
-  6. `Session state transitions handle non-empty deletion, disconnect, and closed errors`
+  6. `Session state transitions handle non-empty deletion, disconnect, and closed errors` (including `.recoveryRequired` -> `sessionRecoveryRequired`)
   7. `Recursive folder upload and download preserve structure and bytes on mock session`
   8. `USBMTPTransferEngine rejects invalid device identifiers cleanly`
+  9. `TransferState models cancellationRequested, cancelling, recoveryRequired, and cancelled distinctly`
 - **Failed:** 0
 - **Blocked:** 0
 - **Not tested:** 0
@@ -107,19 +108,20 @@ Executed via `./macOS/DroidBridgeCore/run_tests.sh`:
 | Binary file round-trip & SHA-256 | PASS | `256 KiB` deterministic binary verified |
 | Filename with spaces | PASS | `file with spaces 01.txt` round-trip & SHA-256 verified |
 | Unicode filename | PASS | `नमस्ते_DroidBridge_🚀.txt` round-trip & SHA-256 verified |
-| 100 MiB upload + progress + throughput | PASS | `3.42 s`, `29.23 MiB/s`, `6405` progress callbacks |
-| 100 MiB download + progress + SHA-256 + throughput | PASS | `3.45 s`, `29.01 MiB/s`, `6404` progress callbacks, SHA-256 `3a489d6c...9272` match |
+| 100 MiB upload + progress + throughput | PASS | `3.44 s`, `29.05 MiB/s`, `6405` progress callbacks |
+| 100 MiB download + progress + SHA-256 + throughput | PASS | `3.50 s`, `28.53 MiB/s`, `6404` progress callbacks, SHA-256 `3a489d6c...9272` match |
 | Rename file | PASS | Renamed to `renamed_hello.txt` and verified via metadata |
 | Delete file & empty folder | PASS | Verified absent after deletion |
 | Recursive folder upload | PASS | `3` folders, `3` nested files |
 | Recursive folder download & SHA-256 | PASS | `3` folders, `3` files, all nested SHA-256 checksums matched |
-| Upload cancellation (mid-transfer) | PASS | Cancelled at ~25% (`1604` progress events), reported `partialRemoteID`, cleaned up partial object; subsequent upload on **same** session succeeded |
-| Download cancellation (mid-transfer) | PASS | Cancelled at ~25% (`1604` progress events), deleted `.droidbridge-part-*` staging file (`targetExists=false`), marked session `disconnected`; reconnect & recovery transfer succeeded |
-| Post-cancel USB-reset reconnect & recovery | PASS | Re-opened session, re-resolved folder handle by name, uploaded & deleted recovery file |
-| Isolated test artifact cleanup | PASS | `DroidBridge_M1B_Test_1797178405` removed recursively (`remaining=false`); final `probe` confirmed `19 folder(s), 1 file(s)` at root |
-| Physical USB cable disconnect (unplug) | NOT TESTED | `watch-disconnect-reconnect` timed out after 120s waiting for physical cable removal |
-| Physical USB cable reconnect (replug) | NOT TESTED | Dependent on physical cable unplug |
-| Mid-transfer physical cable disconnect | NOT TESTED | Dependent on physical cable unplug during active stream |
+| Upload cancellation (mid-transfer) | PASS | Cancelled at ~25% (`1606` progress events), immediate `cancellationRequested`/`cancelling`, cleaned partial object; subsequent upload on **same** session succeeded |
+| Download cancellation (mid-transfer) | PASS | Cancelled at ~25% (`1607` progress events), immediate `cancellationRequested`/`cancelling`, `.droidbridge-part-*` deleted (`targetExists=false`), session entered `recoveryRequired` & rejected new ops with `sessionRecoveryRequired` |
+| Post-cancel `recoverSession` & recovery transfer | PASS | `USBMTPTransferEngine.recoverSession` re-opened session, re-resolved folder handle by name, uploaded & deleted recovery file |
+| Isolated test artifact cleanup | PASS | `DroidBridge_M1B_Test_1797179175` removed recursively (`remaining=false`); final `probe` confirmed `19 folder(s), 1 file(s)` at root |
+| Physical USB cable disconnect (unplug) | PASS | `watch-disconnect-reconnect` detected physical cable removal as `deviceDisconnected` with `sessionState=disconnected` |
+| Physical USB cable reconnect (replug) | PASS | Re-enumerated `Infinix GT 20 Pro`, retried cleanly through Android MTP storage init, enumerated `Internal shared storage` |
+| Post-reconnect recovery transfer & SHA-256 | PASS | Uploaded, downloaded, SHA-256 verified, and deleted `droidbridge_phys_recovery.txt` cleanly |
+| Mid-transfer physical cable disconnect | NOT TESTED | Not executed interactively during an active `~3.4 s` stream |
 
 ---
 

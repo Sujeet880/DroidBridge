@@ -84,13 +84,15 @@ private struct ParsedItemID: Equatable {
     }
 }
 
-private final class ProgressCallbackBox {
+private final class ProgressCallbackBox: @unchecked Sendable {
     let operationID: UUID
     let totalBytes: UInt64
     let startedAt: CFAbsoluteTime
     let token: TransferCancellationToken?
     let handler: (@Sendable (TransferProgress) -> Void)?
-    var lastReportedBytes: UInt64 = 0
+    private let lock = NSLock()
+    private var _lastReportedBytes: UInt64 = 0
+    private var _nativeFinished = false
 
     init(
         operationID: UUID,
@@ -106,8 +108,13 @@ private final class ProgressCallbackBox {
         self.handler = handler
     }
 
+    var lastReportedBytes: UInt64 {
+        lock.withLock { _lastReportedBytes }
+    }
+
     func report(sent: UInt64, total: UInt64) {
-        lastReportedBytes = sent
+        let isCancelledNow = token?.isCancelled ?? false
+        lock.withLock { _lastReportedBytes = sent }
         guard let handler else { return }
         let effectiveTotal = total > 0 ? total : totalBytes
         let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
@@ -117,10 +124,40 @@ private final class ProgressCallbackBox {
                 bytesTransferred: sent,
                 totalBytes: effectiveTotal,
                 elapsedSeconds: elapsed,
-                state: .inProgress,
-                isCancelled: token?.isCancelled ?? false
+                state: isCancelledNow ? .cancelling : .inProgress,
+                isCancelled: isCancelledNow
             )
         )
+    }
+
+    func notifyCancellingImmediately() {
+        let (bytes, finished) = lock.withLock { (_lastReportedBytes, _nativeFinished) }
+        guard !finished, let handler else { return }
+        let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
+        handler(
+            TransferProgress(
+                operationID: operationID,
+                bytesTransferred: bytes,
+                totalBytes: totalBytes,
+                elapsedSeconds: elapsed,
+                state: .cancellationRequested,
+                isCancelled: true
+            )
+        )
+        handler(
+            TransferProgress(
+                operationID: operationID,
+                bytesTransferred: bytes,
+                totalBytes: totalBytes,
+                elapsedSeconds: elapsed,
+                state: .cancelling,
+                isCancelled: true
+            )
+        )
+    }
+
+    func markNativeFinished() {
+        lock.withLock { _nativeFinished = true }
     }
 }
 
@@ -343,6 +380,20 @@ public final class USBMTPTransferEngine: TransferEngine, @unchecked Sendable {
         activeSessionsByDeviceID.removeValue(forKey: deviceID)
         registryLock.unlock()
     }
+
+    /// Asynchronously closes a session (including one in `recoveryRequired` state)
+    /// and opens a fresh ready session for the same device.
+    public func recoverSession(
+        closing previous: any DeviceSession,
+        settlementDelaySeconds: TimeInterval = 1.0
+    ) async throws -> any DeviceSession {
+        let targetID = previous.deviceInfo.id
+        await previous.close()
+        if settlementDelaySeconds > 0 {
+            try await Task.sleep(nanoseconds: UInt64(settlementDelaySeconds * 1_000_000_000))
+        }
+        return try await openSession(for: targetID)
+    }
 }
 
 public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
@@ -384,7 +435,7 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 stateLock.lock()
                 let handle = nativeHandle
                 nativeHandle = nil
-                if _state != .disconnected {
+                if _state != .disconnected && _state != .recoveryRequired {
                     _state = .closed
                 }
                 stateLock.unlock()
@@ -635,16 +686,6 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
             }
 
             let cancelBox = CancelFlagBox()
-
-            if let cancellation {
-                let registered = cancellation.registerCancelHook {
-                    cancelBox.cancel()
-                }
-                if !registered {
-                    throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
-                }
-            }
-
             let startedAt = CFAbsoluteTimeGetCurrent()
             let box = ProgressCallbackBox(
                 operationID: operationID,
@@ -653,6 +694,17 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 token: cancellation,
                 handler: progress
             )
+
+            if let cancellation {
+                let registered = cancellation.registerCancelHook {
+                    cancelBox.cancel()
+                    box.notifyCancellingImmediately()
+                }
+                if !registered {
+                    throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
+                }
+            }
+
             progress?(
                 TransferProgress(
                     operationID: operationID,
@@ -677,6 +729,7 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                     &errMsgPtr
                 )
             }
+            box.markNativeFinished()
             let errMsg = takeCString(errMsgPtr)
 
             let localFM = FileManager.default
@@ -688,14 +741,25 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 // Aborting an active MTP GetObject bulk-IN stream can leave the device's bulk pipe
                 // out-of-sync until the session is closed and reopened.
                 self.stateLock.lock()
-                self._state = .disconnected
+                self._state = .recoveryRequired
                 self.stateLock.unlock()
+                let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
                 progress?(
                     TransferProgress(
                         operationID: operationID,
                         bytesTransferred: box.lastReportedBytes,
                         totalBytes: meta.size,
-                        elapsedSeconds: CFAbsoluteTimeGetCurrent() - startedAt,
+                        elapsedSeconds: elapsed,
+                        state: .recoveryRequired,
+                        isCancelled: true
+                    )
+                )
+                progress?(
+                    TransferProgress(
+                        operationID: operationID,
+                        bytesTransferred: box.lastReportedBytes,
+                        totalBytes: meta.size,
+                        elapsedSeconds: elapsed,
                         state: .cancelled,
                         isCancelled: true
                     )
@@ -822,16 +886,6 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
             }
 
             let cancelBox = CancelFlagBox()
-
-            if let cancellation {
-                let registered = cancellation.registerCancelHook {
-                    cancelBox.cancel()
-                }
-                if !registered {
-                    throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
-                }
-            }
-
             let startedAt = CFAbsoluteTimeGetCurrent()
             let box = ProgressCallbackBox(
                 operationID: operationID,
@@ -840,6 +894,17 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 token: cancellation,
                 handler: progress
             )
+
+            if let cancellation {
+                let registered = cancellation.registerCancelHook {
+                    cancelBox.cancel()
+                    box.notifyCancellingImmediately()
+                }
+                if !registered {
+                    throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
+                }
+            }
+
             progress?(
                 TransferProgress(
                     operationID: operationID,
@@ -873,6 +938,7 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                     )
                 }
             }
+            box.markNativeFinished()
             let errMsg = takeCString(errMsgPtr)
 
             if status == DB_MTP_ERR_CANCELLED || (cancellation?.isCancelled == true) {
@@ -971,6 +1037,8 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 guard let handle, currentState == .connected else {
                     stateLock.unlock()
                     switch currentState {
+                    case .recoveryRequired:
+                        continuation.resume(throwing: TransferError.sessionRecoveryRequired("Session requires USB reset recovery before starting new transfers"))
                     case .disconnected:
                         continuation.resume(throwing: TransferError.deviceDisconnected("USB session disconnected"))
                     case .busy:

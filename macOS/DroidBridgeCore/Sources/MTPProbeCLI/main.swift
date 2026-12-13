@@ -397,32 +397,30 @@ private func runFullValidation(engine: USBMTPTransferEngine, cancelPayloadMiB: I
             print("[FAIL] Download cancellation did not trigger before completion")
         } catch let TransferError.cancelled(_, localPartial) {
             let existsAtTarget = FileManager.default.fileExists(atPath: dlCancelTarget.path)
-            print("[PASS] Download cancelled mid-transfer: partialCleanedUp=\(!existsAtTarget), stagingReported=\(localPartial?.lastPathComponent ?? "none"), events=\(dlCancelRecorder.events.count), sessionState=\(session.state.rawValue)")
+            let states = dlCancelRecorder.events.map(\.state)
+            let sawImmediateCancelling = states.contains(.cancellationRequested) && states.contains(.cancelling)
+            let sawRecoveryState = states.contains(.recoveryRequired) && states.last == .cancelled
+            print("[PASS] Download cancelled mid-transfer: partialCleanedUp=\(!existsAtTarget), stagingReported=\(localPartial?.lastPathComponent ?? "none"), events=\(dlCancelRecorder.events.count), sessionState=\(session.state.rawValue), immediateCancelling=\(sawImmediateCancelling), terminalRecoveryToCancelled=\(sawRecoveryState)")
         }
 
-        await session.close()
+        // Verify .recoveryRequired session rejects new transfers cleanly
+        do {
+            _ = try await session.listStorages()
+            print("[FAIL] Expected sessionRecoveryRequired on cancelled download session")
+        } catch let TransferError.sessionRecoveryRequired(msg) {
+            print("[PASS] Session in recoveryRequired state rejected new operation: \(msg)")
+        }
+
         closedSessionCleanly = true
-        print("Closed cancelled session; waiting 1.5s for USB reset settlement...")
-        try await Task.sleep(nanoseconds: 1_500_000_000)
-
-        let recoveryDevices = try await engine.discoverDevices()
-        guard let recoveryTarget = recoveryDevices.first else {
-            throw TransferError.deviceUnavailable("Device missing after download cancel")
-        }
-        var recoverySession = try await engine.openSession(for: recoveryTarget.id)
+        print("Recovering from cancelled download session via USBMTPTransferEngine.recoverSession...")
+        var recoverySession = try await engine.recoverSession(closing: session, settlementDelaySeconds: 1.5)
         var rootAfterReset: [RemoteItem]
         do {
             _ = try await recoverySession.listStorages()
             rootAfterReset = try await recoverySession.listItems(in: primaryStorage.id, parent: nil)
         } catch {
             // If libmtp reset the USB bus internally during openSession, reopen one clean session after settlement.
-            await recoverySession.close()
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-            let devsRetry = try await engine.discoverDevices()
-            guard let targetRetry = devsRetry.first else {
-                throw TransferError.deviceUnavailable("Device missing on post-reset reopen")
-            }
-            recoverySession = try await engine.openSession(for: targetRetry.id)
+            recoverySession = try await engine.recoverSession(closing: recoverySession, settlementDelaySeconds: 1.0)
             _ = try await recoverySession.listStorages()
             rootAfterReset = try await recoverySession.listItems(in: primaryStorage.id, parent: nil)
         }
@@ -766,24 +764,26 @@ private func runWatchDisconnectReconnect(engine: USBMTPTransferEngine) async thr
 
     print("ACTION REQUIRED: Reconnect the USB cable, unlock phone, and select File Transfer / MTP...")
     var reconnected: (any DeviceSession)?
+    var recStorages: [StorageInfo] = []
     for _ in 0..<240 {
         let rediscovered = try await engine.discoverDevices()
         if let dev = rediscovered.first {
             if let s = try? await engine.openSession(for: dev.id) {
-                reconnected = s
-                break
+                if let storagesList = try? await s.listStorages(), !storagesList.isEmpty {
+                    reconnected = s
+                    recStorages = storagesList
+                    break
+                }
+                // Phone may still be transitioning from Charging to File Transfer / MTP; settle and retry.
+                await s.close()
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
             }
         }
         try await Task.sleep(nanoseconds: 500_000_000)
     }
-    guard let recoverySession = reconnected else {
-        throw TransferError.deviceUnavailable("Timed out waiting for physical USB reconnect")
-    }
-
-    let recStorages = try await recoverySession.listStorages()
-    guard let recPrimary = recStorages.first else {
-        await recoverySession.close()
-        throw TransferError.deviceUnavailable("No storage on reconnect")
+    guard let recoverySession = reconnected, let recPrimary = recStorages.first else {
+        throw TransferError.deviceUnavailable("Timed out waiting for physical USB reconnect with writable MTP storage")
     }
     print("[PASS] Physical USB reconnect & storage enumeration succeeded: \(recPrimary.name)")
 

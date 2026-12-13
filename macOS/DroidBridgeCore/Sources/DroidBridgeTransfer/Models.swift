@@ -171,6 +171,9 @@ public struct RemoteItem: Equatable, Sendable, Codable {
 public enum TransferState: String, Equatable, Sendable, Codable {
     case pending
     case inProgress
+    case cancellationRequested
+    case cancelling
+    case recoveryRequired
     case completed
     case cancelled
     case failed
@@ -232,6 +235,7 @@ public enum SessionState: String, Equatable, Sendable {
     case connecting
     case connected
     case busy
+    case recoveryRequired
     case disconnected
     case closed
     case failed
@@ -241,6 +245,7 @@ public enum TransferError: Error, Equatable, Sendable, LocalizedError {
     case deviceUnavailable(String)
     case deviceBusy(String)
     case deviceDisconnected(String)
+    case sessionRecoveryRequired(String)
     case sessionClosed
     case sessionOpenFailed(attempts: Int, underlying: String)
     case storageNotFound(StorageID)
@@ -262,6 +267,8 @@ public enum TransferError: Error, Equatable, Sendable, LocalizedError {
             return "Device busy: \(reason)"
         case .deviceDisconnected(let reason):
             return "Device disconnected: \(reason)"
+        case .sessionRecoveryRequired(let reason):
+            return "Session recovery required: \(reason)"
         case .sessionClosed:
             return "Device session is closed"
         case .sessionOpenFailed(let attempts, let underlying):

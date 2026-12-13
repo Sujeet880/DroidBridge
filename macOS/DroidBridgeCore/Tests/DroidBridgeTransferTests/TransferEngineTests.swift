@@ -24,9 +24,13 @@ private final class MockDeviceSession: DeviceSession, @unchecked Sendable {
         lock.withLock { _state = .disconnected }
     }
 
+    func simulateRecoveryRequired() {
+        lock.withLock { _state = .recoveryRequired }
+    }
+
     func close() async {
         lock.withLock {
-            if _state != .disconnected {
+            if _state != .disconnected && _state != .recoveryRequired {
                 _state = .closed
             }
         }
@@ -37,6 +41,8 @@ private final class MockDeviceSession: DeviceSession, @unchecked Sendable {
             switch _state {
             case .connected:
                 return
+            case .recoveryRequired:
+                throw TransferError.sessionRecoveryRequired("Simulated recovery required")
             case .disconnected:
                 throw TransferError.deviceDisconnected("Simulated disconnect")
             case .busy:
@@ -336,12 +342,47 @@ struct TransferEngineTests {
             _ = try await session.listStorages()
         }
 
+        let session3 = MockDeviceSession(deviceInfo: device, storages: [storage])
+        session3.simulateRecoveryRequired()
+        #expect(session3.state == .recoveryRequired)
+        await #expect(throws: TransferError.sessionRecoveryRequired("Simulated recovery required")) {
+            _ = try await session3.listStorages()
+        }
+        await session3.close()
+        #expect(session3.state == .recoveryRequired)
+
         let session2 = MockDeviceSession(deviceInfo: device, storages: [storage])
         await session2.close()
         #expect(session2.state == .closed)
         await #expect(throws: TransferError.sessionClosed) {
             _ = try await session2.listStorages()
         }
+    }
+
+    @Test("TransferState models cancellationRequested, cancelling, recoveryRequired, and cancelled distinctly")
+    func cancellationStateLifecycle() {
+        let opID = UUID()
+        let states: [TransferState] = [
+            .pending,
+            .inProgress,
+            .cancellationRequested,
+            .cancelling,
+            .recoveryRequired,
+            .cancelled
+        ]
+        #expect(Set(states).count == 6)
+
+        let cancelling = TransferProgress(
+            operationID: opID,
+            bytesTransferred: 25,
+            totalBytes: 100,
+            elapsedSeconds: 1.0,
+            state: .cancelling,
+            isCancelled: true
+        )
+        #expect(cancelling.state == .cancelling)
+        #expect(cancelling.isCancelled == true)
+        #expect(cancelling.percentage == 25.0)
     }
 
     @Test("Recursive folder upload and download preserve structure and bytes on mock session")

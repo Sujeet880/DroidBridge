@@ -9,6 +9,8 @@
 
 struct db_mtp_session {
     LIBMTP_mtpdevice_t *device;
+    uint32_t bus_location;
+    uint8_t devnum;
 };
 
 struct db_mtp_cancel_flag {
@@ -70,12 +72,13 @@ static db_mtp_status_t map_libmtp_error(LIBMTP_error_number_t err) {
     }
 }
 
-static db_mtp_status_t extract_device_error(
-    LIBMTP_mtpdevice_t *device,
+static db_mtp_status_t extract_session_error(
+    db_mtp_session_t *session,
     db_mtp_status_t fallback_status,
     const char *fallback_msg,
     char **out_error_msg
 ) {
+    LIBMTP_mtpdevice_t *device = session != NULL ? session->device : NULL;
     if (out_error_msg != NULL) {
         *out_error_msg = NULL;
     }
@@ -87,56 +90,65 @@ static db_mtp_status_t extract_device_error(
     }
 
     LIBMTP_error_t *stack = LIBMTP_Get_Errorstack(device);
+    db_mtp_status_t chosen = fallback_status;
+
     if (stack == NULL) {
         if (out_error_msg != NULL && fallback_msg != NULL) {
             *out_error_msg = strdup(fallback_msg);
         }
-        return fallback_status;
-    }
-
-    db_mtp_status_t chosen = fallback_status;
-    size_t total_len = 0;
-    for (LIBMTP_error_t *cur = stack; cur != NULL; cur = cur->next) {
-        db_mtp_status_t mapped = map_libmtp_error(cur->errornumber);
-        if (mapped == DB_MTP_ERR_CANCELLED ||
-            mapped == DB_MTP_ERR_USB_DISCONNECTED ||
-            mapped == DB_MTP_ERR_NO_DEVICE ||
-            mapped == DB_MTP_ERR_STORAGE_FULL) {
-            chosen = mapped;
-        } else if (chosen == DB_MTP_ERR_GENERAL && mapped != DB_MTP_OK) {
-            chosen = mapped;
-        }
-        if (cur->error_text != NULL) {
-            total_len += strlen(cur->error_text) + 3;
-            if (strstr(cur->error_text, "PTP_ERROR_IO") != NULL ||
-                strstr(cur->error_text, "No such device") != NULL ||
-                strstr(cur->error_text, "LIBUSB_ERROR_NO_DEVICE") != NULL ||
-                strstr(cur->error_text, "LIBUSB_ERROR_IO") != NULL) {
-                chosen = DB_MTP_ERR_USB_DISCONNECTED;
+    } else {
+        size_t total_len = 0;
+        for (LIBMTP_error_t *cur = stack; cur != NULL; cur = cur->next) {
+            db_mtp_status_t mapped = map_libmtp_error(cur->errornumber);
+            if (mapped == DB_MTP_ERR_CANCELLED ||
+                mapped == DB_MTP_ERR_USB_DISCONNECTED ||
+                mapped == DB_MTP_ERR_NO_DEVICE ||
+                mapped == DB_MTP_ERR_STORAGE_FULL) {
+                chosen = mapped;
+            } else if (chosen == DB_MTP_ERR_GENERAL && mapped != DB_MTP_OK) {
+                chosen = mapped;
             }
-        }
-    }
-
-    if (out_error_msg != NULL) {
-        if (total_len > 0) {
-            char *buf = (char *)calloc(total_len + 1, 1);
-            if (buf != NULL) {
-                for (LIBMTP_error_t *cur = stack; cur != NULL; cur = cur->next) {
-                    if (cur->error_text != NULL) {
-                        if (buf[0] != '\0') {
-                            strcat(buf, "; ");
-                        }
-                        strcat(buf, cur->error_text);
-                    }
+            if (cur->error_text != NULL) {
+                total_len += strlen(cur->error_text) + 3;
+                if (strstr(cur->error_text, "PTP_ERROR_IO") != NULL ||
+                    strstr(cur->error_text, "No such device") != NULL ||
+                    strstr(cur->error_text, "LIBUSB_ERROR_NO_DEVICE") != NULL ||
+                    strstr(cur->error_text, "LIBUSB_ERROR_IO") != NULL) {
+                    chosen = DB_MTP_ERR_USB_DISCONNECTED;
                 }
-                *out_error_msg = buf;
             }
-        } else if (fallback_msg != NULL) {
-            *out_error_msg = strdup(fallback_msg);
         }
+
+        if (out_error_msg != NULL) {
+            if (total_len > 0) {
+                char *buf = (char *)calloc(total_len + 1, 1);
+                if (buf != NULL) {
+                    for (LIBMTP_error_t *cur = stack; cur != NULL; cur = cur->next) {
+                        if (cur->error_text != NULL) {
+                            if (buf[0] != '\0') {
+                                strcat(buf, "; ");
+                            }
+                            strcat(buf, cur->error_text);
+                        }
+                    }
+                    *out_error_msg = buf;
+                }
+            } else if (fallback_msg != NULL) {
+                *out_error_msg = strdup(fallback_msg);
+            }
+        }
+
+        LIBMTP_Clear_Errorstack(device);
     }
 
-    LIBMTP_Clear_Errorstack(device);
+    if (chosen != DB_MTP_ERR_CANCELLED &&
+        chosen != DB_MTP_ERR_STORAGE_FULL &&
+        chosen != DB_MTP_ERR_USB_DISCONNECTED &&
+        session != NULL &&
+        LIBMTP_Check_Specific_Device((int)session->bus_location, (int)session->devnum) == 0) {
+        chosen = DB_MTP_ERR_USB_DISCONNECTED;
+    }
+
     return chosen;
 }
 
@@ -335,6 +347,8 @@ db_mtp_status_t db_mtp_open_session(
         return DB_MTP_ERR_NO_DEVICE;
     }
 
+    uint32_t actual_bus = raw[target_index].bus_location;
+    uint8_t actual_dev = raw[target_index].devnum;
     LIBMTP_mtpdevice_t *mtp_dev = LIBMTP_Open_Raw_Device_Uncached(&raw[target_index]);
     LIBMTP_FreeMemory(raw);
     raw = NULL;
@@ -355,6 +369,8 @@ db_mtp_status_t db_mtp_open_session(
         return DB_MTP_ERR_GENERAL;
     }
     session->device = mtp_dev;
+    session->bus_location = actual_bus;
+    session->devnum = actual_dev;
 
     out_details->manufacturer = dup_libmtp_str_and_free(LIBMTP_Get_Manufacturername(mtp_dev));
     out_details->model = dup_libmtp_str_and_free(LIBMTP_Get_Modelname(mtp_dev));
@@ -414,8 +430,8 @@ db_mtp_status_t db_mtp_list_storages(
     }
 
     if (LIBMTP_Get_Storage(session->device, LIBMTP_STORAGE_SORTBY_NOTSORTED) != 0) {
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_PTP,
             "LIBMTP_Get_Storage failed",
             out_error_msg);
@@ -505,8 +521,8 @@ db_mtp_status_t db_mtp_list_items(
     if (files == NULL) {
         LIBMTP_error_t *stack = LIBMTP_Get_Errorstack(session->device);
         if (stack != NULL) {
-            return extract_device_error(
-                session->device,
+            return extract_session_error(
+                session,
                 DB_MTP_ERR_PTP,
                 "LIBMTP_Get_Files_And_Folders failed",
                 out_error_msg);
@@ -570,8 +586,8 @@ db_mtp_status_t db_mtp_get_item_metadata(
     LIBMTP_Clear_Errorstack(session->device);
     LIBMTP_file_t *meta = LIBMTP_Get_Filemetadata(session->device, item_id);
     if (meta == NULL) {
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_NOT_FOUND,
             "MTP object not found",
             out_error_msg);
@@ -632,8 +648,8 @@ db_mtp_status_t db_mtp_create_folder(
     free(mutable_name);
 
     if (folder_id == 0) {
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_PTP,
             "LIBMTP_Create_Folder failed",
             out_error_msg);
@@ -670,8 +686,8 @@ db_mtp_status_t db_mtp_rename_object(
     free(mutable_name);
 
     if (rc != 0) {
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_PTP,
             "LIBMTP_Set_Object_Filename failed",
             out_error_msg);
@@ -699,8 +715,8 @@ db_mtp_status_t db_mtp_delete_object(
     LIBMTP_Clear_Errorstack(session->device);
     int rc = LIBMTP_Delete_Object(session->device, item_id);
     if (rc != 0) {
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_PTP,
             "LIBMTP_Delete_Object failed",
             out_error_msg);
@@ -758,8 +774,8 @@ db_mtp_status_t db_mtp_download_file(
             }
             return DB_MTP_ERR_CANCELLED;
         }
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_PTP,
             "LIBMTP_Get_File_To_File failed",
             out_error_msg);
@@ -848,8 +864,8 @@ db_mtp_status_t db_mtp_upload_file(
             }
             return DB_MTP_ERR_CANCELLED;
         }
-        return extract_device_error(
-            session->device,
+        return extract_session_error(
+            session,
             DB_MTP_ERR_PTP,
             "LIBMTP_Send_File_From_File failed",
             out_error_msg);
