@@ -53,18 +53,17 @@
 11. **Physical-Device Test Results:**
     - **Physical Device:** INFINIX `Infinix X6871` (`X6871-IN`), Android 16 (SDK 36), 1080×2436, ADB serial `1206931477134931`
     - **Tested Application Version:** `com.droidbridge.android` `0.1.0` (`versionCode = 1`, debug build)
-    - **Stabilization Commit:** `14a15bffcf52abe58b9e76cef80f8d5d4eb7e826` (`fix(android): stabilize Phase 1 after physical device QA`)
+    - **Stabilization Commit:** `14a15bf` (`fix(android): stabilize Phase 1 after physical device QA`)
     - **Individual Test Results:**
       - **Home** (startup, insets, selected MacBook, connection status, Send Files / Browse Mac entry points, active mock transfer, cancel): **PASS**
-      - **My Devices** (MacBook Air & MacBook Pro mock records, connected/disconnected display): **PASS**
-      - **My Devices** (individual selection, `Status` cycling, `Add Device` placeholder dialog, empty state via `Clear`/`Restore`): **NOT TESTED** on physical device (verified in unit tests / UI code)
-      - **File Picker** (native `DocumentsUI` launch & graceful Back cancellation): **PASS**
-      - **File Picker** (picking single/multiple real files from device storage, metadata display, `Remove`/`Clear All` in UI): **NOT TESTED** on physical device (requires manual file choice in `DocumentsUI`)
-      - **Browse Mac** (placeholder screen, selected MacBook info, no real remote filesystem access): **PASS**
-      - **Transfer History** (mock sent/received records, Completed/Failed/Cancelled states): **PASS**
-      - **Transfer History** (filter chips, empty state via `Clear`/`Restore`): **NOT TESTED** on physical device
+      - **My Devices** (MacBook Air & MacBook Pro mock records, connected/disconnected display, individual selection reflected on Home/Send/Browse, `Status` cycling, `Add Device` placeholder dialog open/close, `Clear` empty state, `Restore Sample Devices`): **PASS**
+      - **File Picker** (native `DocumentsUI` launch, single-file selection `droidbridge_qa_note.txt` `34 B`, multi-file selection `droidbridge_qa_data.json` `46 B`, individual `Remove`, picker Back cancellation preserving state, `Clear All`, re-selecting after clear): **PASS** (temporary QA files removed from `/sdcard/Download` after test)
+      - **Browse Mac** (placeholder screen, selected MacBook info, unavailable state when disconnected, placeholder folders when connected, no real remote filesystem access): **PASS**
+      - **Transfer History** (mock sent/received records, Completed/Failed/Cancelled states, `Clear` empty state, `Restore Sample History`): **PASS**
       - **Settings** (device name edit, System/Light/Dark themes, persistence across `am force-stop`, version `0.1.0 (1)`): **PASS**
-      - **General UI** (bottom navigation, Android back navigation, text readability, touch targets, scrolling, system bars, 0 `AndroidRuntime` crashes): **PASS**
+      - **General UI & Final Regression** (bottom navigation, Android back navigation, text readability, `SimulatedBadge` non-wrapping/non-crushing, status-bar icon tint matching theme, 0 `AndroidRuntime` crashes or ANRs): **PASS**
+    - **Further USB-Connected Physical-Device Testing Required:** **No** (for Phase 1).
+    - **Final Phase 1 Acceptance Readiness:** **READY FOR PHASE 1 ACCEPTANCE** (pending Master Control sign-off; production release signing remains pending for release builds).
 
 12. **Screenshots (Saved Locally Only):**
     - `/Users/sujitwork/.gemini/antigravity/brain/92f6d88d-3a7e-4e81-a0b5-648255e58211/scratch/qa/01_home_light.png`
@@ -84,7 +83,7 @@
 
 15. **Known Limitations:**
     - All device states, active transfer progress, folder browsing, and transfer history are simulated Phase 1 mocks.
-    - Interactive file selection inside `DocumentsUI` and empty-state toggles in Devices/History remain **NOT TESTED** on the physical phone.
+    - Release APK signing awaits a production keystore.
 
 16. **Deviations from Master Control Instructions:**
     - None. All Phase 1 restrictions and `AGENTS.md` rules were followed.
