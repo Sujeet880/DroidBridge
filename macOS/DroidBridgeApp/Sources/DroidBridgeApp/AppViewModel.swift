@@ -109,20 +109,28 @@ public final class AppViewModel: ObservableObject {
     // MARK: - Appearance
     @Published public var appearancePreference: AppearancePreference
 
+    // MARK: - Focus & Locations
+    @Published public var focusedPane: FocusedPane = .mac
+    @Published public private(set) var favoriteLocations: [MacQuickLocation] = []
+    @Published public private(set) var mountedVolumeLocations: [MacQuickLocation] = []
+
     // MARK: - Local Mac Pane
+    @Published public private(set) var localHistory: NavigationHistory<URL>
     @Published public var localDirectory: URL
     @Published public var localItems: [LocalFileItem] = []
-    @Published public var selectedLocalItemID: URL?
+    @Published public var localSelection = PaneSelectionModel<URL>()
     @Published public var localErrorMessage: String?
+    @Published public var isLocalPermissionDenied = false
     @Published public var isLoadingLocal = false
 
     // MARK: - Remote Android Pane
     @Published public var connectionStatus: ConnectionStatus = .disconnected
     @Published public var storages: [StorageInfo] = []
     @Published public var selectedStorageID: StorageID?
+    @Published public private(set) var remoteHistory: NavigationHistory<RemoteLocation>?
     @Published public var remoteBreadcrumb: [RemoteItem] = []
     @Published public var remoteItems: [RemoteItem] = []
-    @Published public var selectedRemoteItemID: RemoteItemID?
+    @Published public var remoteSelection = PaneSelectionModel<RemoteItemID>()
     @Published public var remoteErrorMessage: String?
     @Published public var isLoadingRemote = false
 
@@ -131,12 +139,18 @@ public final class AppViewModel: ObservableObject {
     @Published public var transferPhase: AppTransferPhase = .ready
     @Published public var lastCompletedNotice: String?
 
+    public private(set) var activeSessionToken: UUID?
+
     private let engine: any TransferEngine
     private let userDefaults: UserDefaults
+    private let homeDirectory: URL
+    private let dropDeduplicator = DropDeduplicator()
     private var activeSession: (any DeviceSession)?
     private var activeCancellationToken: TransferCancellationToken?
     private var usbMonitor: USBDeviceMonitor?
     private var isConnectingOrRecovering = false
+    private var localNavigationGeneration: UInt64 = 0
+    private var remoteNavigationGeneration: UInt64 = 0
 
     public init(
         engine: any TransferEngine = USBMTPTransferEngine(),
@@ -146,7 +160,12 @@ public final class AppViewModel: ObservableObject {
     ) {
         self.engine = engine
         self.userDefaults = userDefaults
-        self.localDirectory = initialLocalDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        self.homeDirectory = LocalBrowserService.defaultDirectory()
+        let canonicalInitial = initialLocalDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        self.localDirectory = canonicalInitial
+        self.localHistory = NavigationHistory(initial: canonicalInitial)
+        self.favoriteLocations = LocalBrowserService.favoriteLocations()
+        self.mountedVolumeLocations = LocalBrowserService.mountedVolumeLocations()
 
         if let storedRaw = userDefaults.string(forKey: AppearancePreference.storageKey),
            let parsed = AppearancePreference(rawValue: storedRaw) {
@@ -184,18 +203,103 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    // MARK: - Computed Navigation & Selection Properties
+
     public var currentStorage: StorageInfo? {
         storages.first { $0.id == selectedStorageID }
     }
 
+    public var activeDeviceID: DeviceID? {
+        activeSession?.deviceInfo.id
+    }
+
+    public var selectedLocalItemID: URL? {
+        get {
+            if let anchor = localSelection.anchorID, localSelection.selectedIDs.contains(anchor) {
+                return anchor
+            }
+            return localItems.first(where: { localSelection.selectedIDs.contains($0.id) })?.id
+        }
+        set {
+            if let id = newValue {
+                localSelection.selectSingle(id.standardizedFileURL.resolvingSymlinksInPath())
+            } else {
+                localSelection.clear()
+            }
+        }
+    }
+
+    public var selectedRemoteItemID: RemoteItemID? {
+        get {
+            if let anchor = remoteSelection.anchorID, remoteSelection.selectedIDs.contains(anchor) {
+                return anchor
+            }
+            return remoteItems.first(where: { remoteSelection.selectedIDs.contains($0.id) })?.id
+        }
+        set {
+            if let id = newValue {
+                remoteSelection.selectSingle(id)
+            } else {
+                remoteSelection.clear()
+            }
+        }
+    }
+
+    public var selectedLocalItems: [LocalFileItem] {
+        localItems.filter { localSelection.selectedIDs.contains($0.id) }
+    }
+
+    public var selectedRemoteItems: [RemoteItem] {
+        remoteItems.filter { remoteSelection.selectedIDs.contains($0.id) }
+    }
+
     public var selectedLocalItem: LocalFileItem? {
-        guard let id = selectedLocalItemID else { return nil }
-        return localItems.first { $0.id == id }
+        selectedLocalItems.first
     }
 
     public var selectedRemoteItem: RemoteItem? {
-        guard let id = selectedRemoteItemID else { return nil }
-        return remoteItems.first { $0.id == id }
+        selectedRemoteItems.first
+    }
+
+    public var canGoLocalBack: Bool {
+        localHistory.canGoBack
+    }
+
+    public var canGoLocalForward: Bool {
+        localHistory.canGoForward
+    }
+
+    public var canGoLocalUp: Bool {
+        localDirectory.path != "/"
+    }
+
+    public var localBreadcrumbs: [LocalBreadcrumbSegment] {
+        LocalBrowserService.breadcrumbSegments(for: localDirectory, homeDirectory: homeDirectory)
+    }
+
+    public var canGoRemoteBack: Bool {
+        (remoteHistory?.canGoBack ?? false) && connectionStatus.isReady && !transferPhase.isActive
+    }
+
+    public var canGoRemoteForward: Bool {
+        (remoteHistory?.canGoForward ?? false) && connectionStatus.isReady && !transferPhase.isActive
+    }
+
+    public var canGoRemoteUp: Bool {
+        (remoteHistory?.current.canGoUp ?? false) && connectionStatus.isReady && !transferPhase.isActive
+    }
+
+    public var canGoRemoteHome: Bool {
+        connectionStatus.isReady && selectedStorageID != nil && !transferPhase.isActive
+    }
+
+    public var remoteBreadcrumbs: [RemoteBreadcrumbSegment] {
+        guard let storage = currentStorage else { return [] }
+        var segments = [RemoteBreadcrumbSegment(index: -1, title: storage.name)]
+        for (idx, item) in remoteBreadcrumb.enumerated() {
+            segments.append(RemoteBreadcrumbSegment(index: idx, title: item.name))
+        }
+        return segments
     }
 
     public var canUpload: Bool {
@@ -203,14 +307,14 @@ public final class AppViewModel: ObservableObject {
         !transferPhase.isActive &&
         !isLoadingRemote &&
         selectedStorageID != nil &&
-        selectedLocalItem?.isDirectory == false
+        !selectedLocalItems.isEmpty
     }
 
     public var canDownload: Bool {
         connectionStatus.isReady &&
         !transferPhase.isActive &&
         !isLoadingRemote &&
-        selectedRemoteItem?.isDirectory == false
+        !selectedRemoteItems.isEmpty
     }
 
     public var canCancel: Bool {
@@ -228,44 +332,188 @@ public final class AppViewModel: ObservableObject {
         lastCompletedNotice = nil
         if transferPhase == .cancelled || transferPhase == .disconnected {
             transferPhase = .ready
+        } else if case .failed = transferPhase {
+            transferPhase = .ready
         }
     }
 
     public func startup() async {
         applyAppearanceToWindows()
+        refreshLocations()
         await refreshLocal()
         await connectToDeviceIfAvailable()
+    }
+
+    // MARK: - Selection & Focus
+
+    public func refreshLocations() {
+        favoriteLocations = LocalBrowserService.favoriteLocations()
+        mountedVolumeLocations = LocalBrowserService.mountedVolumeLocations()
+    }
+
+    public func handleLocalRowClick(_ item: LocalFileItem, commandPressed: Bool, shiftPressed: Bool) {
+        focusedPane = .mac
+        localSelection.handleClick(
+            on: item.id,
+            in: localItems.map(\.id),
+            commandPressed: commandPressed,
+            shiftPressed: shiftPressed
+        )
+    }
+
+    public func handleRemoteRowClick(_ item: RemoteItem, commandPressed: Bool, shiftPressed: Bool) {
+        focusedPane = .android
+        remoteSelection.handleClick(
+            on: item.id,
+            in: remoteItems.map(\.id),
+            commandPressed: commandPressed,
+            shiftPressed: shiftPressed
+        )
+    }
+
+    public func selectAllInFocusedPane() {
+        switch focusedPane {
+        case .mac:
+            localSelection.selectAll(in: localItems.map(\.id))
+        case .android:
+            remoteSelection.selectAll(in: remoteItems.map(\.id))
+        }
+    }
+
+    public func navigateBackInFocusedPane() async {
+        switch focusedPane {
+        case .mac:
+            await navigateLocalBack()
+        case .android:
+            await navigateRemoteBack()
+        }
+    }
+
+    public func navigateForwardInFocusedPane() async {
+        switch focusedPane {
+        case .mac:
+            await navigateLocalForward()
+        case .android:
+            await navigateRemoteForward()
+        }
+    }
+
+    public func navigateUpInFocusedPane() async {
+        switch focusedPane {
+        case .mac:
+            await navigateLocalUp()
+        case .android:
+            await navigateRemoteUp()
+        }
+    }
+
+    public func refreshFocusedPane() async {
+        switch focusedPane {
+        case .mac:
+            await refreshLocal()
+        case .android:
+            await refreshRemote()
+        }
+    }
+
+    public func localDragURLs(startingFrom item: LocalFileItem) -> [URL] {
+        if localSelection.selectedIDs.contains(item.id) {
+            let selected = selectedLocalItems.map(\.url)
+            if !selected.isEmpty {
+                return selected
+            }
+        }
+        return [item.url]
+    }
+
+    public func remoteDragPayload(startingFrom item: RemoteItem) -> RemoteDragBatchPayload? {
+        guard connectionStatus.isReady,
+              let token = activeSessionToken,
+              let deviceID = activeDeviceID,
+              let storageID = selectedStorageID else {
+            return nil
+        }
+
+        let itemIDs: [RemoteItemID]
+        if remoteSelection.selectedIDs.contains(item.id) {
+            let selected = selectedRemoteItems.map(\.id)
+            itemIDs = selected.isEmpty ? [item.id] : selected
+        } else {
+            itemIDs = [item.id]
+        }
+
+        return RemoteDragBatchPayload(
+            sessionToken: token,
+            deviceID: deviceID,
+            storageID: storageID,
+            itemIDs: itemIDs
+        )
     }
 
     // MARK: - Local Browser Actions
 
     public func refreshLocal() async {
+        refreshLocations()
+        localNavigationGeneration &+= 1
+        let generation = localNavigationGeneration
+        let target = localDirectory
         isLoadingLocal = true
         localErrorMessage = nil
-        let target = localDirectory
+        isLocalPermissionDenied = false
+
         do {
             let items = try await LocalBrowserService.listDirectory(at: target)
+            guard generation == localNavigationGeneration else { return }
             localItems = items
-            if let sel = selectedLocalItemID, !items.contains(where: { $0.id == sel }) {
-                selectedLocalItemID = nil
-            }
+            localSelection.reconcile(with: items.map(\.id))
+            isLoadingLocal = false
         } catch {
+            guard generation == localNavigationGeneration else { return }
             localItems = []
+            localSelection.clear()
+            isLocalPermissionDenied = LocalBrowserService.isPermissionError(error)
             localErrorMessage = UserFacingErrorMapper.message(for: error)
+            isLoadingLocal = false
         }
-        isLoadingLocal = false
     }
 
     public func navigateLocal(to directory: URL) async {
-        localDirectory = directory.standardizedFileURL.resolvingSymlinksInPath()
-        selectedLocalItemID = nil
+        focusedPane = .mac
+        let canonical = directory.standardizedFileURL.resolvingSymlinksInPath()
+        guard canonical != localDirectory else {
+            await refreshLocal()
+            return
+        }
+        localHistory.navigate(to: canonical)
+        localDirectory = canonical
+        localSelection.clear()
+        await refreshLocal()
+    }
+
+    public func navigateLocalBack() async {
+        focusedPane = .mac
+        guard let previous = localHistory.goBack() else { return }
+        localDirectory = previous
+        localSelection.clear()
+        await refreshLocal()
+    }
+
+    public func navigateLocalForward() async {
+        focusedPane = .mac
+        guard let next = localHistory.goForward() else { return }
+        localDirectory = next
+        localSelection.clear()
         await refreshLocal()
     }
 
     public func navigateLocalUp() async {
-        let parent = localDirectory.deletingLastPathComponent()
+        let parent = localDirectory.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
         guard parent.path != localDirectory.path else { return }
         await navigateLocal(to: parent)
+    }
+
+    public func navigateLocalHome() async {
+        await navigateLocal(to: homeDirectory)
     }
 
     public func openLocalItem(_ item: LocalFileItem) async {
@@ -308,12 +556,7 @@ public final class AppViewModel: ObservableObject {
         do {
             let devices = try await engine.discoverDevices()
             guard let target = devices.first else {
-                connectionStatus = .disconnected
-                storages = []
-                selectedStorageID = nil
-                remoteBreadcrumb = []
-                remoteItems = []
-                selectedRemoteItemID = nil
+                resetRemoteStateForDisconnect()
                 if transferPhase == .recoveryRequired {
                     transferPhase = .disconnected
                 }
@@ -352,12 +595,7 @@ public final class AppViewModel: ObservableObject {
                 return
             }
 
-            activeSession = session
-            storages = loadedStorages
-            selectedStorageID = loadedStorages.first?.id
-            remoteBreadcrumb = []
-            selectedRemoteItemID = nil
-            connectionStatus = .connected(session.deviceInfo)
+            applyConnectedSession(session, storages: loadedStorages)
             if transferPhase == .disconnected || transferPhase == .recoveryRequired {
                 transferPhase = .ready
             }
@@ -368,10 +606,19 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func selectStorage(_ id: StorageID) async {
-        guard selectedStorageID != id else { return }
+        focusedPane = .android
+        guard selectedStorageID != id, !transferPhase.isActive else { return }
+        guard let storage = storages.first(where: { $0.id == id }) else { return }
         selectedStorageID = id
-        remoteBreadcrumb = []
-        selectedRemoteItemID = nil
+        let root = RemoteLocation(storageID: storage.id, storageName: storage.name, breadcrumb: [])
+        if var history = remoteHistory {
+            history.navigate(to: root)
+            remoteHistory = history
+        } else {
+            remoteHistory = NavigationHistory(initial: root)
+        }
+        syncRemoteBreadcrumbFromHistory()
+        remoteSelection.clear()
         await refreshRemote()
     }
 
@@ -381,109 +628,215 @@ public final class AppViewModel: ObservableObject {
             await connectToDeviceIfAvailable()
             return
         }
-        guard let storageID = selectedStorageID else { return }
+        guard let currentLocation = remoteHistory?.current ?? makeFallbackRemoteLocation() else { return }
 
+        remoteNavigationGeneration &+= 1
+        let generation = remoteNavigationGeneration
         isLoadingRemote = true
         remoteErrorMessage = nil
-        defer { isLoadingRemote = false }
 
         do {
-            let parentID = remoteBreadcrumb.last?.id
-            let fetched = try await session.listItems(in: storageID, parent: parentID)
+            let fetched = try await session.listItems(in: currentLocation.storageID, parent: currentLocation.parentID)
+            guard generation == remoteNavigationGeneration else { return }
             remoteItems = fetched.sorted { lhs, rhs in
                 if lhs.isDirectory != rhs.isDirectory {
                     return lhs.isDirectory && !rhs.isDirectory
                 }
                 return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
-            if let sel = selectedRemoteItemID, !remoteItems.contains(where: { $0.id == sel }) {
-                selectedRemoteItemID = nil
-            }
+            remoteSelection.reconcile(with: remoteItems.map(\.id))
             if case .connected = connectionStatus {
                 // Keep connected status.
             } else {
                 connectionStatus = .connected(session.deviceInfo)
             }
+            isLoadingRemote = false
         } catch {
+            guard generation == remoteNavigationGeneration else { return }
+            isLoadingRemote = false
             await handleSessionFailure(error)
         }
     }
 
     public func openRemoteItem(_ item: RemoteItem) async {
+        focusedPane = .android
         guard item.isDirectory, !transferPhase.isActive else { return }
-        remoteBreadcrumb.append(item)
-        selectedRemoteItemID = nil
+        guard var history = remoteHistory ?? makeFallbackRemoteHistory() else { return }
+        let destination = history.current.childLocation(for: item)
+        await applyRemoteNavigation(destination, updating: &history)
+    }
+
+    public func navigateRemoteBack() async {
+        focusedPane = .android
+        guard !transferPhase.isActive, var history = remoteHistory, let previous = history.goBack() else { return }
+        remoteHistory = history
+        selectedStorageID = previous.storageID
+        syncRemoteBreadcrumbFromHistory()
+        remoteSelection.clear()
+        await refreshRemote()
+    }
+
+    public func navigateRemoteForward() async {
+        focusedPane = .android
+        guard !transferPhase.isActive, var history = remoteHistory, let next = history.goForward() else { return }
+        remoteHistory = history
+        selectedStorageID = next.storageID
+        syncRemoteBreadcrumbFromHistory()
+        remoteSelection.clear()
         await refreshRemote()
     }
 
     public func navigateRemoteUp() async {
-        guard !remoteBreadcrumb.isEmpty, !transferPhase.isActive else { return }
-        remoteBreadcrumb.removeLast()
-        selectedRemoteItemID = nil
-        await refreshRemote()
+        focusedPane = .android
+        guard !transferPhase.isActive, var history = remoteHistory, let parent = history.current.parentLocation else { return }
+        await applyRemoteNavigation(parent, updating: &history)
     }
 
     public func navigateRemoteToRoot() async {
-        guard !transferPhase.isActive else { return }
-        remoteBreadcrumb.removeAll()
-        selectedRemoteItemID = nil
-        await refreshRemote()
+        focusedPane = .android
+        guard !transferPhase.isActive, var history = remoteHistory ?? makeFallbackRemoteHistory() else { return }
+        let root = history.current.rootLocation
+        guard root != history.current else {
+            await refreshRemote()
+            return
+        }
+        await applyRemoteNavigation(root, updating: &history)
     }
 
-    // MARK: - Transfers & Cancellation
+    public func navigateRemote(toBreadcrumbIndex index: Int) async {
+        focusedPane = .android
+        guard !transferPhase.isActive, var history = remoteHistory ?? makeFallbackRemoteHistory() else { return }
+        let target = history.current.location(atBreadcrumbIndex: index)
+        guard target != history.current else {
+            await refreshRemote()
+            return
+        }
+        await applyRemoteNavigation(target, updating: &history)
+    }
+
+    // MARK: - Transfers & Drag-and-Drop
 
     public func uploadSelectedLocalFile() async {
-        guard canUpload,
-              let localItem = selectedLocalItem,
-              let session = activeSession,
-              let storageID = selectedStorageID else { return }
+        await uploadSelectedLocalItems()
+    }
 
-        let peerName = connectionStatus.deviceDisplayName
-        let token = TransferCancellationToken()
-        activeCancellationToken = token
-        transferPhase = .transferring
-        lastCompletedNotice = nil
-        remoteErrorMessage = nil
-        transferPresentation = ActiveTransferPresentation(
-            fileName: localItem.name,
-            direction: .macToAndroid,
-            peerName: peerName,
-            bytesTransferred: 0,
-            totalBytes: localItem.size,
-            fractionCompleted: 0,
-            mebibytesPerSecond: 0,
-            phase: .transferring
+    public func uploadSelectedLocalItems() async {
+        guard canUpload else { return }
+        let urls = selectedLocalItems.map(\.url)
+        await uploadLocalURLs(
+            urls,
+            toStorageID: selectedStorageID,
+            parentID: remoteBreadcrumb.last?.id,
+            destinationLabel: remoteBreadcrumb.last?.name ?? connectionStatus.deviceDisplayName
         )
-
-        let parentID = remoteBreadcrumb.last?.id
-        do {
-            let uploaded = try await session.uploadFile(
-                from: localItem.url,
-                toStorage: storageID,
-                parent: parentID,
-                remoteName: localItem.name,
-                collisionPolicy: .fail,
-                cancellation: token
-            ) { [weak self] progress in
-                Task { @MainActor [weak self] in
-                    self?.applyProgress(progress, fileName: localItem.name, direction: .macToAndroid, peerName: peerName)
-                }
-            }
-            activeCancellationToken = nil
-            transferPhase = .ready
-            transferPresentation = nil
-            lastCompletedNotice = "Sent \(uploaded.name) to \(peerName)"
-            await refreshRemote()
-        } catch {
-            activeCancellationToken = nil
-            await handleTransferFailure(error, fileName: localItem.name, direction: .macToAndroid, peerName: peerName)
-        }
     }
 
     public func downloadSelectedRemoteFile() async {
-        guard canDownload,
-              let remoteItem = selectedRemoteItem,
-              let session = activeSession else { return }
+        await downloadSelectedRemoteItems()
+    }
+
+    public func downloadSelectedRemoteItems() async {
+        guard canDownload else { return }
+        let items = selectedRemoteItems
+        await downloadRemoteItems(items, toLocalDirectory: localDirectory)
+    }
+
+    @discardableResult
+    public func handleLocalDropToRemote(
+        rawURLs: [URL],
+        targetFolder: RemoteItem? = nil,
+        deduplicate: Bool = true
+    ) async -> Bool {
+        if deduplicate {
+            let shouldProceed = await dropDeduplicator.shouldAccept()
+            guard shouldProceed else { return false }
+        }
+
+        let accessible = DragDropValidator.extractAccessibleLocalURLs(from: rawURLs)
+        guard !accessible.isEmpty else {
+            transferPhase = .failed("The dropped files or folders could not be read.")
+            lastCompletedNotice = "The dropped files or folders could not be read."
+            return false
+        }
+
+        guard connectionStatus.isReady,
+              !transferPhase.isActive,
+              let storageID = targetFolder?.storageID ?? selectedStorageID else {
+            return false
+        }
+
+        if let targetFolder, !targetFolder.isDirectory {
+            return false
+        }
+
+        let destinationParentID = targetFolder?.id ?? remoteBreadcrumb.last?.id
+        let destinationLabel = targetFolder?.name ?? remoteBreadcrumb.last?.name ?? connectionStatus.deviceDisplayName
+        return await uploadLocalURLs(
+            accessible,
+            toStorageID: storageID,
+            parentID: destinationParentID,
+            destinationLabel: destinationLabel
+        )
+    }
+
+    @discardableResult
+    public func handleRemoteDropToLocal(
+        payload: RemoteDragBatchPayload,
+        targetFolderURL: URL? = nil,
+        deduplicate: Bool = true
+    ) async -> Bool {
+        if deduplicate {
+            let shouldProceed = await dropDeduplicator.shouldAccept()
+            guard shouldProceed else { return false }
+        }
+
+        guard DragDropValidator.validateRemotePayload(
+            payload,
+            activeSessionToken: activeSessionToken,
+            activeDeviceID: activeDeviceID,
+            isSessionReady: connectionStatus.isReady
+        ), !transferPhase.isActive, let session = activeSession else {
+            return false
+        }
+
+        let destinationDir = (targetFolderURL ?? localDirectory).standardizedFileURL.resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: destinationDir.path, isDirectory: &isDir),
+              isDir.boolValue,
+              FileManager.default.isWritableFile(atPath: destinationDir.path) else {
+            let msg = "macOS denied permission to save into that destination folder."
+            transferPhase = .failed(msg)
+            lastCompletedNotice = msg
+            return false
+        }
+
+        var resolvedItems: [RemoteItem] = []
+        for itemID in payload.itemIDs {
+            if let visible = remoteItems.first(where: { $0.id == itemID }) {
+                resolvedItems.append(visible)
+            } else if let fetched = try? await session.metadata(for: itemID) {
+                resolvedItems.append(fetched)
+            }
+        }
+        guard !resolvedItems.isEmpty else { return false }
+
+        return await downloadRemoteItems(resolvedItems, toLocalDirectory: destinationDir)
+    }
+
+    @discardableResult
+    private func uploadLocalURLs(
+        _ urls: [URL],
+        toStorageID storageID: StorageID?,
+        parentID: RemoteItemID?,
+        destinationLabel: String
+    ) async -> Bool {
+        guard connectionStatus.isReady,
+              !transferPhase.isActive,
+              let session = activeSession,
+              let storageID,
+              !urls.isEmpty else {
+            return false
+        }
 
         let peerName = connectionStatus.deviceDisplayName
         let token = TransferCancellationToken()
@@ -491,38 +844,192 @@ public final class AppViewModel: ObservableObject {
         transferPhase = .transferring
         lastCompletedNotice = nil
         remoteErrorMessage = nil
-        transferPresentation = ActiveTransferPresentation(
-            fileName: remoteItem.name,
-            direction: .androidToMac,
-            peerName: peerName,
-            bytesTransferred: 0,
-            totalBytes: remoteItem.size,
-            fractionCompleted: 0,
-            mebibytesPerSecond: 0,
-            phase: .transferring
-        )
 
-        let destinationURL = localDirectory.appendingPathComponent(remoteItem.name)
-        do {
-            let savedURL = try await session.downloadFile(
-                itemID: remoteItem.id,
-                to: destinationURL,
-                collisionPolicy: .fail,
-                cancellation: token
-            ) { [weak self] progress in
-                Task { @MainActor [weak self] in
-                    self?.applyProgress(progress, fileName: remoteItem.name, direction: .androidToMac, peerName: peerName)
-                }
+        let totalCount = urls.count
+        var transferredCount = 0
+        var lastUploadedName = urls[0].lastPathComponent
+
+        for (index, url) in urls.enumerated() {
+            if token.isCancelled {
+                activeCancellationToken = nil
+                await handleTransferFailure(
+                    TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil),
+                    fileName: urls[index].lastPathComponent,
+                    direction: .macToAndroid,
+                    peerName: peerName
+                )
+                return false
             }
-            activeCancellationToken = nil
-            transferPhase = .ready
-            transferPresentation = nil
-            lastCompletedNotice = "Saved \(savedURL.lastPathComponent) to Mac"
-            await refreshLocal()
-        } catch {
-            activeCancellationToken = nil
-            await handleTransferFailure(error, fileName: remoteItem.name, direction: .androidToMac, peerName: peerName)
+
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            let isDir = values?.isDirectory == true
+            let itemSize = UInt64(max(0, values?.fileSize ?? 0))
+            let displayName = totalCount > 1
+                ? "\(url.lastPathComponent) (\(index + 1)/\(totalCount))"
+                : url.lastPathComponent
+
+            transferPresentation = ActiveTransferPresentation(
+                fileName: displayName,
+                direction: .macToAndroid,
+                peerName: peerName,
+                bytesTransferred: 0,
+                totalBytes: itemSize,
+                fractionCompleted: 0,
+                mebibytesPerSecond: 0,
+                phase: .transferring
+            )
+
+            do {
+                if isDir {
+                    let result = try await session.uploadDirectory(
+                        from: url,
+                        toStorage: storageID,
+                        parent: parentID,
+                        remoteFolderName: url.lastPathComponent,
+                        collisionPolicy: .fail,
+                        cancellation: token
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.applyProgress(progress, fileName: displayName, direction: .macToAndroid, peerName: peerName)
+                        }
+                    }
+                    lastUploadedName = result.rootFolder.name
+                } else {
+                    let uploaded = try await session.uploadFile(
+                        from: url,
+                        toStorage: storageID,
+                        parent: parentID,
+                        remoteName: url.lastPathComponent,
+                        collisionPolicy: .fail,
+                        cancellation: token
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.applyProgress(progress, fileName: displayName, direction: .macToAndroid, peerName: peerName)
+                        }
+                    }
+                    lastUploadedName = uploaded.name
+                }
+                transferredCount += 1
+            } catch {
+                activeCancellationToken = nil
+                await handleTransferFailure(error, fileName: displayName, direction: .macToAndroid, peerName: peerName)
+                if transferredCount > 0 {
+                    await refreshRemote()
+                }
+                return false
+            }
         }
+
+        activeCancellationToken = nil
+        transferPhase = .ready
+        transferPresentation = nil
+        if totalCount == 1 {
+            lastCompletedNotice = "Sent \(lastUploadedName) to \(destinationLabel)"
+        } else {
+            lastCompletedNotice = "Sent \(transferredCount) items to \(destinationLabel)"
+        }
+        await refreshRemote()
+        return true
+    }
+
+    @discardableResult
+    private func downloadRemoteItems(
+        _ items: [RemoteItem],
+        toLocalDirectory destinationDir: URL
+    ) async -> Bool {
+        guard connectionStatus.isReady,
+              !transferPhase.isActive,
+              let session = activeSession,
+              !items.isEmpty else {
+            return false
+        }
+
+        let peerName = connectionStatus.deviceDisplayName
+        let token = TransferCancellationToken()
+        activeCancellationToken = token
+        transferPhase = .transferring
+        lastCompletedNotice = nil
+        remoteErrorMessage = nil
+
+        let totalCount = items.count
+        var downloadedCount = 0
+        var lastSavedName = items[0].name
+
+        for (index, item) in items.enumerated() {
+            if token.isCancelled {
+                activeCancellationToken = nil
+                await handleTransferFailure(
+                    TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil),
+                    fileName: item.name,
+                    direction: .androidToMac,
+                    peerName: peerName
+                )
+                return false
+            }
+
+            let displayName = totalCount > 1
+                ? "\(item.name) (\(index + 1)/\(totalCount))"
+                : item.name
+
+            transferPresentation = ActiveTransferPresentation(
+                fileName: displayName,
+                direction: .androidToMac,
+                peerName: peerName,
+                bytesTransferred: 0,
+                totalBytes: item.size,
+                fractionCompleted: 0,
+                mebibytesPerSecond: 0,
+                phase: .transferring
+            )
+
+            do {
+                if item.isDirectory {
+                    let result = try await session.downloadDirectory(
+                        itemID: item.id,
+                        to: destinationDir,
+                        collisionPolicy: .fail,
+                        cancellation: token
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.applyProgress(progress, fileName: displayName, direction: .androidToMac, peerName: peerName)
+                        }
+                    }
+                    lastSavedName = result.localRoot.lastPathComponent
+                } else {
+                    let destinationURL = destinationDir.appendingPathComponent(item.name)
+                    let savedURL = try await session.downloadFile(
+                        itemID: item.id,
+                        to: destinationURL,
+                        collisionPolicy: .fail,
+                        cancellation: token
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.applyProgress(progress, fileName: displayName, direction: .androidToMac, peerName: peerName)
+                        }
+                    }
+                    lastSavedName = savedURL.lastPathComponent
+                }
+                downloadedCount += 1
+            } catch {
+                activeCancellationToken = nil
+                await handleTransferFailure(error, fileName: displayName, direction: .androidToMac, peerName: peerName)
+                if downloadedCount > 0 {
+                    await refreshLocal()
+                }
+                return false
+            }
+        }
+
+        activeCancellationToken = nil
+        transferPhase = .ready
+        transferPresentation = nil
+        if totalCount == 1 {
+            lastCompletedNotice = "Saved \(lastSavedName) to \(destinationDir.lastPathComponent)"
+        } else {
+            lastCompletedNotice = "Saved \(downloadedCount) items to \(destinationDir.lastPathComponent)"
+        }
+        await refreshLocal()
+        return true
     }
 
     public func cancelActiveTransfer() {
@@ -564,6 +1071,7 @@ public final class AppViewModel: ObservableObject {
 
         let previous = activeSession
         activeSession = nil
+        activeSessionToken = nil
 
         do {
             let recovered: any DeviceSession
@@ -581,12 +1089,7 @@ public final class AppViewModel: ObservableObject {
             }
 
             let list = try await recovered.listStorages()
-            activeSession = recovered
-            storages = list
-            selectedStorageID = list.first?.id
-            remoteBreadcrumb = []
-            selectedRemoteItemID = nil
-            connectionStatus = .connected(recovered.deviceInfo)
+            applyConnectedSession(recovered, storages: list)
             transferPhase = .ready
             transferPresentation = nil
             isConnectingOrRecovering = false
@@ -598,6 +1101,60 @@ public final class AppViewModel: ObservableObject {
     }
 
     // MARK: - Helpers
+
+    private func applyConnectedSession(_ session: any DeviceSession, storages list: [StorageInfo]) {
+        activeSession = session
+        activeSessionToken = UUID()
+        storages = list
+        selectedStorageID = list.first?.id
+        if let first = list.first {
+            remoteHistory = NavigationHistory(initial: RemoteLocation(storageID: first.id, storageName: first.name, breadcrumb: []))
+        } else {
+            remoteHistory = nil
+        }
+        syncRemoteBreadcrumbFromHistory()
+        remoteSelection.clear()
+        connectionStatus = .connected(session.deviceInfo)
+    }
+
+    private func resetRemoteStateForDisconnect() {
+        remoteNavigationGeneration &+= 1
+        activeSession = nil
+        activeSessionToken = nil
+        connectionStatus = .disconnected
+        storages = []
+        selectedStorageID = nil
+        remoteHistory = nil
+        remoteBreadcrumb = []
+        remoteItems = []
+        remoteSelection.clear()
+        isLoadingRemote = false
+    }
+
+    private func makeFallbackRemoteLocation() -> RemoteLocation? {
+        guard let storage = currentStorage else { return nil }
+        return RemoteLocation(storageID: storage.id, storageName: storage.name, breadcrumb: remoteBreadcrumb)
+    }
+
+    private func makeFallbackRemoteHistory() -> NavigationHistory<RemoteLocation>? {
+        guard let location = makeFallbackRemoteLocation() else { return nil }
+        let history = NavigationHistory(initial: location)
+        remoteHistory = history
+        return history
+    }
+
+    private func applyRemoteNavigation(_ destination: RemoteLocation, updating history: inout NavigationHistory<RemoteLocation>) async {
+        history.navigate(to: destination)
+        remoteHistory = history
+        selectedStorageID = destination.storageID
+        syncRemoteBreadcrumbFromHistory()
+        remoteSelection.clear()
+        await refreshRemote()
+    }
+
+    private func syncRemoteBreadcrumbFromHistory() {
+        remoteBreadcrumb = remoteHistory?.current.breadcrumb ?? []
+    }
 
     private func applyProgress(
         _ progress: TransferProgress,
@@ -652,7 +1209,7 @@ public final class AppViewModel: ObservableObject {
                 let sessionNeedsRecovery = activeSession?.state == .recoveryRequired
                 if sessionNeedsRecovery {
                     transferPhase = .recoveryRequired
-                    connectionStatus = .recoveryRequired("Connection reset needed after cancelling download.")
+                    connectionStatus = .recoveryRequired("Connection reset needed after cancelling transfer.")
                 } else {
                     transferPhase = .cancelled
                 }
@@ -700,19 +1257,8 @@ public final class AppViewModel: ObservableObject {
 
         let friendly = UserFacingErrorMapper.message(for: error)
         transferPhase = .failed(friendly)
-        remoteErrorMessage = friendly
-        if let cur = transferPresentation {
-            transferPresentation = ActiveTransferPresentation(
-                fileName: fileName,
-                direction: direction,
-                peerName: peerName,
-                bytesTransferred: cur.bytesTransferred,
-                totalBytes: cur.totalBytes,
-                fractionCompleted: cur.fractionCompleted,
-                mebibytesPerSecond: cur.mebibytesPerSecond,
-                phase: .failed(friendly)
-            )
-        }
+        transferPresentation = nil
+        lastCompletedNotice = friendly
     }
 
     private func handleSessionFailure(_ error: Error) async {
@@ -723,13 +1269,7 @@ public final class AppViewModel: ObservableObject {
                 if let session = activeSession {
                     await session.close()
                 }
-                activeSession = nil
-                storages = []
-                selectedStorageID = nil
-                remoteBreadcrumb = []
-                remoteItems = []
-                selectedRemoteItemID = nil
-                connectionStatus = .disconnected
+                resetRemoteStateForDisconnect()
                 remoteErrorMessage = friendly
                 return
             case .sessionRecoveryRequired:

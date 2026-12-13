@@ -32,7 +32,10 @@ private final class StubDeviceSession: DeviceSession, @unchecked Sendable {
     var rootItems: [RemoteItem] = []
     var nestedItems: [RemoteItemID: [RemoteItem]] = [:]
     var uploadedFiles: [RemoteItem] = []
+    var createdFolders: [RemoteItem] = []
     var blockUploadUntilCancelled = false
+    var delayByParent: [RemoteItemID?: UInt64] = [:]
+    var failUploadCollisions = false
 
     init(deviceInfo: DeviceInfo, storages: [StorageInfo]) {
         self.deviceInfo = deviceInfo
@@ -52,14 +55,17 @@ private final class StubDeviceSession: DeviceSession, @unchecked Sendable {
     }
 
     func listItems(in storageID: StorageID, parent: RemoteItemID?) async throws -> [RemoteItem] {
-        if let parent {
-            return nestedItems[parent] ?? []
+        if let ns = delayByParent[parent], ns > 0 {
+            try await Task.sleep(nanoseconds: ns)
         }
-        return rootItems + uploadedFiles
+        if let parent {
+            return (nestedItems[parent] ?? [])
+        }
+        return rootItems + uploadedFiles + createdFolders
     }
 
     func metadata(for itemID: RemoteItemID) async throws -> RemoteItem {
-        if let found = (rootItems + uploadedFiles).first(where: { $0.id == itemID }) {
+        if let found = (rootItems + uploadedFiles + createdFolders).first(where: { $0.id == itemID }) {
             return found
         }
         for list in nestedItems.values {
@@ -71,7 +77,15 @@ private final class StubDeviceSession: DeviceSession, @unchecked Sendable {
     }
 
     func createFolder(named name: String, in storageID: StorageID, parent: RemoteItemID?) async throws -> RemoteItem {
-        RemoteItem(id: RemoteItemID("folder:\(name)"), storageID: storageID, parentID: parent, name: name, isDirectory: true, size: 0)
+        let folder = RemoteItem(id: RemoteItemID("folder:\(parent?.rawValue ?? "root"):\(name)"), storageID: storageID, parentID: parent, name: name, isDirectory: true, size: 0)
+        if let parent {
+            var list = nestedItems[parent] ?? []
+            list.append(folder)
+            nestedItems[parent] = list
+        } else {
+            createdFolders.append(folder)
+        }
+        return folder
     }
 
     func rename(itemID: RemoteItemID, to newName: String) async throws -> RemoteItem {
@@ -113,15 +127,26 @@ private final class StubDeviceSession: DeviceSession, @unchecked Sendable {
             lock.withLock { _state = .recoveryRequired }
             throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
         }
+        let targetName = remoteName ?? localURL.lastPathComponent
+        let existing = try await listItems(in: storageID, parent: parent)
+        if failUploadCollisions, collisionPolicy == .fail, existing.contains(where: { $0.name == targetName }) {
+            throw TransferError.destinationAlreadyExists(targetName)
+        }
         let item = RemoteItem(
-            id: RemoteItemID("up:\(remoteName ?? localURL.lastPathComponent)"),
+            id: RemoteItemID("up:\(parent?.rawValue ?? "root"):\(targetName)"),
             storageID: storageID,
             parentID: parent,
-            name: remoteName ?? localURL.lastPathComponent,
+            name: targetName,
             isDirectory: false,
             size: UInt64(data.count)
         )
-        uploadedFiles.append(item)
+        if let parent {
+            var list = nestedItems[parent] ?? []
+            list.append(item)
+            nestedItems[parent] = list
+        } else {
+            uploadedFiles.append(item)
+        }
         progress?(TransferProgress(operationID: UUID(), bytesTransferred: item.size, totalBytes: item.size, elapsedSeconds: 0.1, state: .completed, isCancelled: false))
         return item
     }
@@ -311,5 +336,259 @@ struct AppViewModelTests {
         let disconnectErr = TransferError.deviceDisconnected("usb:0e8d:2008:1:1")
         let mappedDisconnect = UserFacingErrorMapper.message(for: disconnectErr)
         #expect(mappedDisconnect == "Couldn't connect to your phone. Reconnect the USB cable and try again.")
+    }
+
+    @Test("Independent Mac & Android navigation histories track Back, Forward, Up, Home, Refresh and breadcrumbs")
+    @MainActor
+    func navigationHistoriesAndBreadcrumbs() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DroidBridgeApp_Nav_\(UUID().uuidString)", isDirectory: true)
+        let dirA = rawRoot.appendingPathComponent("Alpha", isDirectory: true)
+        let dirA1 = dirA.appendingPathComponent("Nested", isDirectory: true)
+        let dirB = rawRoot.appendingPathComponent("Beta", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try Data("a1".utf8).write(to: dirA1.appendingPathComponent("inside.txt"))
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let tempRoot = rawRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let canonicalA = dirA.standardizedFileURL.resolvingSymlinksInPath()
+        let canonicalA1 = dirA1.standardizedFileURL.resolvingSymlinksInPath()
+        let canonicalB = dirB.standardizedFileURL.resolvingSymlinksInPath()
+
+        let device = DeviceInfo(id: DeviceID("usb:1"), manufacturer: "M", model: "X", friendlyName: "Phone", transport: .usbMTP)
+        let storage = StorageInfo(id: StorageID("s1"), name: "Internal shared storage", totalBytes: 1000, freeBytes: 800)
+        let session = StubDeviceSession(deviceInfo: device, storages: [storage])
+        let folder1 = RemoteItem(id: RemoteItemID("r1"), storageID: storage.id, parentID: nil, name: "Download", isDirectory: true, size: 0)
+        let folder2 = RemoteItem(id: RemoteItemID("r2"), storageID: storage.id, parentID: folder1.id, name: "Photos", isDirectory: true, size: 0)
+        let folder3 = RemoteItem(id: RemoteItemID("r3"), storageID: storage.id, parentID: nil, name: "Music", isDirectory: true, size: 0)
+        session.rootItems = [folder1, folder3]
+        session.nestedItems[folder1.id] = [folder2]
+        session.nestedItems[folder2.id] = []
+
+        let vm = AppViewModel(engine: StubTransferEngine(devices: [device], session: session), initialLocalDirectory: tempRoot, startUSBMonitor: false)
+        await vm.startup()
+
+        // Local navigation Back/Forward and obsolete Forward clearing
+        #expect(!vm.canGoLocalBack)
+        #expect(!vm.canGoLocalForward)
+        await vm.navigateLocal(to: canonicalA)
+        await vm.navigateLocal(to: canonicalA1)
+        #expect(vm.canGoLocalBack)
+        await vm.navigateLocalBack()
+        #expect(vm.localDirectory == canonicalA)
+        #expect(vm.canGoLocalForward)
+        await vm.navigateLocal(to: canonicalB)
+        #expect(!vm.canGoLocalForward)
+        #expect(vm.localDirectory == canonicalB)
+        await vm.navigateLocalUp()
+        #expect(vm.localDirectory == tempRoot)
+
+        // Remote navigation Back/Forward, breadcrumbs, and Refresh stability
+        #expect(vm.remoteBreadcrumbs.map(\.title) == ["Internal shared storage"])
+        await vm.openRemoteItem(folder1)
+        await vm.openRemoteItem(folder2)
+        #expect(vm.remoteBreadcrumbs.map(\.title) == ["Internal shared storage", "Download", "Photos"])
+        await vm.navigateRemoteBack()
+        #expect(vm.remoteBreadcrumbs.map(\.title) == ["Internal shared storage", "Download"])
+        await vm.refreshRemote()
+        #expect(vm.canGoRemoteBack)
+        #expect(vm.canGoRemoteForward)
+        await vm.navigateRemoteForward()
+        #expect(vm.remoteBreadcrumbs.map(\.title) == ["Internal shared storage", "Download", "Photos"])
+        // Breadcrumb index 0 jumps back to Download without losing root
+        await vm.navigateRemote(toBreadcrumbIndex: 0)
+        #expect(vm.remoteBreadcrumbs.map(\.title) == ["Internal shared storage", "Download"])
+        // Navigating to Download again clears Forward, going Home goes to root
+        await vm.navigateRemoteToRoot()
+        #expect(vm.remoteBreadcrumb.isEmpty)
+        #expect(vm.remoteBreadcrumbs.map(\.title) == ["Internal shared storage"])
+
+        // Session recovery resets stale remote history cleanly
+        await vm.openRemoteItem(folder3)
+        #expect(vm.canGoRemoteBack)
+        await vm.recoverSession()
+        #expect(!vm.canGoRemoteBack)
+        #expect(vm.remoteBreadcrumb.isEmpty)
+    }
+
+    @Test("Stale async remote directory responses do not overwrite newer navigation")
+    @MainActor
+    func staleAsyncNavigationDiscarded() async throws {
+        let device = DeviceInfo(id: DeviceID("usb:1"), manufacturer: "M", model: "X", friendlyName: "Phone", transport: .usbMTP)
+        let storage = StorageInfo(id: StorageID("s1"), name: "Internal", totalBytes: 1000, freeBytes: 800)
+        let session = StubDeviceSession(deviceInfo: device, storages: [storage])
+        let slowFolder = RemoteItem(id: RemoteItemID("slow"), storageID: storage.id, parentID: nil, name: "Slow", isDirectory: true, size: 0)
+        let fastFolder = RemoteItem(id: RemoteItemID("fast"), storageID: storage.id, parentID: nil, name: "Fast", isDirectory: true, size: 0)
+        let staleItem = RemoteItem(id: RemoteItemID("sfile"), storageID: storage.id, parentID: slowFolder.id, name: "stale.txt", isDirectory: false, size: 10)
+        let freshItem = RemoteItem(id: RemoteItemID("ffile"), storageID: storage.id, parentID: fastFolder.id, name: "fresh.txt", isDirectory: false, size: 20)
+        session.rootItems = [slowFolder, fastFolder]
+        session.nestedItems[slowFolder.id] = [staleItem]
+        session.nestedItems[fastFolder.id] = [freshItem]
+
+        let vm = AppViewModel(engine: StubTransferEngine(devices: [device], session: session), initialLocalDirectory: FileManager.default.temporaryDirectory, startUSBMonitor: false)
+        await vm.startup()
+
+        session.delayByParent[slowFolder.id] = 150_000_000
+        session.delayByParent[fastFolder.id] = 10_000_000
+
+        let firstTask = Task { await vm.openRemoteItem(slowFolder) }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        await vm.navigateRemoteToRoot()
+        await vm.openRemoteItem(fastFolder)
+        await firstTask.value
+
+        #expect(vm.remoteItems.map(\.name) == ["fresh.txt"])
+        #expect(vm.remoteBreadcrumb.last?.name == "Fast")
+    }
+
+    @Test("Multi-selection handles single, Command, Shift, Select All and focused pane shortcuts")
+    @MainActor
+    func multiSelectionAndFocus() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DroidBridgeApp_Sel_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+        let f1 = rawRoot.appendingPathComponent("a.txt")
+        let f2 = rawRoot.appendingPathComponent("b.txt")
+        let f3 = rawRoot.appendingPathComponent("c.txt")
+        try Data("1".utf8).write(to: f1)
+        try Data("2".utf8).write(to: f2)
+        try Data("3".utf8).write(to: f3)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let tempRoot = rawRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let device = DeviceInfo(id: DeviceID("usb:1"), manufacturer: "M", model: "X", friendlyName: "Phone", transport: .usbMTP)
+        let storage = StorageInfo(id: StorageID("s1"), name: "Internal", totalBytes: 1000, freeBytes: 800)
+        let session = StubDeviceSession(deviceInfo: device, storages: [storage])
+        session.rootItems = [
+            RemoteItem(id: RemoteItemID("r1"), storageID: storage.id, parentID: nil, name: "p1.txt", isDirectory: false, size: 1),
+            RemoteItem(id: RemoteItemID("r2"), storageID: storage.id, parentID: nil, name: "p2.txt", isDirectory: false, size: 2)
+        ]
+
+        let vm = AppViewModel(engine: StubTransferEngine(devices: [device], session: session), initialLocalDirectory: tempRoot, startUSBMonitor: false)
+        await vm.startup()
+
+        #expect(vm.localItems.count == 3)
+        // Single click item 0
+        vm.handleLocalRowClick(vm.localItems[0], commandPressed: false, shiftPressed: false)
+        #expect(vm.focusedPane == .mac)
+        #expect(vm.selectedLocalItems.count == 1)
+
+        // Shift-click item 2 -> selects range 0..2
+        vm.handleLocalRowClick(vm.localItems[2], commandPressed: false, shiftPressed: true)
+        #expect(vm.selectedLocalItems.count == 3)
+
+        // Command-click item 1 -> toggles item 1 off
+        vm.handleLocalRowClick(vm.localItems[1], commandPressed: true, shiftPressed: false)
+        #expect(vm.selectedLocalItems.map(\.name) == ["a.txt", "c.txt"])
+        #expect(vm.remoteSelection.isEmpty)
+
+        // Switch focus to Phone and Select All
+        vm.handleRemoteRowClick(vm.remoteItems[0], commandPressed: false, shiftPressed: false)
+        #expect(vm.focusedPane == .android)
+        vm.selectAllInFocusedPane()
+        #expect(vm.remoteSelection.count == 2)
+        #expect(vm.selectedLocalItems.count == 2)
+    }
+
+    @Test("Mac quick locations enumerate favorites and mounted volumes safely without system pseudo-volumes")
+    func macQuickLocationsAndBreadcrumbs() {
+        let favorites = LocalBrowserService.favoriteLocations()
+        #expect(favorites.contains(where: { $0.title == "Home" }))
+
+        let volumes = LocalBrowserService.mountedVolumeLocations()
+        #expect(!volumes.isEmpty)
+        #expect(!volumes.contains(where: { $0.url.path.hasPrefix("/System/") }))
+
+        let home = LocalBrowserService.defaultDirectory()
+        let nested = home.appendingPathComponent("Documents/DroidBridge", isDirectory: true)
+        let crumbs = LocalBrowserService.breadcrumbSegments(for: nested, homeDirectory: home)
+        #expect(crumbs.map(\.title) == ["Home", "Documents", "DroidBridge"])
+    }
+
+    @Test("Drag-and-drop validates payloads, rejects stale sessions, transfers batches/folders, prevents overwrites and preserves sources")
+    @MainActor
+    func dragDropValidationAndTransfers() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DroidBridgeApp_DnD_\(UUID().uuidString)", isDirectory: true)
+        let folderSrc = rawRoot.appendingPathComponent("PackFolder", isDirectory: true)
+        let destLocal = rawRoot.appendingPathComponent("MacDest", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderSrc, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destLocal, withIntermediateDirectories: true)
+        let file1 = rawRoot.appendingPathComponent("one.txt")
+        let nestedFile = folderSrc.appendingPathComponent("nested.txt")
+        try Data("one".utf8).write(to: file1)
+        try Data("nested".utf8).write(to: nestedFile)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let tempRoot = rawRoot.standardizedFileURL.resolvingSymlinksInPath()
+        let device = DeviceInfo(id: DeviceID("usb:1"), manufacturer: "M", model: "X", friendlyName: "Phone", transport: .usbMTP)
+        let storage = StorageInfo(id: StorageID("s1"), name: "Internal", totalBytes: 1000, freeBytes: 800)
+        let session = StubDeviceSession(deviceInfo: device, storages: [storage])
+        session.failUploadCollisions = true
+        let targetPhoneFolder = RemoteItem(id: RemoteItemID("rTarget"), storageID: storage.id, parentID: nil, name: "DropHere", isDirectory: true, size: 0)
+        let phoneDownloadFile = RemoteItem(id: RemoteItemID("rDown"), storageID: storage.id, parentID: nil, name: "existing.txt", isDirectory: false, size: 5)
+        session.rootItems = [targetPhoneFolder, phoneDownloadFile]
+        session.nestedItems[targetPhoneFolder.id] = []
+
+        let vm = AppViewModel(engine: StubTransferEngine(devices: [device], session: session), initialLocalDirectory: tempRoot, startUSBMonitor: false)
+        await vm.startup()
+
+        // Drop batch containing one file + one folder onto a target Android folder
+        let uploaded = await vm.handleLocalDropToRemote(
+            rawURLs: [file1, folderSrc, rawRoot.appendingPathComponent("missing.txt")],
+            targetFolder: targetPhoneFolder,
+            deduplicate: false
+        )
+        #expect(uploaded == true)
+        #expect(vm.transferPhase == .ready)
+        // Original Mac sources remain intact (Copy, never Move)
+        #expect(FileManager.default.fileExists(atPath: file1.path))
+        #expect(FileManager.default.fileExists(atPath: nestedFile.path))
+        let itemsInTarget = session.nestedItems[targetPhoneFolder.id] ?? []
+        #expect(itemsInTarget.contains(where: { $0.name == "one.txt" && !$0.isDirectory }))
+        #expect(itemsInTarget.contains(where: { $0.name == "PackFolder" && $0.isDirectory }))
+
+        // Collision policy fails safely without overwriting
+        let collisionUpload = await vm.handleLocalDropToRemote(
+            rawURLs: [file1],
+            targetFolder: targetPhoneFolder,
+            deduplicate: false
+        )
+        #expect(collisionUpload == false)
+        if case .failed(let msg) = vm.transferPhase {
+            #expect(msg.contains("already exists"))
+        } else {
+            Issue.record("Expected collision failure phase")
+        }
+
+        // Stale remote drag payload rejected after session token mismatch
+        let stalePayload = RemoteDragBatchPayload(
+            sessionToken: UUID(),
+            deviceID: device.id,
+            storageID: storage.id,
+            itemIDs: [phoneDownloadFile.id]
+        )
+        let staleRejected = await vm.handleRemoteDropToLocal(payload: stalePayload, targetFolderURL: destLocal, deduplicate: false)
+        #expect(staleRejected == false)
+
+        // Valid remote drop saves into target Mac folder and respects collision policy
+        let validPayload = try #require(vm.remoteDragPayload(startingFrom: phoneDownloadFile))
+        let saved = await vm.handleRemoteDropToLocal(payload: validPayload, targetFolderURL: destLocal, deduplicate: false)
+        #expect(saved == true)
+        let downloadedPath = destLocal.appendingPathComponent("existing.txt")
+        #expect(FileManager.default.fileExists(atPath: downloadedPath.path))
+
+        // Overwrite protection preserves existing file
+        try Data("KEEP_ME".utf8).write(to: downloadedPath)
+        let collisionDownload = await vm.handleRemoteDropToLocal(payload: validPayload, targetFolderURL: destLocal, deduplicate: false)
+        #expect(collisionDownload == false)
+        let preservedContent = try Data(contentsOf: downloadedPath)
+        #expect(String(data: preservedContent, encoding: .utf8) == "KEEP_ME")
+
+        // Deduplicator rejects rapid duplicate drop callbacks
+        let deduplicator = DropDeduplicator()
+        #expect(await deduplicator.shouldAccept(minimumInterval: 0.5) == true)
+        #expect(await deduplicator.shouldAccept(minimumInterval: 0.5) == false)
     }
 }

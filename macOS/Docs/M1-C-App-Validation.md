@@ -3,7 +3,7 @@
 - **Milestone:** M1-C — Native SwiftUI Application Foundation & Production UI/UX v1.0
 - **Date:** 2026-12-13
 - **Branch:** `dev/macos`
-- **Status:** PARTIAL (Application built, ad-hoc signed, launched onscreen on `arm64`, Production UI/UX v1.0 applied, and 6/6 app unit tests + 9/9 core tests pass; interactive GUI upload/download, live USB plug/unplug inside the GUI, and Dark/Light user screenshots remain PENDING)
+- **Status:** PARTIAL (Application built, ad-hoc signed, launched onscreen on `arm64`, Production UI/UX v1.0 applied, and 11/11 app unit tests + 9/9 core tests pass; interactive GUI upload/download, live USB plug/unplug inside the GUI, and Dark/Light user screenshots remain PENDING — superseded structurally by M2-A in [M2-A-Navigation-DragDrop-Validation.md](./M2-A-Navigation-DragDrop-Validation.md))
 
 ---
 
@@ -76,10 +76,10 @@ open -n ./macOS/DroidBridgeApp/build/DroidBridge.app
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| `DroidBridgeCore` automated tests | PASS | `9/9` passed in `0.007 s` |
-| `DroidBridgeApp` automated tests | PASS | `6/6` passed in `0.089 s` (local browser, mock VM connect/navigate/transfer, cancel & recovery, appearance persistence, exact dark/light HEX tokens, error sanitization) |
+| `DroidBridgeCore` automated tests | PASS | `9/9` passed in `0.006 s` |
+| `DroidBridgeApp` automated tests | PASS | `11/11` passed in `0.248 s` (includes 6 original M1-C tests + 5 M2-A navigation, selection, and drag-and-drop tests) |
 | Native `arm64` `.app` build & ad-hoc sign | PASS | `com.droidbridge.macos`, `Mach-O 64-bit executable arm64` |
-| Application launch & onscreen window | PASS | Running (`PID 7219`, `CFBundleIdentifier=com.droidbridge.macos`, `LSDisplayName=DroidBridge`) |
+| Application launch & onscreen window | PASS | Rebuilt and relaunched (`1172×831` active onscreen window) |
 | Interactive GUI Mac/Android browsing | PENDING | Requires manual user check (Terminal lacks macOS Accessibility/Screen Recording TCC permissions) |
 | Interactive GUI upload / download / SHA-256 | PENDING | `macOS/DroidBridgeApp/build/gui_test/downloaded/` is currently empty; source `gui_upload_test.txt` (`SHA-256: b9a67477...3234e`) staged for user verification |
 | Live GUI Dark & Light screenshots | PENDING | `screencapture` blocked by macOS Screen Recording TCC (`could not create image from display`); user screenshots requested |
