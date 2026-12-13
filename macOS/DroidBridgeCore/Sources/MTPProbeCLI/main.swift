@@ -817,6 +817,185 @@ private func runWatchDisconnectReconnect(engine: USBMTPTransferEngine) async thr
     print("[PASS] Post-reconnect recovery upload, download, SHA-256, and cleanup succeeded")
 }
 
+private func waitForReconnectSession(engine: USBMTPTransferEngine, timeoutSeconds: Int = 180) async throws -> (session: any DeviceSession, storage: StorageInfo) {
+    let maxAttempts = max(1, timeoutSeconds * 2)
+    for _ in 0..<maxAttempts {
+        let rediscovered = try await engine.discoverDevices()
+        if let dev = rediscovered.first, let s = try? await engine.openSession(for: dev.id) {
+            if let storages = try? await s.listStorages(), let primary = storages.first {
+                return (s, primary)
+            }
+            await s.close()
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            continue
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+    }
+    throw TransferError.deviceUnavailable("Timed out waiting for physical USB reconnect with ready MTP storage")
+}
+
+private func runWatchMidTransferDisconnect(engine: USBMTPTransferEngine, direction: String, sizeMiB: Int) async throws {
+    let devices = try await engine.discoverDevices()
+    guard let target = devices.first else {
+        throw TransferError.deviceUnavailable("No MTP device detected")
+    }
+    let session = try await engine.openSession(for: target.id)
+    let storages = try await session.listStorages()
+    guard let primary = storages.first else {
+        await session.close()
+        throw TransferError.deviceUnavailable("No storage found")
+    }
+
+    let payloadBytes = UInt64(sizeMiB) * 1024 * 1024
+    let requiredBytes = payloadBytes * 2
+    guard primary.freeBytes >= requiredBytes else {
+        await session.close()
+        throw TransferError.storageFull
+    }
+
+    let stamp = Int(Date().timeIntervalSince1970)
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("DroidBridge_Mid_\(direction)_\(stamp)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let attrs = try FileManager.default.attributesOfFileSystem(forPath: tmpDir.path)
+    let localFree = (attrs[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0
+    guard localFree >= requiredBytes else {
+        await session.close()
+        throw TransferError.invalidLocalFile("Insufficient local disk space")
+    }
+
+    let remoteFolderName = "DroidBridge_Mid_\(direction)_\(stamp)"
+    let remoteFolder = try await session.createFolder(named: remoteFolderName, in: primary.id, parent: nil)
+    let sourceURL = tmpDir.appendingPathComponent("mid_\(direction)_\(sizeMiB)MiB.bin")
+    print("Generating \(sizeMiB) MiB streaming test file (free local=\(localFree / (1024*1024*1024)) GiB, remote=\(primary.freeBytes / (1024*1024*1024)) GiB)...")
+    let expectedPayloadHash = try writeDeterministicFile(at: sourceURL, sizeBytes: Int(payloadBytes), seed: 0x2468_ACE0_1357_9BDF)
+
+    final class ActiveLogger: @unchecked Sendable {
+        private let lock = NSLock()
+        private var announced = false
+        private var lastStep: UInt64 = 0
+        private let label: String
+        init(label: String) { self.label = label }
+        func onProgress(_ p: TransferProgress) {
+            let (shouldAnnounce, shouldLogStep) = lock.withLock { () -> (Bool, Bool) in
+                var ann = false
+                if !announced && p.state == .inProgress && p.bytesTransferred >= 16 * 1024 * 1024 {
+                    announced = true
+                    ann = true
+                }
+                let step = p.bytesTransferred / (64 * 1024 * 1024)
+                var logStep = false
+                if step > lastStep {
+                    lastStep = step
+                    logStep = true
+                }
+                return (ann, logStep)
+            }
+            if shouldAnnounce {
+                print("ACTIVE_\(label.uppercased()): Transfer running (16 MiB+ transferred) — UNPLUG USB CABLE NOW!")
+            } else if shouldLogStep {
+                print(String(format: "  [%@] %llu MiB / %llu MiB (%.1f%%)", label, p.bytesTransferred / (1024*1024), p.totalBytes / (1024*1024), p.percentage))
+            }
+        }
+    }
+
+    let logger = ActiveLogger(label: direction)
+    var interrupted = false
+
+    if direction == "upload" {
+        print("Starting \(sizeMiB) MiB upload — unplug USB cable once ACTIVE_UPLOAD appears...")
+        do {
+            _ = try await session.uploadFile(
+                from: sourceURL,
+                toStorage: primary.id,
+                parent: remoteFolder.id,
+                remoteName: "mid_upload_test.bin"
+            ) { logger.onProgress($0) }
+            print("[FAIL] Upload completed before cable was unplugged!")
+        } catch {
+            print("[PASS] Mid-upload disconnect error observed: \(error), sessionState=\(session.state.rawValue)")
+            interrupted = true
+        }
+    } else {
+        print("Pre-uploading \(sizeMiB) MiB file for download disconnect test...")
+        let uploaded = try await session.uploadFile(
+            from: sourceURL,
+            toStorage: primary.id,
+            parent: remoteFolder.id,
+            remoteName: "mid_download_source.bin"
+        )
+        let meta = try await session.metadata(for: uploaded.id)
+        guard meta.size == payloadBytes else {
+            await session.close()
+            throw TransferError.ioFailure(code: -1, message: "Pre-uploaded download test size mismatch")
+        }
+        let dlTarget = tmpDir.appendingPathComponent("mid_download_out.bin")
+        print("Starting \(sizeMiB) MiB download — unplug USB cable once ACTIVE_DOWNLOAD appears...")
+        do {
+            _ = try await session.downloadFile(itemID: uploaded.id, to: dlTarget) { logger.onProgress($0) }
+            print("[FAIL] Download completed before cable was unplugged!")
+        } catch {
+            let targetExists = FileManager.default.fileExists(atPath: dlTarget.path)
+            let tempEntries = (try? FileManager.default.contentsOfDirectory(atPath: tmpDir.path)) ?? []
+            let stagingLeft = tempEntries.contains { $0.hasPrefix(".droidbridge-part-") }
+            print("[PASS] Mid-download disconnect error observed: \(error), sessionState=\(session.state.rawValue), targetExists=\(targetExists), stagingLeft=\(stagingLeft)")
+            interrupted = !targetExists && !stagingLeft
+        }
+    }
+
+    await session.close()
+    guard interrupted else {
+        if let (cleanupSess, cleanupSt) = try? await waitForReconnectSession(engine: engine, timeoutSeconds: 10) {
+            let items = try await cleanupSess.listItems(in: cleanupSt.id, parent: nil)
+            if let f = items.first(where: { $0.name == remoteFolderName }) {
+                try? await deleteRecursively(session: cleanupSess, storageID: cleanupSt.id, item: f)
+            }
+            await cleanupSess.close()
+        }
+        throw TransferError.ioFailure(code: -1, message: "Mid-\(direction) disconnect did not interrupt transfer cleanly (or payload completed)")
+    }
+
+    print("ACTION REQUIRED: Reconnect the USB cable, unlock phone, and select File Transfer / MTP...")
+    let (recoverySession, recStorage) = try await waitForReconnectSession(engine: engine, timeoutSeconds: 180)
+    print("[PASS] Reconnected & enumerated storage: \(recStorage.name)")
+
+    let rootItems = try await recoverySession.listItems(in: recStorage.id, parent: nil)
+    if let leftoverFolder = rootItems.first(where: { $0.name == remoteFolderName && $0.isDirectory }) {
+        let children = try await recoverySession.listItems(in: recStorage.id, parent: leftoverFolder.id)
+        print("Isolated remote folder contents after disconnect: \(children.map { "\($0.name)(\($0.size)B)" })")
+        try await deleteRecursively(session: recoverySession, storageID: recStorage.id, item: leftoverFolder)
+        print("[PASS] Cleaned up isolated remote test folder \(remoteFolderName)")
+    } else {
+        print("Isolated remote folder \(remoteFolderName) not present after disconnect.")
+    }
+
+    let recFile = tmpDir.appendingPathComponent("recovery_verify.txt")
+    let recData = "Mid-\(direction) recovery verified \(stamp) (\(expectedPayloadHash.prefix(12)))\n"
+    try Data(recData.utf8).write(to: recFile)
+    let recHash = try sha256Hex(of: recFile)
+
+    let recUp = try await recoverySession.uploadFile(
+        from: recFile,
+        toStorage: recStorage.id,
+        parent: nil,
+        remoteName: "droidbridge_mid_\(direction)_recovery.txt"
+    )
+    let recDl = try await recoverySession.downloadFile(
+        itemID: recUp.id,
+        to: tmpDir.appendingPathComponent("recovery_dl.txt")
+    )
+    let actualHash = try sha256Hex(of: recDl)
+    try await recoverySession.delete(itemID: recUp.id)
+    await recoverySession.close()
+
+    guard actualHash == recHash else {
+        throw TransferError.ioFailure(code: -1, message: "Recovery transfer SHA-256 mismatch")
+    }
+    print("[PASS] Recovery transfer, SHA-256 (\(actualHash)), and session closure succeeded")
+}
+
 private struct ExitFailure: Error {
     let code: Int32
 }
@@ -841,6 +1020,12 @@ struct MTPProbeCLIMain {
                 try await runDisconnectCycle(engine: engine, mode: command)
             case "watch-disconnect-reconnect":
                 try await runWatchDisconnectReconnect(engine: engine)
+            case "watch-mid-upload-disconnect":
+                let sizeMiB = args.dropFirst().first.flatMap(Int.init) ?? 1500
+                try await runWatchMidTransferDisconnect(engine: engine, direction: "upload", sizeMiB: sizeMiB)
+            case "watch-mid-download-disconnect":
+                let sizeMiB = args.dropFirst().first.flatMap(Int.init) ?? 1500
+                try await runWatchMidTransferDisconnect(engine: engine, direction: "download", sizeMiB: sizeMiB)
             case "test-cancel-diag":
                 try await runCancelDiag(engine: engine)
             case "test-upload-cancel":

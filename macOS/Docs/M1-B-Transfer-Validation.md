@@ -3,7 +3,7 @@
 - **Milestone:** M1-B — Native USB/MTP Transfer Proof of Concept
 - **Date:** 2026-12-13
 - **Branch:** `dev/macos`
-- **Status:** PARTIAL (all automated unit tests, USB debugging-OFF MTP connectivity, integrity-verified transfers, folder operations, upload/download cancellation lifecycle, post-cancel `recoverSession`, and physical USB cable unplug/replug/recovery PASSED; mid-transfer physical cable unplug remains NOT TESTED)
+- **Status:** COMPLETE (all automated unit tests, USB debugging-OFF MTP connectivity, integrity-verified transfers, folder operations, upload/download cancellation lifecycle, post-cancel `recoverSession`, idle physical USB disconnect/reconnect/recovery, and **mid-upload & mid-download physical USB cable disconnect/reconnect/recovery** PASSED)
 
 ---
 
@@ -56,8 +56,10 @@ Built with Apple Command Line Tools (`Swift 6.3.3`, `Apple clang 21.0.0`, `MacOS
 # Full physical-device transfer, SHA-256, recursive folder & cancellation suite:
 ./macOS/DroidBridgeCore/.build/arm64-apple-macosx/debug/mtp-probe-cli validate-all
 
-# Physical cable unplug / reconnect / recovery watcher:
+# Physical cable unplug / reconnect / recovery watcher (idle, mid-upload, mid-download):
 ./macOS/DroidBridgeCore/.build/arm64-apple-macosx/debug/mtp-probe-cli watch-disconnect-reconnect
+./macOS/DroidBridgeCore/.build/arm64-apple-macosx/debug/mtp-probe-cli watch-mid-upload-disconnect 2000
+./macOS/DroidBridgeCore/.build/arm64-apple-macosx/debug/mtp-probe-cli watch-mid-download-disconnect 2500
 ```
 
 Binary verification:
@@ -121,7 +123,8 @@ Executed via `./macOS/DroidBridgeCore/run_tests.sh`:
 | Physical USB cable disconnect (unplug) | PASS | `watch-disconnect-reconnect` detected physical cable removal as `deviceDisconnected` with `sessionState=disconnected` |
 | Physical USB cable reconnect (replug) | PASS | Re-enumerated `Infinix GT 20 Pro`, retried cleanly through Android MTP storage init, enumerated `Internal shared storage` |
 | Post-reconnect recovery transfer & SHA-256 | PASS | Uploaded, downloaded, SHA-256 verified, and deleted `droidbridge_phys_recovery.txt` cleanly |
-| Mid-transfer physical cable disconnect | NOT TESTED | Not executed interactively during an active `~3.4 s` stream |
+| Mid-upload physical cable disconnect | PASS | Unplugged at `960 MiB / 2000 MiB` (`48.0%`), mapped to `deviceDisconnected` (`sessionState=disconnected`), Android rolled back incomplete upload (`[]`), reconnected, cleaned test folder, recovery SHA-256 `067a155c...3adb08` verified |
+| Mid-download physical cable disconnect | PASS | Unplugged at `320 MiB / 2500 MiB` (`12.8%`), mapped to `deviceDisconnected` (`sessionState=disconnected`), `targetExists=false`, `stagingLeft=false`, reconnected, cleaned test folder, recovery SHA-256 `9135d9a7...29f1` verified |
 
 ---
 
@@ -138,6 +141,6 @@ Executed via `./macOS/DroidBridgeCore/run_tests.sh`:
 ## 6. Known Limitations & Recommended Next Step
 
 1. **Download cancellation latency on MediaTek Android (`~61s`):** When `libmtp`'s `LIBMTP_Get_File_To_File` is cancelled via progress callback, `libmtp` sends `ptp_usb_control_cancel_request` (`bRequest 0x64`) with its default 60s USB timeout; this Android device stalls/ignores that control request until timeout and leaves the bulk-IN pipe out-of-sync (`CloseSession` also waits 60s), requiring session teardown and USB reset (`Attempt to reset device`) before resuming.
-2. **Physical cable unplug/replug:** Not yet executed interactively (`NOT TESTED`).
+2. **Physical cable unplug/replug (idle & mid-transfer):** Both idle and mid-transfer (`mid-upload` + `mid-download`) physical cable disconnect/reconnect/recovery tests **PASSED**.
 3. **Single-device coverage:** Verified on Infinix GT 20 Pro (`0e8d:2008`); additional Android OEMs (Samsung, Pixel, Xiaomi) remain for later verification.
-4. **Recommended next step:** Complete interactive physical USB cable disconnect/reconnect validation (`watch-disconnect-reconnect`), then proceed to M1-C (Xcode / SwiftUI dual-pane macOS application shell wired to `DroidBridgeTransfer` once `Xcode.app` is installed).
+4. **Completed:** All M1-B physical hardware verification gates are complete. Proceed with **M1-C** (native SwiftUI application verification).
