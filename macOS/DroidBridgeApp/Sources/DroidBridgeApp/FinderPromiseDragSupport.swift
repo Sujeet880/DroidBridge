@@ -4,6 +4,21 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
+public final class RemoteInternalBatchPasteboardItem: NSPasteboardItem, @unchecked Sendable {
+    public let remoteItem: RemoteItem
+
+    public init(remoteItem: RemoteItem, batchPayloadData: Data) {
+        self.remoteItem = remoteItem
+        super.init()
+        setData(batchPayloadData, forType: NSPasteboard.PasteboardType(UTType.droidBridgeRemoteBatch.identifier))
+    }
+
+    @available(*, unavailable)
+    required init?(pasteboardPropertyList propertyList: Any, ofType type: NSPasteboard.PasteboardType) {
+        return nil
+    }
+}
+
 public final class RemoteFilePromiseProvider: NSFilePromiseProvider {
     public let remoteItem: RemoteItem
     public let batchPayloadData: Data
@@ -12,12 +27,7 @@ public final class RemoteFilePromiseProvider: NSFilePromiseProvider {
         self.remoteItem = remoteItem
         self.batchPayloadData = batchPayloadData
         let ext = (remoteItem.name as NSString).pathExtension
-        let fileType: String
-        if remoteItem.isDirectory {
-            fileType = UTType.folder.identifier
-        } else {
-            fileType = UTType(filenameExtension: ext)?.identifier ?? UTType.data.identifier
-        }
+        let fileType = UTType(filenameExtension: ext)?.identifier ?? UTType.data.identifier
         super.init()
         self.fileType = fileType
         self.delegate = delegate
@@ -67,9 +77,16 @@ public final class RemoteFinderPromiseCoordinator: NSObject, NSFilePromiseProvid
         originFrame: NSRect
     ) -> [NSDraggingItem] {
         guard let payloadData = try? JSONEncoder().encode(payload) else { return [] }
+        // External Finder recursive-folder promises remain unsupported until GUI-verified;
+        // batches containing any directory export only internal batch pasteboard data.
+        let allowExternalFilePromises = !items.isEmpty && items.allSatisfy { !$0.isDirectory }
         return items.enumerated().map { idx, item in
-            let provider = RemoteFilePromiseProvider(remoteItem: item, batchPayloadData: payloadData, delegate: self)
-            let dragItem = NSDraggingItem(pasteboardWriter: provider)
+            let writer: any NSPasteboardWriting = if allowExternalFilePromises {
+                RemoteFilePromiseProvider(remoteItem: item, batchPayloadData: payloadData, delegate: self)
+            } else {
+                RemoteInternalBatchPasteboardItem(remoteItem: item, batchPayloadData: payloadData)
+            }
+            let dragItem = NSDraggingItem(pasteboardWriter: writer)
             let icon = item.isDirectory
                 ? NSWorkspace.shared.icon(for: .folder)
                 : NSWorkspace.shared.icon(for: UTType(filenameExtension: (item.name as NSString).pathExtension) ?? .data)

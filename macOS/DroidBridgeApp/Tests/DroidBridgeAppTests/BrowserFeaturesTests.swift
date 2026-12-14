@@ -618,7 +618,7 @@ struct BrowserFeaturesTests {
         #expect(reloadedStore.load().isEmpty)
     }
 
-    @Test("M2-D Android-to-Finder NSFilePromiseProvider exports internal batch + Finder promises, downloads files/folders safely, and prevents overwrite")
+    @Test("M2-D / M3-A Android-to-Finder exports file promises safely, rejects unsupported external folder promises, and preserves internal folder drag")
     @MainActor
     func finderFilePromiseLifecycle() async throws {
         let rawRoot = FileManager.default.temporaryDirectory
@@ -645,17 +645,30 @@ struct BrowserFeaturesTests {
         await vm.startup()
 
         let token = try #require(vm.activeSessionToken)
-        let payload = RemoteDragBatchPayload(sessionToken: token, deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [topFile.id, folder.id])
-        let draggingItems = vm.finderPromiseCoordinator.makeDraggingItems(
-            for: [topFile, folder],
-            payload: payload,
+        // Pure file selection exports NSFilePromiseProvider + internal batch payload
+        let filePayload = RemoteDragBatchPayload(sessionToken: token, deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [topFile.id])
+        let fileDraggingItems = vm.finderPromiseCoordinator.makeDraggingItems(
+            for: [topFile],
+            payload: filePayload,
             originFrame: NSRect(x: 0, y: 0, width: 40, height: 40)
         )
-        #expect(draggingItems.count == 2)
-        let fileProvider = try #require(draggingItems.first?.item as? RemoteFilePromiseProvider)
+        #expect(fileDraggingItems.count == 1)
+        let fileProvider = try #require(fileDraggingItems.first?.item as? RemoteFilePromiseProvider)
         let types = fileProvider.writableTypes(for: NSPasteboard.withUniqueName())
         #expect(types.contains(NSPasteboard.PasteboardType("com.droidbridge.macos.remote-drag-batch")))
         #expect(vm.finderPromiseCoordinator.filePromiseProvider(fileProvider, fileNameForType: "public.plain-text") == "note.txt")
+
+        // Mixed or folder drags export internal batch pasteboard data ONLY (never external folder promises)
+        let mixedPayload = RemoteDragBatchPayload(sessionToken: token, deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [topFile.id, folder.id])
+        let mixedDraggingItems = vm.finderPromiseCoordinator.makeDraggingItems(
+            for: [topFile, folder],
+            payload: mixedPayload,
+            originFrame: NSRect(x: 0, y: 0, width: 40, height: 40)
+        )
+        #expect(mixedDraggingItems.count == 2)
+        #expect((mixedDraggingItems.first?.item as? RemoteFilePromiseProvider) == nil)
+        let internalItem = try #require(mixedDraggingItems.first?.item as? RemoteInternalBatchPasteboardItem)
+        #expect(internalItem.types.contains(NSPasteboard.PasteboardType("com.droidbridge.macos.remote-drag-batch")))
 
         // File promise downloads cleanly & preserves remote source
         let fileDest = rawRoot.appendingPathComponent("note.txt")
@@ -664,10 +677,11 @@ struct BrowserFeaturesTests {
         #expect(session.items.contains(where: { $0.id == topFile.id }))
         #expect(queue.history.first?.directionLabel == "Phone → Finder")
 
-        // Folder promise downloads recursive contents cleanly
+        // Folder promise is rejected as unsupported
         let folderDest = rawRoot.appendingPathComponent("Album 2", isDirectory: true)
-        let savedFolder = try await vm.performFinderPromiseDownload(item: folder, to: folderDest)
-        #expect(try Data(contentsOf: savedFolder.appendingPathComponent("photo.jpg")) == Data("jpg-data".utf8))
+        await #expect(throws: TransferError.unsupportedOperation("Folder drag to external Finder isn't supported yet.")) {
+            _ = try await vm.performFinderPromiseDownload(item: folder, to: folderDest)
+        }
 
         // Collision rejects overwrite cleanly
         await #expect(throws: TransferError.destinationAlreadyExists("note.txt")) {

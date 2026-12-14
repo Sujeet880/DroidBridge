@@ -602,6 +602,8 @@ public final class TransferQueueCoordinator: ObservableObject {
                     ),
                     recipe: canRetry ? next.recipe : nil
                 )
+                await onTransferFailure(err, next.displayName, next.direction, next.deviceName)
+                await onQueueIdle(nil)
                 markBatchItemFinished(batchID: next.batchID, succeeded: false)
 
                 let orphaned = pendingItems
@@ -621,8 +623,6 @@ public final class TransferQueueCoordinator: ObservableObject {
                     )
                     markBatchItemFinished(batchID: rem.batchID, succeeded: false)
                 }
-                await onTransferFailure(err, next.displayName, next.direction, next.deviceName)
-                await onQueueIdle(nil)
                 return
             }
 
@@ -776,7 +776,6 @@ public final class TransferQueueCoordinator: ObservableObject {
                         ),
                         recipe: nil
                     )
-                    markBatchItemFinished(batchID: next.batchID, succeeded: false)
 
                     let cancelledRemaining = pendingItems
                     pendingItems.removeAll()
@@ -793,10 +792,13 @@ public final class TransferQueueCoordinator: ObservableObject {
                             ),
                             recipe: nil
                         )
-                        markBatchItemFinished(batchID: rem.batchID, succeeded: false)
                     }
                     await onTransferFailure(error, labelName, next.direction, next.deviceName)
                     await onQueueIdle(nil)
+                    markBatchItemFinished(batchID: next.batchID, succeeded: false)
+                    for rem in cancelledRemaining {
+                        markBatchItemFinished(batchID: rem.batchID, succeeded: false)
+                    }
                     return
                 }
 
@@ -814,7 +816,6 @@ public final class TransferQueueCoordinator: ObservableObject {
                     ),
                     recipe: canRetry ? next.recipe : nil
                 )
-                markBatchItemFinished(batchID: next.batchID, succeeded: false)
 
                 if let tErr = error as? TransferError, isSessionBreakError(tErr) {
                     let failedRemaining = pendingItems
@@ -832,14 +833,18 @@ public final class TransferQueueCoordinator: ObservableObject {
                             ),
                             recipe: nil
                         )
-                        markBatchItemFinished(batchID: rem.batchID, succeeded: false)
                     }
                     await onTransferFailure(error, labelName, next.direction, next.deviceName)
                     await onQueueIdle(nil)
+                    markBatchItemFinished(batchID: next.batchID, succeeded: false)
+                    for rem in failedRemaining {
+                        markBatchItemFinished(batchID: rem.batchID, succeeded: false)
+                    }
                     return
                 }
 
                 await onTransferFailure(error, labelName, next.direction, next.deviceName)
+                markBatchItemFinished(batchID: next.batchID, succeeded: false)
             }
         }
 

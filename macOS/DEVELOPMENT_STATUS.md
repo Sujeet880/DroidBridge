@@ -1,6 +1,6 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **M2-E COMPLETE (automated/build/probe scope) — PARTIAL overall** (`M1-B COMPLETE`; `M1-C / M2-A / M2-B / M2-C / M2-D / M2-E` automated-verified with consolidated interactive GUI acceptance checklist & Dark/Light user screenshots **PENDING**). Built and launched `DroidBridge.app` (`arm64`, `com.droidbridge.macos`) with custom charcoal/sage `AppIcon.icns`, refined functional `SettingsView`, minimum-width toolbar/footer polish, `10/10` Core + `22/22` App tests passing, and verified physical MTP probe. Phase 2 Wi-Fi W1 **Not Started**.
+- **Current Phase & Milestone:** **M3-A USB Stabilization Complete (automated/probe/packaging scope) — USB Release Readiness: NOT READY** (`M1-B COMPLETE`; `M1-C / M2-A / M2-B / M2-C / M2-D / M2-E / M3-A` implemented & automated-verified; interactive GUI acceptance suite & GUI round-trip SHA-256 verification remain **NOT TESTED** pending user execution due to macOS TCC restrictions). `10/10` Core + `22/22` App tests passed after M3-A fixes; final USB candidate `DroidBridge.app` (`arm64`, `com.droidbridge.macos`) rebuilt and launched cleanly. Phase 2 Wi-Fi W1 **Not Started**.
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 — `APPROVED FOR IMPLEMENTATION`)
 - **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md`.
@@ -25,11 +25,15 @@
 - **M2-C & M2-D (`macOS/DroidBridgeApp/`):**
   - **Complete File Management & Clipboard:** Toolbar/shortcut/context-menu New Folder (`⌘⇧N`), Rename (`Return`), Get Info (`⌘I`), and Delete (`⌘⌫`) with explicit confirmation distinguishing Mac Trash (`trashItem`) vs permanent Android deletion (`deleteRecursively`); multi-item Mac↔Mac, Mac/Finder→Android, and session-validated Android→Mac Copy/Paste (`⌘C`/`⌘V` via `AppClipboardManager`).
   - **Centralized Transfer Queue & History:** Sequential multi-batch queue (`TransferQueueCoordinator`) with individual queued-item cancellation, `Cancel All`, real speed/ETA, safe collision-only retry (partial uploads forbidden), persistent bounded `100`-entry `TransferHistoryStore`, `TransfersPanelSheet`, and `Show in Finder`.
-  - **Android → External Finder Integration:** AppKit `NSFilePromiseProvider` + `NSDraggingSource` (`FinderPromiseDragSupport.swift`) supporting single files, multi-selection, and recursive remote folders dragged from DroidBridge directly to Finder/Desktop with copy-only semantics, `.fail` collision protection, and partial cleanup.
+  - **Android → External Finder Integration:** AppKit `NSFilePromiseProvider` + `NSDraggingSource` (`FinderPromiseDragSupport.swift`) supporting single and multi-file drops dragged from DroidBridge directly to Finder/Desktop with copy-only semantics, `.fail` collision protection, and partial cleanup; external Finder folder promises are treated as unsupported until GUI-verified (folders continue supporting internal Mac-pane drag-and-drop and `Save to Mac`).
 - **M2-E (`macOS/DroidBridgeApp/`):**
   - **Custom Native App Icon (`Resources/AppIcon.icns`):** Reproducible CoreGraphics generator (`Resources/generate_app_icon.swift`) rendering warm charcoal (`#191B18`) squircle, `#393D34` hairline border, `#282B24`/`#C2CB9C` device pillars, and bidirectional `#C2CB9C`/`#EEEBDD` bridge spans across `10` sizes (`16x16`..`512x512@2x`), bundled via `build_app.sh` (`CFBundleIconFile=AppIcon`) and loaded in `DroidBridgeApp.init()`.
   - **Functional Settings Window (`SettingsView.swift`):** Compact `470 pt` settings covering Appearance (`Dark`/`Light`/`System`), Default Mac startup folder picker/reset (`BrowserPreferencesKeys.defaultLocalDirectoryPath`), Mac/Phone List/Grid defaults & thumbnail size, real-time thumbnail/preview cache disk usage + `Clear Caches`, `Clear History`, and `About DroidBridge` (`AppIcon` + app version).
   - **Production UI Polish & Race Fix:** Removed redundant toolbar `Choose…` button and duplicate `Transfers` footer link, prevented action-button wrapping at minimum width, added search field accessibility label, refined `LocalMacPane` `minWidth`, and hardened queued-to-active `TransferCancellationToken` cancellation handoff in `TransferQueueService.swift`. See [M2-E Validation Report](Docs/M2-E-UI-Settings-Icon-Validation.md).
+- **M3-A (`macOS/DroidBridgeApp/`):**
+  - **External Finder Folder-Promise Guard:** Added `RemoteInternalBatchPasteboardItem` in `FinderPromiseDragSupport.swift` and `TransferError.unsupportedOperation` guard in `AppViewModel.performFinderPromiseDownload` so directory/mixed drags preserve internal Mac-pane drag-and-drop while never exposing unverified folder promises to Finder.
+  - **Queue Failure / Cancellation Ordering Fix:** Fixed `TransferQueueService.drainQueue()` so `onTransferFailure` and `onQueueIdle` complete updating `transferPhase`, `needsRecovery`, and `connectionStatus` before `markBatchItemFinished` resumes callers.
+  - **Packaging Dependency & License Audit:** Inspected `otool -L`, `codesign -dvvv`, Homebrew prefixes, and `LGPL-2.1-or-later` `COPYING` files (`libmtp 1.1.23`, `libusb 1.0.30`). See [M3-A Validation Report](Docs/M3-A-USB-Acceptance-Validation.md).
 
 ---
 
@@ -39,14 +43,14 @@
 - **Storage, Browsing & File Transfers (`100 MiB`, `0 B`, Binary, Spaces, Unicode, Recursive Folders):** **PASS** (SHA-256 verified; Upload `29.05 MiB/s`, Download `28.53 MiB/s`).
 - **Upload & Download Cancellation Lifecycle & Idle / Mid-Transfer Disconnect Recovery:** **PASS**.
 - **M2-B Physical 100-Image MTP Thumbnail Benchmark (`mtp-probe-cli test-thumbnails`):** **PASS** — `canFetchThumbnails=true`, uploaded `100` `.bmp` images (`9.87 s`), listed `100` items with `mediaKinds=100` (`0.128 s`), retrieved **`100/100` real MTP thumbnails in `0.556 s`** (`unavailable/fallback_needed=0`), verified SHA-256 round-trip on 5 selected images (`0.089 s`), cleaned up all `100` objects (`4.73 s`), closed cleanly.
-- **Native GUI Application (`DroidBridge.app`):** Rebuilt & launched (`com.droidbridge.macos`, `arm64`, `CFBundleIconFile=AppIcon`, `Workspace icon reps: 32`, `Running instances: 1`); post-edit `mtp-probe-cli probe` verified `Infinix GT 20 Pro` (`usb:0e8d:2008:1:1`, `total=224.78 GiB free=111.40 GiB`, `19` folders + `2` files, `closed`). Consolidated interactive GUI acceptance checklist (`macOS/Docs/M2-E-UI-Settings-Icon-Validation.md`) and Dark/Light user screenshots **PENDING** user execution due to macOS TCC restrictions.
+- **Native GUI Application (`DroidBridge.app`):** Rebuilt & launched (`com.droidbridge.macos`, `arm64`, `CFBundleIconFile=AppIcon`, `Signature=adhoc`, single running instance `PID 22053`); post-edit `mtp-probe-cli probe` verified `Infinix GT 20 Pro` (`usb:0e8d:2008:1:2`, `total=224.78 GiB free=111.45 GiB`, `19` folders + `2` files, `closed`). Interactive GUI acceptance matrix & Dark/Light user screenshots (`macOS/Docs/M3-A-USB-Acceptance-Validation.md`) remain **NOT TESTED** pending user execution due to macOS TCC restrictions.
 
 ---
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`10/10` tests in `1` suite in `0.007 s`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`22/22` tests in `2` suites in `0.878 s`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`10/10` tests in `1` suite in `0.006 s`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`22/22` tests in `2` suites in `0.868 s`).
 
 ---
 
@@ -73,4 +77,4 @@
 ## Wi-Fi W1 Readiness & Next Authorized Tasks
 
 - **W1 Implementation Status:** **NOT STARTED** (`PROTOCOL.md` v1.0 and `Shared/WIFI_V1_FIXTURES.json` synchronized and reviewed; USB remains independent of Wi-Fi).
-- **Immediate Next Step:** Complete the consolidated interactive GUI acceptance checklist & Dark/Light screenshots in `macOS/Docs/M2-E-UI-Settings-Icon-Validation.md`, then proceed to isolated **Wi-Fi W1** (`_droidbridge._tcp.local.` DNS-SD, Keychain ECDSA P-256 + `spki` pin, TLS 1.3/1.2 HTTP/1.1 server, QR invite & `POST /v1/pair`) when authorized by Master Control.
+- **Immediate Next Step:** Execute the interactive GUI acceptance checklist & baseline SHA-256 verification in `macOS/Docs/M3-A-USB-Acceptance-Validation.md` to unblock standalone DMG packaging (Prompt 13), or proceed to isolated **Wi-Fi W1** (`_droidbridge._tcp.local.` DNS-SD, Keychain ECDSA P-256 + `spki` pin, TLS 1.3/1.2 HTTP/1.1 server, QR invite & `POST /v1/pair`) when authorized by Master Control.

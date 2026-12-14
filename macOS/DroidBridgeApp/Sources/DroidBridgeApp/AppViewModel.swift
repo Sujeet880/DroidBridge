@@ -1802,6 +1802,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public func performFinderPromiseDownload(item: RemoteItem, to destinationURL: URL) async throws -> URL {
+        guard !item.isDirectory else {
+            throw TransferError.unsupportedOperation("Folder drag to external Finder isn't supported yet.")
+        }
         guard connectionStatus.isReady, !needsRecovery, let session = activeSession else {
             throw TransferError.deviceDisconnected("Connect your phone before dragging files to Finder.")
         }
@@ -1832,54 +1835,17 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         )
 
         do {
-            let finalURL: URL
-            let finalBytes: UInt64
-            if item.isDirectory {
-                let parentDir = targetURL.deletingLastPathComponent()
-                if targetURL.lastPathComponent == item.name {
-                    let result = try await session.downloadDirectory(
-                        itemID: item.id,
-                        to: parentDir,
-                        collisionPolicy: .fail,
-                        cancellation: token
-                    ) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
-                        }
-                    }
-                    finalURL = result.localRoot
-                    finalBytes = result.summary.bytesTransferred
-                } else {
-                    let stagingDir = parentDir.appendingPathComponent(".droidbridge-promise-\(UUID().uuidString)", isDirectory: true)
-                    try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-                    defer { try? FileManager.default.removeItem(at: stagingDir) }
-                    let result = try await session.downloadDirectory(
-                        itemID: item.id,
-                        to: stagingDir,
-                        collisionPolicy: .fail,
-                        cancellation: token
-                    ) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
-                        }
-                    }
-                    try FileManager.default.moveItem(at: result.localRoot, to: targetURL)
-                    finalURL = targetURL
-                    finalBytes = result.summary.bytesTransferred
+            let finalURL = try await session.downloadFile(
+                itemID: item.id,
+                to: targetURL,
+                collisionPolicy: .fail,
+                cancellation: token
+            ) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
                 }
-            } else {
-                finalURL = try await session.downloadFile(
-                    itemID: item.id,
-                    to: targetURL,
-                    collisionPolicy: .fail,
-                    cancellation: token
-                ) { [weak self] progress in
-                    Task { @MainActor [weak self] in
-                        self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
-                    }
-                }
-                finalBytes = item.size
             }
+            let finalBytes = item.size
 
             transferPhase = .ready
             transferPresentation = nil
