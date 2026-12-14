@@ -69,7 +69,7 @@ public struct ContentView: View {
 
             HSplitView {
                 LocalMacPane(viewModel: viewModel, showingSidebar: showingMacSidebar)
-                    .frame(minWidth: showingMacSidebar ? 450 : 340, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: showingMacSidebar ? 490 : 350, maxWidth: .infinity, maxHeight: .infinity)
                 RemoteAndroidPane(viewModel: viewModel)
                     .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -304,9 +304,11 @@ private struct TopActionHeader: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.arrow.down.circle")
                         Text(activeQueueCount > 0 ? "Transfers (\(activeQueueCount))" : "Transfers")
+                            .lineLimit(1)
                     }
                 }
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .help("View transfer queue and history")
                 .accessibilityLabel("Transfers")
 
@@ -314,8 +316,10 @@ private struct TopActionHeader: View {
                     viewModel.previewFocusedSelection()
                 } label: {
                     Label("Preview", systemImage: "eye")
+                        .lineLimit(1)
                 }
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(!viewModel.canPreviewFocusedSelection)
                 .help("Quick Look selected file (Space)")
                 .accessibilityLabel("Quick Look Preview")
@@ -324,8 +328,10 @@ private struct TopActionHeader: View {
                     Task { await viewModel.uploadSelectedLocalItems() }
                 } label: {
                     Label(sendTitle, systemImage: "arrow.right")
+                        .lineLimit(1)
                 }
                 .buttonStyle(DroidBridgePrimaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(!viewModel.canUpload)
                 .help("Copy selected Mac files or folders to your phone")
                 .accessibilityLabel(sendTitle)
@@ -334,8 +340,10 @@ private struct TopActionHeader: View {
                     Task { await viewModel.downloadSelectedRemoteItems() }
                 } label: {
                     Label(receiveTitle, systemImage: "arrow.left")
+                        .lineLimit(1)
                 }
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(!viewModel.canDownload)
                 .help("Copy selected phone files or folders to your Mac")
                 .accessibilityLabel(receiveTitle)
@@ -344,9 +352,11 @@ private struct TopActionHeader: View {
                     Button {
                         Task { await viewModel.recoverSession() }
                     } label: {
-                        Label("Recover Connection", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Recover", systemImage: "arrow.triangle.2.circlepath")
+                            .lineLimit(1)
                     }
                     .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityLabel("Recover phone connection")
                 }
 
@@ -474,14 +484,7 @@ private struct LocalMacPane: View {
                     onHome: { Task { await viewModel.navigateLocalHome() } },
                     onRefresh: { Task { await viewModel.refreshLocal() } },
                     onNewFolder: { viewModel.promptNewFolder(in: .mac) },
-                    extraControl: AnyView(
-                        Button("Choose…") {
-                            chooseFolder()
-                        }
-                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                        .help("Open a Mac folder via Finder picker")
-                        .accessibilityLabel("Choose Mac folder")
-                    )
+                    extraControl: nil
                 )
 
                 Rectangle()
@@ -1480,6 +1483,7 @@ private struct PaneSearchFilterSortBar: View {
                     .textFieldStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(palette.primaryText)
+                    .accessibilityLabel("Search current folder")
 
                 if !searchQuery.isEmpty {
                     Button {
@@ -2432,11 +2436,9 @@ private struct TransferFooterBar: View {
                 Text(notice)
                     .font(.callout)
                     .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer()
-                Button("Transfers") {
-                    onOpenTransfers()
-                }
-                .buttonStyle(DroidBridgeSecondaryButtonStyle())
             } else if viewModel.needsRecovery {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(palette.warning)

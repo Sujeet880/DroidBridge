@@ -7,6 +7,10 @@ struct DroidBridgeApplication: App {
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let iconImage = NSImage(contentsOf: iconURL) {
+            NSApplication.shared.applicationIconImage = iconImage
+        }
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 

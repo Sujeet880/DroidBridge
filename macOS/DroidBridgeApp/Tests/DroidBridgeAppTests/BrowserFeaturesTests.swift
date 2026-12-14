@@ -674,4 +674,59 @@ struct BrowserFeaturesTests {
             _ = try await vm.performFinderPromiseDownload(item: topFile, to: fileDest)
         }
     }
+
+    @Test("M2-E settings persist default Mac folder and clear thumbnail & preview caches cleanly")
+    @MainActor
+    func settingsDefaultDirectoryAndCacheCleanup() throws {
+        let suiteName = "com.droidbridge.macos.m2e.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M2E_Settings_\(UUID().uuidString)", isDirectory: true)
+        let thumbDir = rawRoot.appendingPathComponent("Thumbs", isDirectory: true)
+        let previewDir = rawRoot.appendingPathComponent("Previews", isDirectory: true)
+        let chosenDir = rawRoot.appendingPathComponent("CustomHome", isDirectory: true)
+        try FileManager.default.createDirectory(at: chosenDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: rawRoot)
+        }
+
+        let session = ThumbnailStubSession()
+        let cache = BoundedThumbnailCache(diskDirectory: thumbDir)
+        let thumbSvc = ThumbnailService(cache: cache)
+        let previewStore = TempPreviewStore(rootDirectory: previewDir)
+        let ql = QuickLookCoordinator(tempStore: previewStore)
+
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            startUSBMonitor: false,
+            userDefaults: defaults,
+            thumbnailService: thumbSvc,
+            quickLook: ql
+        )
+        let canonicalChosen = chosenDir.standardizedFileURL.resolvingSymlinksInPath()
+        vm.setDefaultLocalDirectory(chosenDir)
+        #expect(vm.defaultLocalDirectoryURL == canonicalChosen)
+
+        // Reloading without explicit initialLocalDirectory honors saved default
+        let reloaded = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            startUSBMonitor: false,
+            userDefaults: defaults
+        )
+        #expect(reloaded.localDirectory == canonicalChosen)
+        reloaded.resetDefaultLocalDirectoryToHome()
+        #expect(reloaded.defaultLocalDirectoryURL == LocalBrowserService.defaultDirectory())
+
+        // Populate thumbnail cache + preview temp file and clear both cleanly
+        let img = try #require(NSImage(data: makeSolidPNGData()))
+        cache.store(img, encodedData: Data(repeating: 0x12, count: 1024), for: ThumbnailCacheKey.local(path: "/tmp/x.png", modifiedTime: 1, size: 10, maxPixelSize: 100))
+        let dummyRemote = RemoteItem(id: RemoteItemID("r1"), storageID: StorageID("s1"), parentID: nil, name: "a.txt", isDirectory: false, size: 4, mediaKind: .document)
+        try Data("abcd".utf8).write(to: previewStore.destinationURL(for: dummyRemote, sessionToken: UUID()))
+        #expect(vm.cacheUsageBytes() > 0)
+
+        vm.clearThumbnailAndPreviewCaches()
+        #expect(vm.cacheUsageBytes() == 0)
+        #expect(!vm.applicationVersionSummary.isEmpty)
+    }
 }

@@ -87,6 +87,7 @@ public struct TransferQueueItem: Identifiable, Sendable {
     public var estimatedSecondsRemaining: TimeInterval?
     public var startedAt: Date?
     public let recipe: TransferRetryRecipe
+    public let cancellationToken: TransferCancellationToken = TransferCancellationToken()
 
     public var fractionCompleted: Double {
         guard bytesTotal > 0 else {
@@ -433,13 +434,16 @@ public final class TransferQueueCoordinator: ObservableObject {
     }
 
     public func cancelActive() {
-        guard var current = activeItem, current.status == .transferring,
-              let token = activeCancellationToken else {
+        if var current = activeItem, current.status == .transferring {
+            current.status = .cancelling
+            activeItem = current
+            current.cancellationToken.cancel()
+            activeCancellationToken?.cancel()
             return
         }
-        current.status = .cancelling
-        activeItem = current
-        token.cancel()
+        if let firstPending = pendingItems.first {
+            firstPending.cancellationToken.cancel()
+        }
     }
 
     public func cancelAll() {
@@ -622,8 +626,24 @@ public final class TransferQueueCoordinator: ObservableObject {
                 return
             }
 
-            let token = TransferCancellationToken()
+            let token = next.cancellationToken
             activeCancellationToken = token
+            if token.isCancelled {
+                recordHistory(
+                    TransferHistoryEntry(
+                        fileName: next.displayName,
+                        isDirectory: next.isDirectory,
+                        directionLabel: next.direction.rawValue,
+                        deviceName: next.deviceName,
+                        byteCount: next.bytesTotal,
+                        outcome: .cancelled,
+                        canRetrySafely: false
+                    ),
+                    recipe: nil
+                )
+                markBatchItemFinished(batchID: next.batchID, succeeded: false)
+                continue
+            }
             next.status = .transferring
             next.startedAt = Date()
             activeItem = next

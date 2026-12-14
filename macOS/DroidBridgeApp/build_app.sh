@@ -7,6 +7,13 @@ APP_BUNDLE="${BUILD_OUT}/DroidBridge.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+ICON_SRC="${APP_DIR}/Resources/AppIcon.icns"
+ICON_GEN="${APP_DIR}/Resources/generate_app_icon.swift"
+
+if [[ ! -f "${ICON_SRC}" && -f "${ICON_GEN}" ]]; then
+    echo "==> Generating AppIcon.icns..."
+    swift "${ICON_GEN}" "${ICON_SRC}"
+fi
 
 echo "==> Building DroidBridgeApp (arm64)..."
 swift build --package-path "${APP_DIR}"
@@ -23,6 +30,9 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${BIN_PATH}" "${MACOS_DIR}/DroidBridge"
 chmod +x "${MACOS_DIR}/DroidBridge"
+if [[ -f "${ICON_SRC}" ]]; then
+    cp "${ICON_SRC}" "${RESOURCES_DIR}/AppIcon.icns"
+fi
 printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
@@ -36,6 +46,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <string>DroidBridge</string>
     <key>CFBundleExecutable</key>
     <string>DroidBridge</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.droidbridge.macos</string>
     <key>CFBundleInfoDictionaryVersion</key>

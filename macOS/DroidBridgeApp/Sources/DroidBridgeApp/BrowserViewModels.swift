@@ -25,6 +25,7 @@ public enum BrowserPreferencesKeys {
     public static let macViewMode = "droidbridge.viewMode.mac"
     public static let androidViewMode = "droidbridge.viewMode.android"
     public static let gridTileSize = "droidbridge.gridTileSize"
+    public static let defaultLocalDirectoryPath = "droidbridge.defaultLocalDirectoryPath"
 }
 
 public enum FileTypeFilter: String, CaseIterable, Identifiable, Sendable {

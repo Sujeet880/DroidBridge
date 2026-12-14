@@ -250,7 +250,9 @@ struct AppViewModelTests {
         vm.selectedLocalItemID = localFile
 
         let uploadTask = Task { await vm.uploadSelectedLocalFile() }
-        try await Task.sleep(nanoseconds: 50_000_000)
+        for _ in 0..<50 where !vm.canCancel {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         #expect(vm.canCancel)
         vm.cancelActiveTransfer()
         #expect(vm.transferPhase == .cancelling)

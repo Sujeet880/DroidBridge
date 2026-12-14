@@ -106,8 +106,9 @@ public struct ActiveTransferPresentation: Equatable, Sendable {
 
 @MainActor
 public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
-    // MARK: - Appearance
+    // MARK: - Appearance & Preferences
     @Published public var appearancePreference: AppearancePreference
+    @Published public private(set) var defaultLocalDirectoryURL: URL
 
     // MARK: - Focus & Locations
     @Published public var focusedPane: FocusedPane = .mac
@@ -195,7 +196,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     public init(
         engine: any TransferEngine = USBMTPTransferEngine(),
-        initialLocalDirectory: URL = LocalBrowserService.defaultDirectory(),
+        initialLocalDirectory: URL? = nil,
         startUSBMonitor: Bool = true,
         userDefaults: UserDefaults = .standard,
         thumbnailService: ThumbnailService? = nil,
@@ -205,12 +206,32 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     ) {
         self.engine = engine
         self.userDefaults = userDefaults
-        self.homeDirectory = LocalBrowserService.defaultDirectory()
+        let homeDir = LocalBrowserService.defaultDirectory()
+        self.homeDirectory = homeDir
         self.thumbnailService = thumbnailService ?? ThumbnailService()
         self.quickLook = quickLook ?? QuickLookCoordinator()
         self.clipboardManager = clipboardManager ?? AppClipboardManager()
         self.transferQueue = transferQueue ?? TransferQueueCoordinator()
-        let canonicalInitial = initialLocalDirectory.standardizedFileURL.resolvingSymlinksInPath()
+
+        let configuredDefault: URL
+        if let savedPath = userDefaults.string(forKey: BrowserPreferencesKeys.defaultLocalDirectoryPath) {
+            let candidate = URL(fileURLWithPath: savedPath).standardizedFileURL.resolvingSymlinksInPath()
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir),
+               isDir.boolValue,
+               FileManager.default.isReadableFile(atPath: candidate.path) {
+                configuredDefault = candidate
+            } else {
+                configuredDefault = homeDir
+            }
+        } else {
+            configuredDefault = homeDir
+        }
+        self.defaultLocalDirectoryURL = configuredDefault
+
+        let canonicalInitial = (initialLocalDirectory ?? configuredDefault)
+            .standardizedFileURL
+            .resolvingSymlinksInPath()
         self.localDirectory = canonicalInitial
         self.localHistory = NavigationHistory(initial: canonicalInitial)
         self.favoriteLocations = LocalBrowserService.favoriteLocations()
@@ -300,6 +321,47 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         let clamped = min(160, max(96, size))
         gridTileSize = clamped
         userDefaults.set(clamped, forKey: BrowserPreferencesKeys.gridTileSize)
+    }
+
+    public func setDefaultLocalDirectory(_ url: URL) {
+        let canonical = url.standardizedFileURL.resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical.path, isDirectory: &isDir),
+              isDir.boolValue else {
+            return
+        }
+        defaultLocalDirectoryURL = canonical
+        userDefaults.set(canonical.path, forKey: BrowserPreferencesKeys.defaultLocalDirectoryPath)
+    }
+
+    public func resetDefaultLocalDirectoryToHome() {
+        defaultLocalDirectoryURL = homeDirectory
+        userDefaults.removeObject(forKey: BrowserPreferencesKeys.defaultLocalDirectoryPath)
+    }
+
+    public func cacheUsageBytes() -> UInt64 {
+        thumbnailService.cache.currentDiskUsageBytes() + quickLook.tempStore.currentDiskUsageBytes()
+    }
+
+    public func cacheUsageSummary() -> String {
+        let thumbBytes = thumbnailService.cache.currentDiskUsageBytes()
+        let previewBytes = quickLook.tempStore.currentDiskUsageBytes()
+        let total = thumbBytes + previewBytes
+        return ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
+    }
+
+    public func clearThumbnailAndPreviewCaches() {
+        thumbnailService.cache.clearAll()
+        thumbnailService.invalidateLocal()
+        thumbnailService.invalidateRemote()
+        quickLook.tempStore.cleanupAll()
+        lastCompletedNotice = "Cleared thumbnail and preview caches"
+    }
+
+    public var applicationVersionSummary: String {
+        let shortVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
+        let buildNumber = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        return "\(shortVersion) (\(buildNumber))"
     }
 
     public var displayedLocalItems: [LocalFileItem] {
