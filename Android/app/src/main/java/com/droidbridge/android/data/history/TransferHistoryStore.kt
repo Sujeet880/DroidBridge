@@ -60,7 +60,11 @@ class TransferHistoryStore(
     }
 
     fun appendRecord(record: TransferRecord): List<TransferRecord> = synchronized(lock) {
-        val updated = (listOf(record) + loadHistory()).take(MAX_HISTORY_RECORDS)
+        val current = loadHistory()
+        if (current.any { it.id == record.id }) {
+            return current
+        }
+        val updated = (listOf(record) + current).take(MAX_HISTORY_RECORDS)
         saveLocked(updated)
         updated
     }

@@ -8,6 +8,7 @@ import com.droidbridge.android.model.TransferRecord
 import com.droidbridge.android.model.TransferStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -19,15 +20,17 @@ import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class BatchLimitExceededException(message: String) : Exception(message)
+class DuplicateSessionException(message: String) : Exception(message)
 
 /**
- * Production local transfer session manager and persistent history repository.
- * - Enforces max 2 concurrent active batches
- * - Isolates independent session Jobs and cancellation
- * - Persists terminal records to [TransferHistoryStore]
+ * Hardened local transfer session manager and persistent history repository.
+ * - Rejects duplicate active transfer IDs
+ * - Enforces max 2 concurrent slots until stream execution AND cleanup finish
+ * - Guarantees exactly-once cleanup after stream exit (never while stream is active)
+ * - Prevents startup/cancel races and lost/duplicate history records
  */
 class LocalTransferRepository(
     private val historyStore: TransferHistoryStore,
@@ -42,9 +45,11 @@ class LocalTransferRepository(
     private val _history = MutableStateFlow(historyStore.loadHistory())
     override val history: StateFlow<List<TransferRecord>> = _history.asStateFlow()
 
-    private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val cleanupCallbacks = ConcurrentHashMap<String, () -> Unit>()
     private val sessionLock = Any()
+    private val activeJobs = HashMap<String, Job>()
+    private val occupiedSlots = HashSet<String>()
+    private val cancelledBeforeStart = HashSet<String>()
+    private val cleanupEntries = HashMap<String, Pair<AtomicBoolean, (() -> Unit)?>>()
 
     fun startSession(
         fileName: String,
@@ -56,11 +61,21 @@ class LocalTransferRepository(
         transferId: String = UUID.randomUUID().toString(),
         block: suspend (sessionId: String) -> Unit,
     ): String {
+        val job: Job
         synchronized(sessionLock) {
-            val activeCount = _activeTransfers.value.count { it.status == TransferStatus.IN_PROGRESS }
-            if (activeCount >= MAX_CONCURRENT_BATCHES) {
-                throw BatchLimitExceededException("Maximum of $MAX_CONCURRENT_BATCHES concurrent transfers reached")
+            if (occupiedSlots.contains(transferId) ||
+                _activeTransfers.value.any { it.id == transferId && it.status == TransferStatus.IN_PROGRESS }
+            ) {
+                throw DuplicateSessionException("Transfer session '$transferId' is already active")
             }
+            if (occupiedSlots.size >= MAX_CONCURRENT_BATCHES) {
+                throw BatchLimitExceededException(
+                    "Maximum of $MAX_CONCURRENT_BATCHES concurrent transfers reached",
+                )
+            }
+
+            occupiedSlots.add(transferId)
+            cleanupEntries[transferId] = AtomicBoolean(false) to onCleanup
 
             val session = ActiveTransfer(
                 id = transferId,
@@ -74,43 +89,68 @@ class LocalTransferRepository(
                 status = TransferStatus.IN_PROGRESS,
                 isSimulated = false,
             )
-            _activeTransfers.update { it + session }
-        }
+            _activeTransfers.update { list -> list.filterNot { it.id == transferId } + session }
 
-        if (onCleanup != null) {
-            cleanupCallbacks[transferId] = onCleanup
-        }
-
-        val job = scope.launch {
-            try {
-                block(transferId)
-                completeTransfer(transferId)
-            } catch (_: CancellationException) {
-                markTerminalAndPersist(transferId, TransferStatus.CANCELLED, "Cancelled")
-            } catch (t: Throwable) {
-                markTerminalAndPersist(
-                    transferId,
-                    TransferStatus.FAILED,
-                    t.message ?: "Transfer failed",
-                )
-            } finally {
-                activeJobs.remove(transferId)
-                cleanupCallbacks.remove(transferId)?.invoke()
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val alreadyCancelled = synchronized(sessionLock) {
+                        cancelledBeforeStart.remove(transferId)
+                    }
+                    if (alreadyCancelled) {
+                        throw CancellationException("Cancelled before execution")
+                    }
+                    block(transferId)
+                    completeTransfer(transferId)
+                } catch (_: CancellationException) {
+                    markTerminalAndPersist(transferId, TransferStatus.CANCELLED, "Cancelled")
+                } catch (t: Throwable) {
+                    markTerminalAndPersist(
+                        transferId,
+                        TransferStatus.FAILED,
+                        t.message ?: "Transfer failed",
+                    )
+                } finally {
+                    // Run cleanup ONLY after block() has completely exited, then release slot
+                    runCleanupOnce(transferId)
+                    synchronized(sessionLock) {
+                        activeJobs.remove(transferId)
+                        occupiedSlots.remove(transferId)
+                        cancelledBeforeStart.remove(transferId)
+                    }
+                }
             }
+            activeJobs[transferId] = job
         }
-        activeJobs[transferId] = job
+        job.start()
         return transferId
     }
 
     override fun cancelTransfer(transferId: String) {
-        val job = activeJobs.remove(transferId)
-        job?.cancel()
+        val jobToCancel: Job?
+        synchronized(sessionLock) {
+            cancelledBeforeStart.add(transferId)
+            jobToCancel = activeJobs[transferId]
+        }
+        jobToCancel?.cancel()
         markTerminalAndPersist(transferId, TransferStatus.CANCELLED, "Cancelled")
-        cleanupCallbacks.remove(transferId)?.invoke()
+        if (jobToCancel == null) {
+            runCleanupOnce(transferId)
+            synchronized(sessionLock) {
+                occupiedSlots.remove(transferId)
+                cancelledBeforeStart.remove(transferId)
+            }
+        }
     }
 
     override fun dismissTransfer(transferId: String) {
-        _activeTransfers.update { list -> list.filterNot { it.id == transferId } }
+        synchronized(sessionLock) {
+            val isStillInProgress = _activeTransfers.value.any {
+                it.id == transferId && it.status == TransferStatus.IN_PROGRESS
+            }
+            if (!isStillInProgress) {
+                _activeTransfers.update { list -> list.filterNot { it.id == transferId } }
+            }
+        }
     }
 
     override fun updateTransferProgress(
@@ -118,19 +158,21 @@ class LocalTransferRepository(
         transferredBytes: Long,
         speedLabel: String?,
     ) {
-        _activeTransfers.update { list ->
-            list.map { session ->
-                if (session.id == transferId && session.status == TransferStatus.IN_PROGRESS) {
-                    val clamped = when (val total = session.totalBytes) {
-                        null -> transferredBytes.coerceAtLeast(0L)
-                        else -> transferredBytes.coerceIn(0L, total.coerceAtLeast(0L))
+        synchronized(sessionLock) {
+            _activeTransfers.update { list ->
+                list.map { session ->
+                    if (session.id == transferId && session.status == TransferStatus.IN_PROGRESS) {
+                        val clamped = when (val total = session.totalBytes) {
+                            null -> transferredBytes.coerceAtLeast(0L)
+                            else -> transferredBytes.coerceIn(0L, total.coerceAtLeast(0L))
+                        }
+                        session.copy(
+                            transferredBytes = clamped,
+                            speedLabel = speedLabel ?: session.speedLabel,
+                        )
+                    } else {
+                        session
                     }
-                    session.copy(
-                        transferredBytes = clamped,
-                        speedLabel = speedLabel ?: session.speedLabel,
-                    )
-                } else {
-                    session
                 }
             }
         }
@@ -144,46 +186,55 @@ class LocalTransferRepository(
     override fun clearHistory() {}
     override fun restoreSampleHistory() {}
 
+    private fun runCleanupOnce(transferId: String) {
+        val entry = synchronized(sessionLock) { cleanupEntries.remove(transferId) } ?: return
+        if (entry.first.compareAndSet(false, true)) {
+            runCatching { entry.second?.invoke() }
+        }
+    }
+
     private fun markTerminalAndPersist(
         transferId: String,
         status: TransferStatus,
         speedLabel: String,
     ) {
-        var terminalSession: ActiveTransfer? = null
-        _activeTransfers.update { list ->
-            list.map { session ->
-                if (session.id == transferId && session.status == TransferStatus.IN_PROGRESS) {
-                    val updated = session.copy(
-                        transferredBytes = if (status == TransferStatus.COMPLETED) {
-                            session.totalBytes ?: session.transferredBytes
-                        } else {
-                            session.transferredBytes
-                        },
-                        status = status,
-                        speedLabel = speedLabel,
-                    )
-                    terminalSession = updated
-                    updated
-                } else {
-                    session
+        synchronized(sessionLock) {
+            var terminalSession: ActiveTransfer? = null
+            _activeTransfers.update { list ->
+                list.map { session ->
+                    if (session.id == transferId && session.status == TransferStatus.IN_PROGRESS) {
+                        val updated = session.copy(
+                            transferredBytes = if (status == TransferStatus.COMPLETED) {
+                                session.totalBytes ?: session.transferredBytes
+                            } else {
+                                session.transferredBytes
+                            },
+                            status = status,
+                            speedLabel = speedLabel,
+                        )
+                        terminalSession = updated
+                        updated
+                    } else {
+                        session
+                    }
                 }
             }
-        }
 
-        terminalSession?.let { finished ->
-            val record = TransferRecord(
-                id = "rec-${finished.id}",
-                fileName = finished.fileName,
-                sizeBytes = finished.totalBytes ?: finished.transferredBytes,
-                deviceId = finished.deviceId,
-                deviceName = finished.deviceName,
-                direction = finished.direction,
-                status = status,
-                timestampLabel = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                    .format(Date()),
-                isSimulated = false,
-            )
-            _history.value = historyStore.appendRecord(record)
+            terminalSession?.let { finished ->
+                val record = TransferRecord(
+                    id = "rec-${finished.id}",
+                    fileName = finished.fileName,
+                    sizeBytes = finished.totalBytes ?: finished.transferredBytes,
+                    deviceId = finished.deviceId,
+                    deviceName = finished.deviceName,
+                    direction = finished.direction,
+                    status = status,
+                    timestampLabel = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                        .format(Date()),
+                    isSimulated = false,
+                )
+                _history.value = historyStore.appendRecord(record)
+            }
         }
     }
 

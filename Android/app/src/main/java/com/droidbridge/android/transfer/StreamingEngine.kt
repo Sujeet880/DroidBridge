@@ -36,6 +36,7 @@ object StreamingEngine {
         input: InputStream,
         output: OutputStream?,
         totalBytes: Long? = null,
+        maxBytes: Long? = totalBytes,
         bufferSize: Int = DEFAULT_BUFFER_SIZE_BYTES,
         clockNanos: () -> Long = { System.nanoTime() },
         onProgress: ((StreamProgress) -> Unit)? = null,
@@ -54,6 +55,11 @@ object StreamingEngine {
             val read = input.read(buffer)
             if (read == -1) break
             if (read > 0) {
+                if (maxBytes != null && totalRead + read.toLong() > maxBytes) {
+                    throw IntegrityVerificationException(
+                        "Incoming stream exceeds expected $maxBytes bytes",
+                    )
+                }
                 digest.update(buffer, 0, read)
                 output?.write(buffer, 0, read)
                 totalRead += read.toLong()
