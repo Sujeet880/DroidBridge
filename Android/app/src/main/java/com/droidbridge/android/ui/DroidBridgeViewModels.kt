@@ -201,6 +201,13 @@ class SendFilesViewModel(
         var failureCount = 0
 
         for (uri in uris) {
+            val readable = runCatching {
+                contentResolver.openInputStream(uri)?.use { true } ?: false
+            }.getOrDefault(false)
+            if (!readable) {
+                failureCount++
+                continue
+            }
             UriFileMetadataReader.readMetadata(contentResolver, uri)
                 .onSuccess { item -> resolved.add(item) }
                 .onFailure { failureCount++ }
@@ -213,7 +220,7 @@ class SendFilesViewModel(
         }
 
         _errorMessage.value = if (failureCount > 0) {
-            "Could not read metadata for $failureCount selected item(s)."
+            "$failureCount selected file(s) could not be accessed or permission expired."
         } else {
             null
         }

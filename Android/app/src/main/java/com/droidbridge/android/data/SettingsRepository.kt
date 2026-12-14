@@ -25,6 +25,20 @@ class SettingsRepository(context: Context) {
     private val _themeMode = MutableStateFlow(readThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _safDestinationTreeUri = MutableStateFlow(
+        prefs.getString(KEY_SAF_TREE_URI, null),
+    )
+    val safDestinationTreeUri: StateFlow<String?> = _safDestinationTreeUri.asStateFlow()
+
+    fun updateSafDestinationTreeUri(uriString: String?) {
+        if (uriString == null) {
+            prefs.edit().remove(KEY_SAF_TREE_URI).apply()
+        } else {
+            prefs.edit().putString(KEY_SAF_TREE_URI, uriString).apply()
+        }
+        _safDestinationTreeUri.value = uriString
+    }
+
     fun updateLocalDeviceName(name: String) {
         val sanitized = name.trim().ifEmpty { defaultDeviceName }
         prefs.edit().putString(KEY_DEVICE_NAME, sanitized).apply()
@@ -45,5 +59,6 @@ class SettingsRepository(context: Context) {
         const val PREFS_NAME = "droidbridge_settings"
         const val KEY_DEVICE_NAME = "local_device_name"
         const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_SAF_TREE_URI = "saf_destination_tree_uri"
     }
 }

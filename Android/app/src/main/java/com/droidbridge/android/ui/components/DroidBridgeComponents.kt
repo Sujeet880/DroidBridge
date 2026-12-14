@@ -208,13 +208,21 @@ fun TransferProgressCard(
                     modifier = Modifier.weight(1f),
                 )
 
-                if (transfer.status == TransferStatus.IN_PROGRESS) {
-                    TextButton(onClick = onCancel) {
-                        Text("Cancel", color = colors.primaryAccent)
+                when (transfer.status) {
+                    TransferStatus.PREPARING, TransferStatus.IN_PROGRESS -> {
+                        TextButton(onClick = onCancel) {
+                            Text("Cancel", color = colors.primaryAccent)
+                        }
                     }
-                } else {
-                    TextButton(onClick = onDismiss) {
-                        Text("Dismiss", color = colors.primaryAccent)
+                    TransferStatus.CANCELLING -> {
+                        TextButton(onClick = {}, enabled = false) {
+                            Text("Cancelling…", color = colors.disabledText)
+                        }
+                    }
+                    TransferStatus.COMPLETED, TransferStatus.FAILED, TransferStatus.CANCELLED -> {
+                        TextButton(onClick = onDismiss) {
+                            Text("Dismiss", color = colors.primaryAccent)
+                        }
                     }
                 }
             }
@@ -234,10 +242,15 @@ fun TransferProgressCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             val fraction = transfer.progressFraction
+            val barColor = when (transfer.status) {
+                TransferStatus.FAILED -> colors.error
+                TransferStatus.COMPLETED -> colors.success
+                else -> colors.primaryAccent
+            }
             if (fraction != null) {
                 LinearProgressIndicator(
                     progress = { fraction },
-                    color = colors.primaryAccent,
+                    color = barColor,
                     trackColor = colors.progressTrack,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -246,7 +259,7 @@ fun TransferProgressCard(
                 )
             } else {
                 LinearProgressIndicator(
-                    color = colors.primaryAccent,
+                    color = barColor,
                     trackColor = colors.progressTrack,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -256,6 +269,15 @@ fun TransferProgressCard(
             }
 
             Spacer(modifier = Modifier.height(DroidBridgeSpacing.related))
+
+            val statusRightLabel = when (transfer.status) {
+                TransferStatus.PREPARING -> "Preparing…"
+                TransferStatus.CANCELLING -> "Cancelling…"
+                TransferStatus.COMPLETED -> "Completed"
+                TransferStatus.CANCELLED -> "Cancelled"
+                TransferStatus.FAILED -> "Failed"
+                TransferStatus.IN_PROGRESS -> transfer.speedLabel
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -267,9 +289,22 @@ fun TransferProgressCard(
                     color = colors.secondaryText,
                 )
                 Text(
-                    text = transfer.speedLabel,
+                    text = statusRightLabel,
                     style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
-                    color = if (transfer.status == TransferStatus.CANCELLED) colors.error else colors.secondaryText,
+                    color = when (transfer.status) {
+                        TransferStatus.FAILED, TransferStatus.CANCELLED -> colors.error
+                        TransferStatus.COMPLETED -> colors.success
+                        else -> colors.secondaryText
+                    },
+                )
+            }
+
+            transfer.errorDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                Spacer(modifier = Modifier.height(DroidBridgeSpacing.compact))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.error,
                 )
             }
         }
@@ -279,6 +314,7 @@ fun TransferProgressCard(
 @Composable
 fun HistoryRow(
     record: TransferRecord,
+    onOpenFile: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
@@ -293,6 +329,8 @@ fun HistoryRow(
         TransferStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, colors.success, "Completed")
         TransferStatus.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.error, "Failed")
         TransferStatus.CANCELLED -> Triple(Icons.Outlined.Cancel, colors.secondaryText, "Cancelled")
+        TransferStatus.PREPARING -> Triple(Icons.Outlined.ArrowUpward, colors.primaryAccent, "Preparing")
+        TransferStatus.CANCELLING -> Triple(Icons.Outlined.Cancel, colors.warning, "Cancelling")
         TransferStatus.IN_PROGRESS -> Triple(Icons.Outlined.ArrowUpward, colors.primaryAccent, "In progress")
     }
 
@@ -362,6 +400,11 @@ fun HistoryRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = statusColor,
                 )
+                if (onOpenFile != null && record.status == TransferStatus.COMPLETED) {
+                    TextButton(onClick = onOpenFile) {
+                        Text("Open", color = colors.primaryAccent)
+                    }
+                }
             }
         }
     }

@@ -145,7 +145,11 @@ class LocalTransferRepository(
     override fun dismissTransfer(transferId: String) {
         synchronized(sessionLock) {
             val isStillInProgress = _activeTransfers.value.any {
-                it.id == transferId && it.status == TransferStatus.IN_PROGRESS
+                it.id == transferId && (
+                    it.status == TransferStatus.IN_PROGRESS ||
+                        it.status == TransferStatus.PREPARING ||
+                        it.status == TransferStatus.CANCELLING
+                    )
             }
             if (!isStillInProgress) {
                 _activeTransfers.update { list -> list.filterNot { it.id == transferId } }
@@ -183,7 +187,12 @@ class LocalTransferRepository(
     }
 
     override fun restoreSampleTransfers(primaryDevice: MacDevice?, secondaryDevice: MacDevice?) {}
-    override fun clearHistory() {}
+    override fun clearHistory() {
+        synchronized(sessionLock) {
+            historyStore.clear()
+            _history.value = emptyList()
+        }
+    }
     override fun restoreSampleHistory() {}
 
     private fun runCleanupOnce(transferId: String) {

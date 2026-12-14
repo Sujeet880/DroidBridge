@@ -197,7 +197,10 @@ fun DroidBridgeApp(container: AppContainer) {
             composable(DroidBridgeRoute.History.route) {
                 val vm: HistoryViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
-                HistoryScreen(records = uiState.records)
+                HistoryScreen(
+                    records = uiState.records,
+                    onClearHistory = vm::clearHistory,
+                )
             }
 
             composable(DroidBridgeRoute.Settings.route) {

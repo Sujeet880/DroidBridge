@@ -65,14 +65,16 @@ data class ActiveTransfer(
     val transferredBytes: Long,
     val speedLabel: String,
     val status: TransferStatus,
+    val errorDetail: String? = null,
     val isSimulated: Boolean = true,
 ) {
     /**
-     * Returns null when totalBytes is unknown so the UI can show indeterminate progress.
+     * Returns null when totalBytes is unknown or preparing so the UI can show indeterminate progress.
      * Handles zero-byte files safely without division by zero.
      */
     val progressFraction: Float?
         get() = when {
+            status == TransferStatus.PREPARING -> null
             totalBytes == null || totalBytes < 0L -> null
             totalBytes == 0L -> if (status == TransferStatus.COMPLETED) 1f else 0f
             else -> (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
@@ -85,7 +87,9 @@ enum class TransferDirection {
 }
 
 enum class TransferStatus {
+    PREPARING,
     IN_PROGRESS,
+    CANCELLING,
     COMPLETED,
     FAILED,
     CANCELLED,
@@ -100,6 +104,8 @@ data class TransferRecord(
     val direction: TransferDirection,
     val status: TransferStatus,
     val timestampLabel: String,
+    val destinationUri: String? = null,
+    val errorDetail: String? = null,
     val isSimulated: Boolean = true,
 )
 

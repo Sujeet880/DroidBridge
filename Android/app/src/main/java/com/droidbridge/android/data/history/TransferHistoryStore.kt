@@ -17,6 +17,8 @@ private data class PersistedTransferRecord(
     val direction: String,
     val status: String,
     val timestampLabel: String,
+    val destinationUri: String? = null,
+    val errorDetail: String? = null,
 )
 
 @Serializable
@@ -53,6 +55,8 @@ class TransferHistoryStore(
                     direction = dir,
                     status = status,
                     timestampLabel = dto.timestampLabel,
+                    destinationUri = dto.destinationUri,
+                    errorDetail = dto.errorDetail,
                     isSimulated = false,
                 )
             }
@@ -86,6 +90,8 @@ class TransferHistoryStore(
                 direction = it.direction.name,
                 status = it.status.name,
                 timestampLabel = it.timestampLabel,
+                destinationUri = it.destinationUri,
+                errorDetail = it.errorDetail,
             )
         }
         storageFile.parentFile?.mkdirs()

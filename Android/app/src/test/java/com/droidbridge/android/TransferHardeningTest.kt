@@ -216,5 +216,10 @@ class TransferHardeningTest {
         assertEquals(1, persisted.count { it.id == "rec-dup-id" && it.status == TransferStatus.CANCELLED })
         assertEquals(1, persisted.count { it.id == "rec-id-2" && it.status == TransferStatus.COMPLETED })
         assertEquals(1, persisted.count { it.id == "rec-id-3" && it.status == TransferStatus.COMPLETED })
+
+        // Clearing history removes records without touching any external files
+        repo.clearHistory()
+        assertTrue(repo.history.value.isEmpty())
+        assertTrue(TransferHistoryStore(historyFile).loadHistory().isEmpty())
     }
 }
