@@ -1,6 +1,7 @@
 package com.droidbridge.android.data
 
 import android.content.Context
+import com.droidbridge.android.data.history.TransferHistoryStore
 import com.droidbridge.android.data.identity.InstallationIdentityStore
 import com.droidbridge.android.data.trust.TrustedPeerStore
 import com.droidbridge.android.network.api.DroidBridgeApiClient
@@ -17,6 +18,9 @@ class AppContainer(context: Context) {
     val trustedPeerStore = TrustedPeerStore(
         File(appContext.filesDir, "droidbridge_trusted_peers.enc"),
     )
+    val transferHistoryStore = TransferHistoryStore(
+        File(appContext.filesDir, "droidbridge_transfer_history.json"),
+    )
     val nsdDiscoveryManager = NsdDiscoveryManager(appContext)
     val apiClient = DroidBridgeApiClient()
 
@@ -29,7 +33,5 @@ class AppContainer(context: Context) {
     )
 
     val deviceRepository: DeviceRepository = wifiDeviceRepository
-
-    // W2 file transfer engine is not implemented yet; keep real TransferRepository empty (no mixed mock transfers)
-    val transferRepository: TransferRepository = MockTransferRepository(isDemoModeEnabled = false)
+    val transferRepository: TransferRepository = LocalTransferRepository(transferHistoryStore)
 }
