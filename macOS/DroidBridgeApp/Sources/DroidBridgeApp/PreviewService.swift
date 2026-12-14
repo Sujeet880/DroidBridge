@@ -284,7 +284,10 @@ public final class QuickLookCoordinator: ObservableObject {
         activeCancellation?.cancel()
     }
 
-    public func installKeyboardMonitor(onSpacePressed: @escaping @MainActor () -> Void) {
+    public func installKeyboardMonitor(
+        onSpacePressed: @escaping @MainActor () -> Void,
+        onReturnPressed: (@MainActor () -> Void)? = nil
+    ) {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
@@ -296,6 +299,14 @@ public final class QuickLookCoordinator: ObservableObject {
             if event.keyCode == 49, event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
                 Task { @MainActor in
                     onSpacePressed()
+                }
+                return nil
+            }
+            if (event.keyCode == 36 || event.keyCode == 76),
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               let onReturnPressed {
+                Task { @MainActor in
+                    onReturnPressed()
                 }
                 return nil
             }

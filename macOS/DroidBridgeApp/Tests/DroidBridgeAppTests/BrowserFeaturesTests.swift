@@ -51,18 +51,50 @@ private final class ThumbnailStubSession: DeviceSession, @unchecked Sendable {
     var state: SessionState { .connected }
     func close() async {}
     func listStorages() async throws -> [StorageInfo] { storages }
-    func listItems(in storageID: StorageID, parent: RemoteItemID?) async throws -> [RemoteItem] { items }
+    func listItems(in storageID: StorageID, parent: RemoteItemID?) async throws -> [RemoteItem] {
+        lock.withLock { items.filter { $0.parentID == parent } }
+    }
     func metadata(for itemID: RemoteItemID) async throws -> RemoteItem {
-        if let item = items.first(where: { $0.id == itemID }) { return item }
+        if let item = lock.withLock({ items.first(where: { $0.id == itemID }) }) { return item }
         throw TransferError.itemNotFound(itemID)
     }
     func createFolder(named name: String, in storageID: StorageID, parent: RemoteItemID?) async throws -> RemoteItem {
-        throw TransferError.unsupportedOperation("unused")
+        try CollisionResolver.validateItemName(name)
+        return try lock.withLock {
+            if items.contains(where: { $0.parentID == parent && $0.name == name }) {
+                throw TransferError.destinationAlreadyExists(name)
+            }
+            let folder = RemoteItem(id: RemoteItemID("fld:\(UUID().uuidString)"), storageID: storageID, parentID: parent, name: name, isDirectory: true, size: 0, mediaKind: .folder)
+            items.append(folder)
+            return folder
+        }
     }
     func rename(itemID: RemoteItemID, to newName: String) async throws -> RemoteItem {
-        throw TransferError.unsupportedOperation("unused")
+        try CollisionResolver.validateItemName(newName)
+        return try lock.withLock {
+            guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+                throw TransferError.itemNotFound(itemID)
+            }
+            let current = items[idx]
+            if items.contains(where: { $0.parentID == current.parentID && $0.name == newName && $0.id != itemID }) {
+                throw TransferError.destinationAlreadyExists(newName)
+            }
+            let renamed = RemoteItem(id: current.id, storageID: current.storageID, parentID: current.parentID, name: newName, isDirectory: current.isDirectory, size: current.size, modifiedAt: current.modifiedAt, mediaKind: current.mediaKind)
+            items[idx] = renamed
+            return renamed
+        }
     }
-    func delete(itemID: RemoteItemID) async throws {}
+    func delete(itemID: RemoteItemID) async throws {
+        try lock.withLock {
+            guard let idx = items.firstIndex(where: { $0.id == itemID }) else {
+                throw TransferError.itemNotFound(itemID)
+            }
+            if items[idx].isDirectory && items.contains(where: { $0.parentID == itemID }) {
+                throw TransferError.nonEmptyDirectory(itemID)
+            }
+            items.remove(at: idx)
+        }
+    }
 
     func fetchThumbnailData(for itemID: RemoteItemID) async throws -> Data? {
         if fetchDelayNs > 0 {
@@ -96,7 +128,24 @@ private final class ThumbnailStubSession: DeviceSession, @unchecked Sendable {
         cancellation: TransferCancellationToken?,
         progress: (@Sendable (TransferProgress) -> Void)?
     ) async throws -> RemoteItem {
-        throw TransferError.unsupportedOperation("unused")
+        let data = try Data(contentsOf: localURL)
+        let name = remoteName ?? localURL.lastPathComponent
+        return try lock.withLock {
+            if collisionPolicy == .fail && items.contains(where: { $0.parentID == parent && $0.name == name }) {
+                throw TransferError.destinationAlreadyExists(name)
+            }
+            let created = RemoteItem(
+                id: RemoteItemID("up:\(UUID().uuidString)"),
+                storageID: storageID,
+                parentID: parent,
+                name: name,
+                isDirectory: false,
+                size: UInt64(data.count),
+                mediaKind: .other
+            )
+            items.append(created)
+            return created
+        }
     }
 }
 
@@ -308,5 +357,123 @@ struct BrowserFeaturesTests {
         } else {
             Issue.record("Expected confirmation prompt for >25 MiB remote video")
         }
+    }
+
+    @Test("M2-C file management creates folders, renames, enforces collisions, moves local items to Trash, and deletes Android folders recursively")
+    @MainActor
+    func fileManagementCreateRenameTrashAndDelete() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M2C_Mgmt_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+        let tempRoot = rawRoot.standardizedFileURL.resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let session = ThumbnailStubSession()
+        let nestedFolder = RemoteItem(id: RemoteItemID("rFld"), storageID: StorageID("s1"), parentID: nil, name: "Album", isDirectory: true, size: 0, mediaKind: .folder)
+        let nestedPhoto = RemoteItem(id: RemoteItemID("rPhoto"), storageID: StorageID("s1"), parentID: nestedFolder.id, name: "pic.jpg", isDirectory: false, size: 120, mediaKind: .image)
+        session.items = [nestedFolder, nestedPhoto]
+
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: tempRoot,
+            startUSBMonitor: false,
+            clipboardManager: AppClipboardManager(pasteboard: .withUniqueName())
+        )
+        await vm.startup()
+
+        // Create Mac folder + collision check + rename
+        #expect(await vm.createFolder(named: "WorkDocs", in: .mac) == true)
+        #expect(vm.selectedLocalItem?.name == "WorkDocs")
+        #expect(await vm.createFolder(named: "WorkDocs", in: .mac) == false)
+        #expect(vm.fileDialogError?.contains("already exists") == true)
+
+        let createdItem = try #require(vm.selectedLocalItem)
+        #expect(await vm.renameLocalItem(createdItem, to: "Archive") == true)
+        #expect(vm.selectedLocalItem?.name == "Archive")
+
+        // Local delete moves to Trash cleanly
+        let toTrash = try #require(vm.selectedLocalItem)
+        #expect(await vm.deleteLocalItems([toTrash]) == true)
+        #expect(!FileManager.default.fileExists(atPath: toTrash.url.path))
+
+        // Create Android folder + invalid name rejection + rename + recursive delete
+        #expect(await vm.createFolder(named: "bad/name", in: .android) == false)
+        #expect(await vm.createFolder(named: "Trips", in: .android) == true)
+        let remoteCreated = try #require(vm.selectedRemoteItem)
+        #expect(remoteCreated.name == "Trips")
+        #expect(await vm.renameRemoteItem(remoteCreated, to: "Trips 2026") == true)
+        #expect(vm.selectedRemoteItem?.name == "Trips 2026")
+
+        // Delete non-empty Android folder recursively alongside renamed folder
+        let allToDelete = vm.remoteItems.filter { $0.name == "Album" || $0.name == "Trips 2026" }
+        #expect(allToDelete.count == 2)
+        #expect(await vm.deleteRemoteItems(allToDelete) == true)
+        #expect(vm.remoteItems.isEmpty)
+    }
+
+    @Test("M2-C clipboard supports Mac->Mac, Mac->Android, Android->Mac, rejects Android->Android safely, and invalidates stale remote clipboard on recovery")
+    @MainActor
+    func clipboardCopyPasteAcrossDevicesAndInvalidation() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M2C_Clip_\(UUID().uuidString)", isDirectory: true)
+        let dirA = rawRoot.appendingPathComponent("Src", isDirectory: true)
+        let dirB = rawRoot.appendingPathComponent("Dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let localA = dirA.appendingPathComponent("hello.txt")
+        let localB = dirA.appendingPathComponent("second.txt")
+        try Data("alpha".utf8).write(to: localA)
+        try Data("beta".utf8).write(to: localB)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let session = ThumbnailStubSession()
+        let phoneNote = RemoteItem(id: RemoteItemID("rNote"), storageID: StorageID("s1"), parentID: nil, name: "phone.txt", isDirectory: false, size: 10, mediaKind: .document)
+        session.items = [phoneNote]
+        session.downloadPayloadByID[phoneNote.id] = Data("from-phone".utf8)
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: dirA.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            clipboardManager: AppClipboardManager(pasteboard: pasteboard)
+        )
+        await vm.startup()
+
+        // 1. Copy two Mac files -> Paste into Mac Dst folder (Mac -> Mac)
+        vm.focusedPane = .mac
+        vm.selectAllInFocusedPane()
+        vm.copySelectedItemsInFocusedPane()
+        await vm.navigateLocal(to: dirB)
+        #expect(await vm.paste(into: .mac) == true)
+        #expect(FileManager.default.fileExists(atPath: dirB.appendingPathComponent("hello.txt").path))
+        #expect(FileManager.default.fileExists(atPath: dirB.appendingPathComponent("second.txt").path))
+        // Source files preserved (copy, never move)
+        #expect(FileManager.default.fileExists(atPath: localA.path))
+
+        // Mac -> Mac collision fails safely without overwriting
+        #expect(await vm.paste(into: .mac) == false)
+
+        // 2. Paste copied local files -> Android (Mac -> Android)
+        #expect(await vm.paste(into: .android) == true)
+        #expect(vm.remoteItems.contains(where: { $0.name == "hello.txt" }))
+        #expect(vm.remoteItems.contains(where: { $0.name == "second.txt" }))
+
+        // 3. Copy Android item -> Paste into Mac (Android -> Mac) & reject Android -> Android
+        vm.focusedPane = .android
+        vm.selectedRemoteItemID = phoneNote.id
+        vm.copySelectedItemsInFocusedPane()
+        #expect(vm.canPaste(into: .android) == false)
+        #expect(await vm.paste(into: .android) == false)
+
+        #expect(vm.canPaste(into: .mac) == true)
+        #expect(await vm.paste(into: .mac) == true)
+        let savedPhone = dirB.appendingPathComponent("phone.txt")
+        #expect(try Data(contentsOf: savedPhone) == Data("from-phone".utf8))
+
+        // 4. Stale remote clipboard invalidated after session replacement / recovery
+        vm.copyRemoteItems([phoneNote])
+        await vm.recoverSession()
+        #expect(vm.canPaste(into: .mac) == false)
     }
 }

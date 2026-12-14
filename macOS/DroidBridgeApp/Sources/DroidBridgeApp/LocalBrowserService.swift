@@ -1,3 +1,4 @@
+import DroidBridgeTransfer
 import Foundation
 import UniformTypeIdentifiers
 
@@ -235,6 +236,80 @@ public enum LocalBrowserService {
                 }
                 return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
+        }.value
+    }
+
+    public static func createFolder(
+        named name: String,
+        in directory: URL,
+        fileManager: FileManager = .default
+    ) throws -> URL {
+        try CollisionResolver.validateItemName(name)
+        let parent = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let destination = parent.appendingPathComponent(name, isDirectory: true)
+        if fileManager.fileExists(atPath: destination.path) {
+            throw TransferError.destinationAlreadyExists(name)
+        }
+        try fileManager.createDirectory(at: destination, withIntermediateDirectories: false)
+        return destination.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    public static func renameItem(
+        at url: URL,
+        to newName: String,
+        fileManager: FileManager = .default
+    ) throws -> URL {
+        try CollisionResolver.validateItemName(newName)
+        let source = url.standardizedFileURL.resolvingSymlinksInPath()
+        let parent = source.deletingLastPathComponent()
+        let destination = parent.appendingPathComponent(newName)
+        if source.path == destination.path {
+            return source
+        }
+        if fileManager.fileExists(atPath: destination.path) {
+            throw TransferError.destinationAlreadyExists(newName)
+        }
+        try fileManager.moveItem(at: source, to: destination)
+        return destination.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    public static func trashItems(
+        _ urls: [URL],
+        fileManager: FileManager = .default
+    ) throws {
+        for rawURL in urls {
+            let canonical = rawURL.standardizedFileURL.resolvingSymlinksInPath()
+            var trashedURL: NSURL?
+            try fileManager.trashItem(at: canonical, resultingItemURL: &trashedURL)
+        }
+    }
+
+    public static func copyItems(
+        _ rawURLs: [URL],
+        toDirectory directory: URL,
+        collisionPolicy: CollisionPolicy = .fail
+    ) async throws -> [URL] {
+        let destDir = directory.standardizedFileURL.resolvingSymlinksInPath()
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            var created: [URL] = []
+            for rawURL in rawURLs {
+                let source = rawURL.standardizedFileURL.resolvingSymlinksInPath()
+                guard fm.fileExists(atPath: source.path) else {
+                    throw TransferError.invalidLocalFile("Source item no longer exists: \(source.lastPathComponent)")
+                }
+                let desired = destDir.appendingPathComponent(source.lastPathComponent)
+                // Copying into the same folder without overwriting uses explicit collision policy
+                let resolved = try CollisionResolver.resolveLocalDestination(
+                    desiredURL: desired,
+                    policy: collisionPolicy,
+                    fileManager: fm
+                )
+                guard resolved.shouldTransfer else { continue }
+                try fm.copyItem(at: source, to: resolved.url)
+                created.append(resolved.url.standardizedFileURL.resolvingSymlinksInPath())
+            }
+            return created
         }.value
     }
 }

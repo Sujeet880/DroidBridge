@@ -95,9 +95,16 @@ public struct ContentView: View {
         .environment(\.dbPalette, palette)
         .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         .onAppear {
-            quickLook.installKeyboardMonitor {
-                viewModel.previewFocusedSelection()
-            }
+            quickLook.installKeyboardMonitor(
+                onSpacePressed: {
+                    guard viewModel.activeFileDialog == nil else { return }
+                    viewModel.previewFocusedSelection()
+                },
+                onReturnPressed: {
+                    guard viewModel.activeFileDialog == nil, !quickLook.isPanelVisible else { return }
+                    viewModel.promptRenameSelected()
+                }
+            )
         }
         .onChange(of: viewModel.appearancePreference) { _, _ in
             viewModel.applyAppearanceToWindows()
@@ -108,11 +115,69 @@ public struct ContentView: View {
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
         .sheet(item: unsupportedMetadataBinding) { metadata in
-            UnsupportedPreviewSheet(metadata: metadata) {
+            UnsupportedPreviewSheet(metadata: metadata, icon: "doc.questionmark") {
                 quickLook.dismissNotice()
             }
             .environment(\.dbPalette, palette)
             .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .sheet(item: activeSheetDialogBinding) { dialog in
+            FileDialogSheetHost(dialog: dialog, viewModel: viewModel)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .alert(
+            "Move to Trash?",
+            isPresented: Binding(
+                get: {
+                    if case .confirmDeleteLocal = viewModel.activeFileDialog { return true }
+                    return false
+                },
+                set: { if !$0 { viewModel.activeFileDialog = nil } }
+            )
+        ) {
+            Button("Move to Trash", role: .destructive) {
+                if case .confirmDeleteLocal(let items) = viewModel.activeFileDialog {
+                    Task { await viewModel.deleteLocalItems(items) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.activeFileDialog = nil
+            }
+        } message: {
+            if case .confirmDeleteLocal(let items) = viewModel.activeFileDialog {
+                let targetLabel = items.count == 1 ? "\"\(items[0].name)\"" : "\(items.count) selected items"
+                Text("Move \(targetLabel) on your Mac to the Trash? You can restore items from the Trash in Finder.")
+            }
+        }
+        .alert(
+            "Permanently Delete from Phone?",
+            isPresented: Binding(
+                get: {
+                    if case .confirmDeleteRemote = viewModel.activeFileDialog { return true }
+                    return false
+                },
+                set: { if !$0 { viewModel.activeFileDialog = nil } }
+            )
+        ) {
+            Button("Delete Permanently", role: .destructive) {
+                if case .confirmDeleteRemote(let items) = viewModel.activeFileDialog {
+                    Task { await viewModel.deleteRemoteItems(items) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                viewModel.activeFileDialog = nil
+            }
+        } message: {
+            if case .confirmDeleteRemote(let items) = viewModel.activeFileDialog {
+                let targetLabel = items.count == 1 ? "\"\(items[0].name)\"" : "\(items.count) selected items"
+                let hasFolder = items.contains(where: \.isDirectory)
+                if hasFolder {
+                    Text("Permanently delete \(targetLabel) (including all contents inside selected folders) from your phone? Items deleted on Android cannot be recovered from Trash.")
+                } else {
+                    Text("Permanently delete \(targetLabel) from your phone? Items deleted on Android cannot be recovered from Trash.")
+                }
+            }
         }
         .alert(
             "Download Preview from Phone?",
@@ -135,6 +200,25 @@ public struct ContentView: View {
         .task {
             await viewModel.startup()
         }
+    }
+
+    private var activeSheetDialogBinding: Binding<AppViewModel.ActiveFileActionDialog?> {
+        Binding(
+            get: {
+                switch viewModel.activeFileDialog {
+                case .newFolder, .renameLocal, .renameRemote, .fileInfo:
+                    return viewModel.activeFileDialog
+                case .confirmDeleteLocal, .confirmDeleteRemote, nil:
+                    return nil
+                }
+            },
+            set: { newValue in
+                if newValue == nil {
+                    viewModel.activeFileDialog = nil
+                    viewModel.fileDialogError = nil
+                }
+            }
+        )
     }
 
     private var shouldShowPreviewBar: Bool {
@@ -342,11 +426,13 @@ private struct LocalMacPane: View {
                     canGoUp: viewModel.canGoLocalUp,
                     canGoHome: true,
                     canRefresh: true,
+                    canNewFolder: viewModel.canCreateFolder(in: .mac),
                     onBack: { Task { await viewModel.navigateLocalBack() } },
                     onForward: { Task { await viewModel.navigateLocalForward() } },
                     onUp: { Task { await viewModel.navigateLocalUp() } },
                     onHome: { Task { await viewModel.navigateLocalHome() } },
                     onRefresh: { Task { await viewModel.refreshLocal() } },
+                    onNewFolder: { viewModel.promptNewFolder(in: .mac) },
                     extraControl: AnyView(
                         Button("Choose…") {
                             chooseFolder()
@@ -486,6 +572,23 @@ private struct LocalMacPane: View {
                 }
             }
             .background(isPaneDropTargeted && targetedFolderID == nil ? palette.selectedSurface.opacity(0.35) : palette.surface)
+            .contextMenu {
+                Button("New Folder…") {
+                    viewModel.promptNewFolder(in: .mac)
+                }
+                .disabled(!viewModel.canCreateFolder(in: .mac))
+
+                Button("Paste") {
+                    Task { await viewModel.paste(into: .mac) }
+                }
+                .disabled(!viewModel.canPaste(into: .mac))
+
+                Divider()
+
+                Button("Refresh") {
+                    Task { await viewModel.refreshLocal() }
+                }
+            }
         }
     }
 
@@ -545,6 +648,9 @@ private struct LocalMacPane: View {
             )
         }
         .contextMenu {
+            let effectiveItems: [LocalFileItem] = isSelected && !viewModel.selectedLocalItems.isEmpty
+                ? viewModel.selectedLocalItems
+                : [item]
             if item.isDirectory {
                 Button("Open Folder") {
                     Task { await viewModel.openLocalItem(item) }
@@ -555,6 +661,9 @@ private struct LocalMacPane: View {
                     viewModel.previewLocalItem(item)
                 }
             }
+
+            Divider()
+
             Button("Send to Phone") {
                 if !isSelected {
                     viewModel.handleLocalRowClick(item, commandPressed: false, shiftPressed: false)
@@ -562,6 +671,39 @@ private struct LocalMacPane: View {
                 Task { await viewModel.uploadSelectedLocalItems() }
             }
             .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+
+            Button(effectiveItems.count > 1 ? "Copy \(effectiveItems.count) Items" : "Copy") {
+                viewModel.focusedPane = .mac
+                viewModel.copyLocalItems(effectiveItems)
+            }
+
+            if item.isDirectory && viewModel.canPaste(into: .mac) {
+                Button("Paste into \"\(item.name)\"") {
+                    Task { await viewModel.paste(into: .mac, targetLocalDir: item.url) }
+                }
+            }
+
+            if effectiveItems.count == 1 {
+                Button("Rename…") {
+                    viewModel.promptRename(localItem: item)
+                }
+            }
+
+            Button("New Folder…") {
+                viewModel.promptNewFolder(in: .mac)
+            }
+
+            if effectiveItems.count == 1 {
+                Button("Get Info") {
+                    viewModel.showInfo(forLocal: item)
+                }
+            }
+
+            Divider()
+
+            Button(effectiveItems.count > 1 ? "Move \(effectiveItems.count) Items to Trash" : "Move to Trash", role: .destructive) {
+                viewModel.promptDelete(localItems: effectiveItems)
+            }
         }
         .onDrag {
             viewModel.focusedPane = .mac
@@ -751,11 +893,13 @@ private struct RemoteAndroidPane: View {
                 canGoUp: viewModel.canGoRemoteUp,
                 canGoHome: viewModel.canGoRemoteHome,
                 canRefresh: viewModel.connectionStatus.isReady && !viewModel.transferPhase.isActive,
+                canNewFolder: viewModel.canCreateFolder(in: .android),
                 onBack: { Task { await viewModel.navigateRemoteBack() } },
                 onForward: { Task { await viewModel.navigateRemoteForward() } },
                 onUp: { Task { await viewModel.navigateRemoteUp() } },
                 onHome: { Task { await viewModel.navigateRemoteToRoot() } },
                 onRefresh: { Task { await viewModel.refreshRemote() } },
+                onNewFolder: { viewModel.promptNewFolder(in: .android) },
                 extraControl: storageMenu
             )
 
@@ -920,6 +1064,24 @@ private struct RemoteAndroidPane: View {
                 }
             }
             .background(isPaneDropTargeted && targetedFolderID == nil ? palette.selectedSurface.opacity(0.35) : palette.surface)
+            .contextMenu {
+                Button("New Folder…") {
+                    viewModel.promptNewFolder(in: .android)
+                }
+                .disabled(!viewModel.canCreateFolder(in: .android))
+
+                Button("Paste") {
+                    Task { await viewModel.paste(into: .android) }
+                }
+                .disabled(!viewModel.canPaste(into: .android))
+
+                Divider()
+
+                Button("Refresh") {
+                    Task { await viewModel.refreshRemote() }
+                }
+                .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+            }
         }
     }
 
@@ -979,6 +1141,9 @@ private struct RemoteAndroidPane: View {
             )
         }
         .contextMenu {
+            let effectiveItems: [RemoteItem] = isSelected && !viewModel.selectedRemoteItems.isEmpty
+                ? viewModel.selectedRemoteItems
+                : [item]
             if item.isDirectory {
                 Button("Open Folder") {
                     Task { await viewModel.openRemoteItem(item) }
@@ -989,11 +1154,52 @@ private struct RemoteAndroidPane: View {
                     viewModel.previewRemoteItem(item)
                 }
             }
+
+            Divider()
+
             Button("Save to Mac") {
                 if !isSelected {
                     viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
                 }
                 Task { await viewModel.downloadSelectedRemoteItems() }
+            }
+            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+
+            Button(effectiveItems.count > 1 ? "Copy \(effectiveItems.count) Items" : "Copy") {
+                viewModel.focusedPane = .android
+                viewModel.copyRemoteItems(effectiveItems)
+            }
+            .disabled(!viewModel.connectionStatus.isReady)
+
+            if item.isDirectory && viewModel.canPaste(into: .android) {
+                Button("Paste into \"\(item.name)\"") {
+                    Task { await viewModel.paste(into: .android, targetRemoteFolder: item) }
+                }
+            }
+
+            if effectiveItems.count == 1 {
+                Button("Rename…") {
+                    viewModel.promptRename(remoteItem: item)
+                }
+                .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+            }
+
+            Button("New Folder…") {
+                viewModel.promptNewFolder(in: .android)
+            }
+            .disabled(!viewModel.canCreateFolder(in: .android))
+
+            if effectiveItems.count == 1 {
+                Button("Get Info") {
+                    viewModel.showInfo(forRemote: item)
+                }
+                .disabled(!viewModel.connectionStatus.isReady)
+            }
+
+            Divider()
+
+            Button(effectiveItems.count > 1 ? "Delete \(effectiveItems.count) Items…" : "Delete…", role: .destructive) {
+                viewModel.promptDelete(remoteItems: effectiveItems)
             }
             .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
         }
@@ -1058,11 +1264,13 @@ private struct NavigationToolbarHeader: View {
     let canGoUp: Bool
     let canGoHome: Bool
     let canRefresh: Bool
+    let canNewFolder: Bool
     let onBack: () -> Void
     let onForward: () -> Void
     let onUp: () -> Void
     let onHome: () -> Void
     let onRefresh: () -> Void
+    let onNewFolder: () -> Void
     let extraControl: AnyView?
     @Environment(\.dbPalette) private var palette
 
@@ -1138,6 +1346,14 @@ private struct NavigationToolbarHeader: View {
                 if let extraControl {
                     extraControl
                 }
+
+                Button(action: onNewFolder) {
+                    Image(systemName: "folder.badge.plus")
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .disabled(!canNewFolder)
+                .help("Create new folder in \(title) (⌘⇧N)")
+                .accessibilityLabel("New \(title) folder")
 
                 Button(action: onRefresh) {
                     Image(systemName: "arrow.clockwise")
@@ -1803,13 +2019,14 @@ private struct PreviewPreparationBar: View {
 
 private struct UnsupportedPreviewSheet: View {
     let metadata: PreviewMetadata
+    var icon: String = "doc.questionmark"
     let onDismiss: () -> Void
     @Environment(\.dbPalette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
             HStack(spacing: DroidBridgeSpacing.sm) {
-                Image(systemName: "doc.questionmark")
+                Image(systemName: icon)
                     .font(.system(size: 28))
                     .foregroundStyle(palette.primaryAccent)
                 VStack(alignment: .leading, spacing: 2) {
@@ -1879,6 +2096,164 @@ private struct UnsupportedPreviewSheet: View {
         .padding(DroidBridgeSpacing.lg)
         .frame(width: 400)
         .background(palette.background)
+    }
+}
+
+private struct FileDialogSheetHost: View {
+    let dialog: AppViewModel.ActiveFileActionDialog
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        switch dialog {
+        case .newFolder(let pane):
+            TextPromptSheet(
+                title: pane == .mac ? "New Mac Folder" : "New Phone Folder",
+                promptLabel: "Folder Name",
+                initialText: "Untitled Folder",
+                confirmTitle: "Create",
+                errorMessage: viewModel.fileDialogError,
+                onConfirm: { name in
+                    _ = await viewModel.createFolder(named: name, in: pane)
+                },
+                onCancel: {
+                    viewModel.activeFileDialog = nil
+                    viewModel.fileDialogError = nil
+                }
+            )
+        case .renameLocal(let item):
+            TextPromptSheet(
+                title: "Rename Item",
+                promptLabel: "New Name",
+                initialText: item.name,
+                confirmTitle: "Rename",
+                errorMessage: viewModel.fileDialogError,
+                onConfirm: { name in
+                    _ = await viewModel.renameLocalItem(item, to: name)
+                },
+                onCancel: {
+                    viewModel.activeFileDialog = nil
+                    viewModel.fileDialogError = nil
+                }
+            )
+        case .renameRemote(let item):
+            TextPromptSheet(
+                title: "Rename on Phone",
+                promptLabel: "New Name",
+                initialText: item.name,
+                confirmTitle: "Rename",
+                errorMessage: viewModel.fileDialogError,
+                onConfirm: { name in
+                    _ = await viewModel.renameRemoteItem(item, to: name)
+                },
+                onCancel: {
+                    viewModel.activeFileDialog = nil
+                    viewModel.fileDialogError = nil
+                }
+            )
+        case .fileInfo(let metadata):
+            UnsupportedPreviewSheet(metadata: metadata, icon: "info.circle") {
+                viewModel.activeFileDialog = nil
+            }
+        case .confirmDeleteLocal, .confirmDeleteRemote:
+            EmptyView()
+        }
+    }
+}
+
+private struct TextPromptSheet: View {
+    let title: String
+    let promptLabel: String
+    let confirmTitle: String
+    let errorMessage: String?
+    let onConfirm: @MainActor (String) async -> Void
+    let onCancel: @MainActor () -> Void
+
+    @State private var text: String
+    @State private var isSubmitting = false
+    @FocusState private var isFieldFocused: Bool
+    @Environment(\.dbPalette) private var palette
+
+    init(
+        title: String,
+        promptLabel: String,
+        initialText: String,
+        confirmTitle: String,
+        errorMessage: String?,
+        onConfirm: @escaping @MainActor (String) async -> Void,
+        onCancel: @escaping @MainActor () -> Void
+    ) {
+        self.title = title
+        self.promptLabel = promptLabel
+        self.confirmTitle = confirmTitle
+        self.errorMessage = errorMessage
+        self.onConfirm = onConfirm
+        self.onCancel = onCancel
+        self._text = State(initialValue: initialText)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(palette.primaryText)
+
+            VStack(alignment: .leading, spacing: DroidBridgeSpacing.xxs) {
+                Text(promptLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.secondaryText)
+
+                TextField(promptLabel, text: $text)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, DroidBridgeSpacing.sm)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                            .fill(palette.surface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                            .stroke(palette.primaryAccent.opacity(isFieldFocused ? 0.8 : 0.35), lineWidth: 1)
+                    )
+                    .focused($isFieldFocused)
+                    .onSubmit {
+                        submit()
+                    }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(palette.error)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+
+                Button(confirmTitle, action: submit)
+                    .buttonStyle(DroidBridgePrimaryButtonStyle())
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSubmitting)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(DroidBridgeSpacing.lg)
+        .frame(width: 360)
+        .background(palette.background)
+        .onAppear {
+            isFieldFocused = true
+        }
+    }
+
+    private func submit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSubmitting else { return }
+        isSubmitting = true
+        Task {
+            await onConfirm(trimmed)
+            isSubmitting = false
+        }
     }
 }
 

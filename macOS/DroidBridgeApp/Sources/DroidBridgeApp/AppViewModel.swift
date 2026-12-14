@@ -150,8 +150,34 @@ public final class AppViewModel: ObservableObject {
     @Published public var transferPhase: AppTransferPhase = .ready
     @Published public var lastCompletedNotice: String?
 
+    // MARK: - File Management Dialogs & Clipboard
+    public enum ActiveFileActionDialog: Equatable, Identifiable {
+        case newFolder(pane: FocusedPane)
+        case renameLocal(item: LocalFileItem)
+        case renameRemote(item: RemoteItem)
+        case confirmDeleteLocal(items: [LocalFileItem])
+        case confirmDeleteRemote(items: [RemoteItem])
+        case fileInfo(metadata: PreviewMetadata)
+
+        public var id: String {
+            switch self {
+            case .newFolder(let pane): return "newFolder:\(pane)"
+            case .renameLocal(let item): return "renameLocal:\(item.id.path)"
+            case .renameRemote(let item): return "renameRemote:\(item.id.rawValue)"
+            case .confirmDeleteLocal(let items): return "delLocal:\(items.count)"
+            case .confirmDeleteRemote(let items): return "delRemote:\(items.count)"
+            case .fileInfo(let meta): return "info:\(meta.sourceDescription):\(meta.name)"
+            }
+        }
+    }
+
+    @Published public var activeFileDialog: ActiveFileActionDialog?
+    @Published public var fileDialogError: String?
+    @Published public private(set) var clipboardRevision: Int = 0
+
     public let thumbnailService: ThumbnailService
     public let quickLook: QuickLookCoordinator
+    public let clipboardManager: AppClipboardManager
     public private(set) var activeSessionToken: UUID?
 
     private let engine: any TransferEngine
@@ -171,13 +197,15 @@ public final class AppViewModel: ObservableObject {
         startUSBMonitor: Bool = true,
         userDefaults: UserDefaults = .standard,
         thumbnailService: ThumbnailService? = nil,
-        quickLook: QuickLookCoordinator? = nil
+        quickLook: QuickLookCoordinator? = nil,
+        clipboardManager: AppClipboardManager? = nil
     ) {
         self.engine = engine
         self.userDefaults = userDefaults
         self.homeDirectory = LocalBrowserService.defaultDirectory()
         self.thumbnailService = thumbnailService ?? ThumbnailService()
         self.quickLook = quickLook ?? QuickLookCoordinator()
+        self.clipboardManager = clipboardManager ?? AppClipboardManager()
         let canonicalInitial = initialLocalDirectory.standardizedFileURL.resolvingSymlinksInPath()
         self.localDirectory = canonicalInitial
         self.localHistory = NavigationHistory(initial: canonicalInitial)
@@ -719,6 +747,450 @@ public final class AppViewModel: ObservableObject {
     public func openLocalItem(_ item: LocalFileItem) async {
         guard item.isDirectory else { return }
         await navigateLocal(to: item.url)
+    }
+
+    // MARK: - File Management & Clipboard (M2-C)
+
+    public var canCreateFolderInFocusedPane: Bool {
+        canCreateFolder(in: focusedPane)
+    }
+
+    public func canCreateFolder(in pane: FocusedPane) -> Bool {
+        switch pane {
+        case .mac:
+            return localErrorMessage == nil
+        case .android:
+            return connectionStatus.isReady && !transferPhase.isActive && selectedStorageID != nil
+        }
+    }
+
+    public var canRenameFocusedSelection: Bool {
+        switch focusedPane {
+        case .mac:
+            return selectedLocalItems.count == 1
+        case .android:
+            return connectionStatus.isReady && !transferPhase.isActive && selectedRemoteItems.count == 1
+        }
+    }
+
+    public var canDeleteFocusedSelection: Bool {
+        switch focusedPane {
+        case .mac:
+            return !selectedLocalItems.isEmpty
+        case .android:
+            return connectionStatus.isReady && !transferPhase.isActive && !selectedRemoteItems.isEmpty
+        }
+    }
+
+    public var canCopyFocusedSelection: Bool {
+        switch focusedPane {
+        case .mac:
+            return !selectedLocalItems.isEmpty
+        case .android:
+            return connectionStatus.isReady && !selectedRemoteItems.isEmpty
+        }
+    }
+
+    public var canGetInfoFocusedSelection: Bool {
+        switch focusedPane {
+        case .mac:
+            return selectedLocalItems.count == 1
+        case .android:
+            return connectionStatus.isReady && selectedRemoteItems.count == 1
+        }
+    }
+
+    public func canPaste(into pane: FocusedPane) -> Bool {
+        _ = clipboardRevision
+        let content = clipboardManager.currentContent(
+            activeSessionToken: activeSessionToken,
+            activeDeviceID: activeDeviceID,
+            isSessionReady: connectionStatus.isReady
+        )
+        switch pane {
+        case .mac:
+            switch content {
+            case .local:
+                return localErrorMessage == nil
+            case .remote:
+                return connectionStatus.isReady && !transferPhase.isActive && localErrorMessage == nil
+            case .empty, .staleRemote:
+                return false
+            }
+        case .android:
+            guard connectionStatus.isReady && !transferPhase.isActive && selectedStorageID != nil else {
+                return false
+            }
+            switch content {
+            case .local:
+                return true
+            case .remote:
+                return activeSession?.deviceInfo.capabilities.supportsCopyObject == true
+            case .empty, .staleRemote:
+                return false
+            }
+        }
+    }
+
+    public func promptNewFolder(in pane: FocusedPane? = nil) {
+        let target = pane ?? focusedPane
+        focusedPane = target
+        guard canCreateFolder(in: target) else { return }
+        fileDialogError = nil
+        activeFileDialog = .newFolder(pane: target)
+    }
+
+    public func promptRenameSelected() {
+        fileDialogError = nil
+        switch focusedPane {
+        case .mac:
+            guard selectedLocalItems.count == 1, let item = selectedLocalItems.first else { return }
+            activeFileDialog = .renameLocal(item: item)
+        case .android:
+            guard connectionStatus.isReady, !transferPhase.isActive,
+                  selectedRemoteItems.count == 1, let item = selectedRemoteItems.first else { return }
+            activeFileDialog = .renameRemote(item: item)
+        }
+    }
+
+    public func promptRename(localItem: LocalFileItem) {
+        focusedPane = .mac
+        fileDialogError = nil
+        activeFileDialog = .renameLocal(item: localItem)
+    }
+
+    public func promptRename(remoteItem: RemoteItem) {
+        focusedPane = .android
+        guard connectionStatus.isReady, !transferPhase.isActive else { return }
+        fileDialogError = nil
+        activeFileDialog = .renameRemote(item: remoteItem)
+    }
+
+    public func promptDeleteSelected() {
+        fileDialogError = nil
+        switch focusedPane {
+        case .mac:
+            let items = selectedLocalItems
+            guard !items.isEmpty else { return }
+            activeFileDialog = .confirmDeleteLocal(items: items)
+        case .android:
+            guard connectionStatus.isReady, !transferPhase.isActive else { return }
+            let items = selectedRemoteItems
+            guard !items.isEmpty else { return }
+            activeFileDialog = .confirmDeleteRemote(items: items)
+        }
+    }
+
+    public func promptDelete(localItems: [LocalFileItem]) {
+        focusedPane = .mac
+        guard !localItems.isEmpty else { return }
+        fileDialogError = nil
+        activeFileDialog = .confirmDeleteLocal(items: localItems)
+    }
+
+    public func promptDelete(remoteItems: [RemoteItem]) {
+        focusedPane = .android
+        guard connectionStatus.isReady, !transferPhase.isActive, !remoteItems.isEmpty else { return }
+        fileDialogError = nil
+        activeFileDialog = .confirmDeleteRemote(items: remoteItems)
+    }
+
+    public func showInfoForFocusedSelection() {
+        switch focusedPane {
+        case .mac:
+            guard selectedLocalItems.count == 1, let item = selectedLocalItems.first else { return }
+            showInfo(forLocal: item)
+        case .android:
+            guard connectionStatus.isReady, selectedRemoteItems.count == 1, let item = selectedRemoteItems.first else { return }
+            showInfo(forRemote: item)
+        }
+    }
+
+    public func showInfo(forLocal item: LocalFileItem) {
+        focusedPane = .mac
+        activeFileDialog = .fileInfo(
+            metadata: PreviewMetadata(
+                name: item.name,
+                kindDescription: FileTypeClassifier.kindDescription(for: item),
+                sizeBytes: item.size,
+                modifiedAt: item.modifiedAt,
+                sourceDescription: "Mac • \(item.url.deletingLastPathComponent().path)",
+                reason: "File Information"
+            )
+        )
+    }
+
+    public func showInfo(forRemote item: RemoteItem) {
+        focusedPane = .android
+        let storageLabel = currentStorage?.name ?? "Phone Storage"
+        let folderPath = remoteBreadcrumb.isEmpty
+            ? storageLabel
+            : "\(storageLabel) › " + remoteBreadcrumb.map(\.name).joined(separator: " › ")
+        activeFileDialog = .fileInfo(
+            metadata: PreviewMetadata(
+                name: item.name,
+                kindDescription: FileTypeClassifier.kindDescription(for: item),
+                sizeBytes: item.size,
+                modifiedAt: item.modifiedAt,
+                sourceDescription: folderPath,
+                reason: "File Information"
+            )
+        )
+    }
+
+    @discardableResult
+    public func createFolder(named rawName: String, in pane: FocusedPane) async -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            try CollisionResolver.validateItemName(name)
+        } catch {
+            fileDialogError = UserFacingErrorMapper.message(for: error)
+            return false
+        }
+
+        switch pane {
+        case .mac:
+            do {
+                let createdURL = try LocalBrowserService.createFolder(named: name, in: localDirectory)
+                activeFileDialog = nil
+                fileDialogError = nil
+                await refreshLocal()
+                localSelection.selectSingle(createdURL)
+                lastCompletedNotice = "Created folder \"\(name)\""
+                return true
+            } catch {
+                fileDialogError = UserFacingErrorMapper.message(for: error)
+                return false
+            }
+        case .android:
+            guard connectionStatus.isReady, !transferPhase.isActive,
+                  let session = activeSession, let storageID = selectedStorageID else {
+                fileDialogError = "Connect your phone in File Transfer mode to create a folder."
+                return false
+            }
+            do {
+                let created = try await session.createFolder(
+                    named: name,
+                    in: storageID,
+                    parent: remoteBreadcrumb.last?.id
+                )
+                activeFileDialog = nil
+                fileDialogError = nil
+                await refreshRemote()
+                remoteSelection.selectSingle(created.id)
+                lastCompletedNotice = "Created folder \"\(created.name)\" on phone"
+                return true
+            } catch {
+                fileDialogError = UserFacingErrorMapper.message(for: error)
+                return false
+            }
+        }
+    }
+
+    @discardableResult
+    public func renameLocalItem(_ item: LocalFileItem, to rawName: String) async -> Bool {
+        let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let renamedURL = try LocalBrowserService.renameItem(at: item.url, to: newName)
+            activeFileDialog = nil
+            fileDialogError = nil
+            await refreshLocal()
+            localSelection.selectSingle(renamedURL)
+            lastCompletedNotice = "Renamed to \"\(newName)\""
+            return true
+        } catch {
+            fileDialogError = UserFacingErrorMapper.message(for: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func renameRemoteItem(_ item: RemoteItem, to rawName: String) async -> Bool {
+        let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard connectionStatus.isReady, !transferPhase.isActive, let session = activeSession else {
+            fileDialogError = "Connect your phone in File Transfer mode to rename this item."
+            return false
+        }
+        do {
+            let updated = try await session.rename(itemID: item.id, to: newName)
+            activeFileDialog = nil
+            fileDialogError = nil
+            await refreshRemote()
+            remoteSelection.selectSingle(updated.id)
+            lastCompletedNotice = "Renamed to \"\(updated.name)\""
+            return true
+        } catch {
+            fileDialogError = UserFacingErrorMapper.message(for: error)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func deleteLocalItems(_ items: [LocalFileItem]) async -> Bool {
+        guard !items.isEmpty else { return false }
+        do {
+            try LocalBrowserService.trashItems(items.map(\.url))
+            activeFileDialog = nil
+            localSelection.clear()
+            await refreshLocal()
+            lastCompletedNotice = items.count == 1
+                ? "Moved \"\(items[0].name)\" to Trash"
+                : "Moved \(items.count) items to Trash"
+            return true
+        } catch {
+            let friendly = UserFacingErrorMapper.message(for: error)
+            lastCompletedNotice = friendly
+            transferPhase = .failed(friendly)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func deleteRemoteItems(_ items: [RemoteItem]) async -> Bool {
+        guard connectionStatus.isReady, !transferPhase.isActive,
+              let session = activeSession, !items.isEmpty else {
+            return false
+        }
+        thumbnailService.setRemotePausedForTransfer(true)
+        defer { thumbnailService.setRemotePausedForTransfer(false) }
+
+        var deleted = 0
+        for item in items {
+            do {
+                if item.isDirectory {
+                    try await session.deleteRecursively(itemID: item.id)
+                } else {
+                    try await session.delete(itemID: item.id)
+                }
+                deleted += 1
+            } catch {
+                activeFileDialog = nil
+                let friendly = UserFacingErrorMapper.message(for: error)
+                lastCompletedNotice = friendly
+                transferPhase = .failed(friendly)
+                if deleted > 0 {
+                    await refreshRemote()
+                }
+                return false
+            }
+        }
+
+        activeFileDialog = nil
+        remoteSelection.clear()
+        await refreshRemote()
+        lastCompletedNotice = deleted == 1
+            ? "Deleted \"\(items[0].name)\" from phone"
+            : "Deleted \(deleted) items from phone"
+        return true
+    }
+
+    public func copySelectedItemsInFocusedPane() {
+        switch focusedPane {
+        case .mac:
+            copyLocalItems(selectedLocalItems)
+        case .android:
+            copyRemoteItems(selectedRemoteItems)
+        }
+    }
+
+    public func copyLocalItems(_ items: [LocalFileItem]) {
+        guard !items.isEmpty else { return }
+        clipboardManager.copyLocalURLs(items.map(\.url))
+        clipboardRevision &+= 1
+        lastCompletedNotice = items.count == 1
+            ? "Copied \"\(items[0].name)\" to clipboard"
+            : "Copied \(items.count) Mac items to clipboard"
+    }
+
+    public func copyRemoteItems(_ items: [RemoteItem]) {
+        guard connectionStatus.isReady,
+              let token = activeSessionToken,
+              let deviceID = activeDeviceID,
+              let storageID = selectedStorageID,
+              !items.isEmpty else {
+            return
+        }
+        let payload = RemoteDragBatchPayload(
+            sessionToken: token,
+            deviceID: deviceID,
+            storageID: storageID,
+            itemIDs: items.map(\.id)
+        )
+        clipboardManager.copyRemotePayload(payload)
+        clipboardRevision &+= 1
+        lastCompletedNotice = items.count == 1
+            ? "Copied \"\(items[0].name)\" from phone"
+            : "Copied \(items.count) phone items to clipboard"
+    }
+
+    @discardableResult
+    public func pasteInFocusedPane() async -> Bool {
+        await paste(into: focusedPane)
+    }
+
+    @discardableResult
+    public func paste(
+        into pane: FocusedPane,
+        targetLocalDir: URL? = nil,
+        targetRemoteFolder: RemoteItem? = nil
+    ) async -> Bool {
+        focusedPane = pane
+        let content = clipboardManager.currentContent(
+            activeSessionToken: activeSessionToken,
+            activeDeviceID: activeDeviceID,
+            isSessionReady: connectionStatus.isReady
+        )
+
+        switch (pane, content) {
+        case (.mac, .local(let urls)):
+            let destinationDir = (targetLocalDir ?? localDirectory).standardizedFileURL.resolvingSymlinksInPath()
+            do {
+                let copied = try await LocalBrowserService.copyItems(urls, toDirectory: destinationDir, collisionPolicy: .fail)
+                await refreshLocal()
+                if let first = copied.first, destinationDir == localDirectory {
+                    localSelection.selectSingle(first)
+                }
+                lastCompletedNotice = copied.count == 1
+                    ? "Pasted \"\(copied[0].lastPathComponent)\" into \(destinationDir.lastPathComponent)"
+                    : "Pasted \(copied.count) items into \(destinationDir.lastPathComponent)"
+                return true
+            } catch {
+                let friendly = UserFacingErrorMapper.message(for: error)
+                transferPhase = .failed(friendly)
+                lastCompletedNotice = friendly
+                return false
+            }
+
+        case (.mac, .remote(let payload)):
+            return await handleRemoteDropToLocal(
+                payload: payload,
+                targetFolderURL: targetLocalDir ?? localDirectory,
+                deduplicate: false
+            )
+
+        case (.android, .local(let urls)):
+            return await handleLocalDropToRemote(
+                rawURLs: urls,
+                targetFolder: targetRemoteFolder,
+                deduplicate: false
+            )
+
+        case (.android, .remote):
+            let friendly = "Copying directly between folders on your phone isn't supported over USB."
+            transferPhase = .failed(friendly)
+            lastCompletedNotice = friendly
+            return false
+
+        case (_, .staleRemote):
+            clipboardManager.invalidateRemoteClipboardIfPresent()
+            clipboardRevision &+= 1
+            let friendly = "Phone clipboard expired after disconnecting. Copy the items again."
+            lastCompletedNotice = friendly
+            return false
+
+        case (_, .empty):
+            return false
+        }
     }
 
     // MARK: - Device & Remote Browser Actions
@@ -1281,6 +1753,8 @@ public final class AppViewModel: ObservableObject {
         let oldToken = activeSessionToken
         activeSession = nil
         activeSessionToken = nil
+        clipboardManager.invalidateRemoteClipboardIfPresent()
+        clipboardRevision &+= 1
         thumbnailService.invalidateRemote()
         quickLook.closePreview()
         if let oldToken {
@@ -1336,6 +1810,8 @@ public final class AppViewModel: ObservableObject {
         let oldToken = activeSessionToken
         activeSession = nil
         activeSessionToken = nil
+        clipboardManager.invalidateRemoteClipboardIfPresent()
+        clipboardRevision &+= 1
         thumbnailService.invalidateRemote()
         quickLook.closePreview()
         if let oldToken {

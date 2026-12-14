@@ -255,4 +255,22 @@ public extension DeviceSession {
         )
         return (localRoot, summary)
     }
+
+    func deleteRecursively(itemID: RemoteItemID) async throws {
+        let meta = try await metadata(for: itemID)
+        if !meta.isDirectory {
+            try await delete(itemID: itemID)
+            return
+        }
+
+        let children = try await listItems(in: meta.storageID, parent: meta.id)
+        for child in children {
+            if child.isDirectory {
+                try await deleteRecursively(itemID: child.id)
+            } else {
+                try await delete(itemID: child.id)
+            }
+        }
+        try await delete(itemID: meta.id)
+    }
 }

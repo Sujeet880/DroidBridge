@@ -16,6 +16,70 @@ struct DroidBridgeApplication: App {
         }
         .defaultSize(width: 1080, height: 660)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Folder…") {
+                    viewModel.promptNewFolder()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(!viewModel.canCreateFolderInFocusedPane)
+
+                Button("Rename…") {
+                    viewModel.promptRenameSelected()
+                }
+                .disabled(!viewModel.canRenameFocusedSelection)
+
+                Button("Get Info") {
+                    viewModel.showInfoForFocusedSelection()
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(!viewModel.canGetInfoFocusedSelection)
+
+                Divider()
+
+                Button("Delete…") {
+                    if let firstResponder = NSApp.keyWindow?.firstResponder, firstResponder is NSText {
+                        return
+                    }
+                    viewModel.promptDeleteSelected()
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(!viewModel.canDeleteFocusedSelection)
+            }
+
+            CommandGroup(replacing: .pasteboard) {
+                Button("Copy") {
+                    if let firstResponder = NSApp.keyWindow?.firstResponder, firstResponder is NSText {
+                        NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                    } else {
+                        viewModel.copySelectedItemsInFocusedPane()
+                    }
+                }
+                .keyboardShortcut("c", modifiers: .command)
+                .disabled(!isTextFieldFocused && !viewModel.canCopyFocusedSelection)
+
+                Button("Paste") {
+                    if let firstResponder = NSApp.keyWindow?.firstResponder, firstResponder is NSText {
+                        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    } else {
+                        Task { await viewModel.pasteInFocusedPane() }
+                    }
+                }
+                .keyboardShortcut("v", modifiers: .command)
+                .disabled(!isTextFieldFocused && !viewModel.canPaste(into: viewModel.focusedPane))
+
+                Divider()
+
+                Button("Select All") {
+                    if let firstResponder = NSApp.keyWindow?.firstResponder, firstResponder is NSText {
+                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    } else {
+                        viewModel.selectAllInFocusedPane()
+                    }
+                }
+                .keyboardShortcut("a", modifiers: .command)
+                .disabled(!isTextFieldFocused && !canSelectAll)
+            }
+
             CommandMenu("Navigate") {
                 Button("Back") {
                     Task { await viewModel.navigateBackInFocusedPane() }
@@ -42,20 +106,17 @@ struct DroidBridgeApplication: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(viewModel.transferPhase.isActive)
-
-                Divider()
-
-                Button("Select All in Active Pane") {
-                    viewModel.selectAllInFocusedPane()
-                }
-                .keyboardShortcut("a", modifiers: .command)
-                .disabled(!canSelectAll)
             }
         }
 
         Settings {
             SettingsRootWrapper(viewModel: viewModel)
         }
+    }
+
+    private var isTextFieldFocused: Bool {
+        let app: NSApplication? = NSApp
+        return app?.keyWindow?.firstResponder is NSText
     }
 
     private var canGoBack: Bool {
