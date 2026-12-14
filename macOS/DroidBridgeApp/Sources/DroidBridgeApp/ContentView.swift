@@ -6,13 +6,16 @@ import UniformTypeIdentifiers
 public struct ContentView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var quickLook: QuickLookCoordinator
+    @ObservedObject private var transferQueue: TransferQueueCoordinator
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingSettingsSheet = false
+    @State private var showingTransfersSheet = false
     @State private var showingMacSidebar = true
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         self._quickLook = ObservedObject(wrappedValue: viewModel.quickLook)
+        self._transferQueue = ObservedObject(wrappedValue: viewModel.transferQueue)
     }
 
     private var palette: DroidBridgePalette {
@@ -56,6 +59,7 @@ public struct ContentView: View {
             TopActionHeader(
                 viewModel: viewModel,
                 showingSidebar: $showingMacSidebar,
+                onOpenTransfers: { showingTransfersSheet = true },
                 onOpenSettings: { showingSettingsSheet = true }
             )
 
@@ -82,7 +86,10 @@ public struct ContentView: View {
                 Rectangle()
                     .fill(palette.border)
                     .frame(height: 1)
-                TransferFooterBar(viewModel: viewModel)
+                TransferFooterBar(
+                    viewModel: viewModel,
+                    onOpenTransfers: { showingTransfersSheet = true }
+                )
             }
         }
         .background(
@@ -111,6 +118,11 @@ public struct ContentView: View {
         }
         .sheet(isPresented: $showingSettingsSheet) {
             SettingsView(viewModel: viewModel, isModalSheet: true)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .sheet(isPresented: $showingTransfersSheet) {
+            TransfersPanelSheet(viewModel: viewModel)
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
@@ -239,9 +251,24 @@ extension PreviewMetadata: Identifiable {
 
 private struct TopActionHeader: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var transferQueue: TransferQueueCoordinator
     @Binding var showingSidebar: Bool
+    let onOpenTransfers: () -> Void
     let onOpenSettings: () -> Void
     @Environment(\.dbPalette) private var palette
+
+    init(
+        viewModel: AppViewModel,
+        showingSidebar: Binding<Bool>,
+        onOpenTransfers: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void
+    ) {
+        self.viewModel = viewModel
+        self._transferQueue = ObservedObject(wrappedValue: viewModel.transferQueue)
+        self._showingSidebar = showingSidebar
+        self.onOpenTransfers = onOpenTransfers
+        self.onOpenSettings = onOpenSettings
+    }
 
     private var sendTitle: String {
         let count = viewModel.selectedLocalItems.count
@@ -251,6 +278,10 @@ private struct TopActionHeader: View {
     private var receiveTitle: String {
         let count = viewModel.selectedRemoteItems.count
         return count > 1 ? "Save \(count) Items" : "Save to Mac"
+    }
+
+    private var activeQueueCount: Int {
+        (transferQueue.activeItem == nil ? 0 : 1) + transferQueue.pendingItems.count
     }
 
     var body: some View {
@@ -269,6 +300,16 @@ private struct TopActionHeader: View {
             Spacer(minLength: DroidBridgeSpacing.md)
 
             HStack(spacing: DroidBridgeSpacing.xs) {
+                Button(action: onOpenTransfers) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down.circle")
+                        Text(activeQueueCount > 0 ? "Transfers (\(activeQueueCount))" : "Transfers")
+                    }
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .help("View transfer queue and history")
+                .accessibilityLabel("Transfers")
+
                 Button {
                     viewModel.previewFocusedSelection()
                 } label: {
@@ -1123,23 +1164,36 @@ private struct RemoteAndroidPane: View {
                 viewModel.requestRemoteThumbnail(for: item, atVisibleIndex: index)
             }
         }
-        .onTapGesture(count: 2) {
-            viewModel.focusedPane = .android
-            if item.isDirectory {
-                Task { await viewModel.openRemoteItem(item) }
-            } else {
-                viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
-                viewModel.previewRemoteItem(item)
-            }
-        }
-        .onTapGesture {
-            let flags = NSEvent.modifierFlags
-            viewModel.handleRemoteRowClick(
-                item,
-                commandPressed: flags.contains(.command),
-                shiftPressed: flags.contains(.shift)
+        .overlay(
+            RemotePromiseInteractionOverlay(
+                item: item,
+                isDragEnabled: viewModel.connectionStatus.isReady && !viewModel.needsRecovery && viewModel.transferPhase != .cancelling,
+                onSingleClick: { cmd, shift in
+                    viewModel.handleRemoteRowClick(item, commandPressed: cmd, shiftPressed: shift)
+                },
+                onDoubleClick: {
+                    viewModel.focusedPane = .android
+                    if item.isDirectory {
+                        Task { await viewModel.openRemoteItem(item) }
+                    } else {
+                        viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
+                        viewModel.previewRemoteItem(item)
+                    }
+                },
+                onStartDrag: { nsView, event in
+                    viewModel.focusedPane = .android
+                    guard let payload = viewModel.remoteDragPayload(startingFrom: item) else { return }
+                    let draggedItems = viewModel.remoteDragItems(startingFrom: item)
+                    let draggingItems = viewModel.finderPromiseCoordinator.makeDraggingItems(
+                        for: draggedItems,
+                        payload: payload,
+                        originFrame: NSRect(x: 12, y: 12, width: 40, height: 40)
+                    )
+                    guard !draggingItems.isEmpty else { return }
+                    nsView.beginDraggingSession(with: draggingItems, event: event, source: viewModel.finderPromiseCoordinator)
+                }
             )
-        }
+        )
         .contextMenu {
             let effectiveItems: [RemoteItem] = isSelected && !viewModel.selectedRemoteItems.isEmpty
                 ? viewModel.selectedRemoteItems
@@ -1202,13 +1256,6 @@ private struct RemoteAndroidPane: View {
                 viewModel.promptDelete(remoteItems: effectiveItems)
             }
             .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
-        }
-        .onDrag {
-            viewModel.focusedPane = .android
-            guard let payload = viewModel.remoteDragPayload(startingFrom: item) else {
-                return NSItemProvider()
-            }
-            return makeRemoteDragItemProvider(for: payload)
         }
         .onDrop(
             of: [.droidBridgeLocalBatch, .fileURL],
@@ -1855,11 +1902,21 @@ private func loadLocalDropURLs(from info: DropInfo) async -> [URL] {
 @MainActor
 private func loadRemoteDropPayload(from info: DropInfo) async -> RemoteDragBatchPayload? {
     let providers = info.itemProviders(for: [.droidBridgeRemoteBatch])
-    guard let first = providers.first,
-          let data = await loadDataRepresentation(from: first, typeIdentifier: UTType.droidBridgeRemoteBatch.identifier) else {
-        return nil
+    guard let first = providers.first else { return nil }
+    if let data = await loadDataRepresentation(from: first, typeIdentifier: UTType.droidBridgeRemoteBatch.identifier),
+       let parsed = try? JSONDecoder().decode(RemoteDragBatchPayload.self, from: data) {
+        return parsed
     }
-    return try? JSONDecoder().decode(RemoteDragBatchPayload.self, from: data)
+    return await withCheckedContinuation { continuation in
+        first.loadItem(forTypeIdentifier: UTType.droidBridgeRemoteBatch.identifier, options: nil) { item, _ in
+            if let data = item as? Data,
+               let parsed = try? JSONDecoder().decode(RemoteDragBatchPayload.self, from: data) {
+                continuation.resume(returning: parsed)
+            } else {
+                continuation.resume(returning: nil)
+            }
+        }
+    }
 }
 
 @MainActor
@@ -2315,7 +2372,15 @@ private struct PaneNoticeView: View {
 
 private struct TransferFooterBar: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var queue: TransferQueueCoordinator
+    let onOpenTransfers: () -> Void
     @Environment(\.dbPalette) private var palette
+
+    init(viewModel: AppViewModel, onOpenTransfers: @escaping () -> Void) {
+        self.viewModel = viewModel
+        self._queue = ObservedObject(wrappedValue: viewModel.transferQueue)
+        self.onOpenTransfers = onOpenTransfers
+    }
 
     private var isFailurePhase: Bool {
         if case .failed = viewModel.transferPhase { return true }
@@ -2325,6 +2390,7 @@ private struct TransferFooterBar: View {
     var body: some View {
         HStack(spacing: DroidBridgeSpacing.sm) {
             if let info = viewModel.transferPresentation {
+                let batch = queue.batchSummary
                 VStack(alignment: .leading, spacing: DroidBridgeSpacing.xxs) {
                     HStack(spacing: DroidBridgeSpacing.xs) {
                         Text("\(info.direction.rawValue): \(info.fileName)")
@@ -2333,19 +2399,26 @@ private struct TransferFooterBar: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
 
+                        if let batch, batch.queuedCount > 0 {
+                            Button("\(batch.queuedCount) queued") {
+                                onOpenTransfers()
+                            }
+                            .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                        }
+
                         Spacer(minLength: DroidBridgeSpacing.xs)
 
                         Text(statusLabel(for: info.phase))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(badgeColor(for: info.phase))
 
-                        Text(metricsText(for: info))
+                        Text(metricsText(for: info, eta: batch?.estimatedSecondsRemaining))
                             .font(.caption)
                             .foregroundStyle(palette.secondaryText)
                             .monospacedDigit()
                     }
 
-                    DroidBridgeLinearProgressView(fractionCompleted: info.fractionCompleted)
+                    DroidBridgeLinearProgressView(fractionCompleted: batch?.fractionCompleted ?? info.fractionCompleted)
 
                     if info.phase == .cancelling {
                         Text("Waiting for phone to finish cancelling…")
@@ -2360,6 +2433,10 @@ private struct TransferFooterBar: View {
                     .font(.callout)
                     .foregroundStyle(palette.primaryText)
                 Spacer()
+                Button("Transfers") {
+                    onOpenTransfers()
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
             } else if viewModel.needsRecovery {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(palette.warning)
@@ -2407,13 +2484,18 @@ private struct TransferFooterBar: View {
         return phase.displayTitle
     }
 
-    private func metricsText(for info: ActiveTransferPresentation) -> String {
+    private func metricsText(for info: ActiveTransferPresentation, eta: TimeInterval?) -> String {
         let transferred = ByteCountFormatter.string(fromByteCount: Int64(clamping: info.bytesTransferred), countStyle: .file)
         let total = ByteCountFormatter.string(fromByteCount: Int64(clamping: info.totalBytes), countStyle: .file)
+        var parts = ["\(transferred) / \(total)"]
         if info.mebibytesPerSecond > 0.01 {
-            return String(format: "%@ / %@ • %.2f MiB/s", transferred, total, info.mebibytesPerSecond)
+            parts.append(String(format: "%.2f MiB/s", info.mebibytesPerSecond))
         }
-        return "\(transferred) / \(total)"
+        if let eta, eta >= 1 {
+            let secs = Int(eta.rounded())
+            parts.append(secs < 60 ? "~\(secs)s left" : "~\(secs / 60)m left")
+        }
+        return parts.joined(separator: " • ")
     }
 
     private func badgeColor(for phase: AppTransferPhase) -> Color {

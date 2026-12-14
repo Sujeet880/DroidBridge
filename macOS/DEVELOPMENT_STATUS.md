@@ -1,6 +1,6 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** Phase 2 Desktop Polish — **M1-B COMPLETE**; **M1-C / M2-A / M2-B / M2-C IMPLEMENTED & AUTOMATED-VERIFIED (PARTIAL)** (Complete Mac & Android file management, native context menus, `⌘C`/`⌘V` clipboard across Mac↔Android & Finder URLs, native Quick Look, MTP thumbnail cache, adaptive Grid/List views, search/filters/sort, Finder-like navigation & bidirectional drag-and-drop built, `10/10` Core + `18/18` App tests passed, launched on `arm64`; interactive GUI verification & Dark/Light user screenshots pending user execution). Phase 2 Wi-Fi W1 **Not Started**.
+- **Current Phase & Milestone:** Phase 2 Desktop Polish COMPLETE (in automated/core scope) — **M1-B COMPLETE**; **M1-C / M2-A / M2-B / M2-C / M2-D IMPLEMENTED & AUTOMATED-VERIFIED (PARTIAL)** (Centralized transfer queue & persistent history, Android→Finder `NSFilePromiseProvider` file/folder drops, Mac↔Android file management & `⌘C`/`⌘V` clipboard, native Quick Look, MTP thumbnail cache, Grid/List views, search/filters/sort & Finder-like navigation built, `10/10` Core + `21/21` App tests passed, launched on `arm64`; interactive GUI verification & Dark/Light user screenshots pending user execution). Phase 2 Wi-Fi W1 **Not Started**.
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 — `APPROVED FOR IMPLEMENTATION`)
 - **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md`.
@@ -22,9 +22,10 @@
   - **Thumbnails & Bounded Caching:** Mac `QLThumbnailGenerator` + `ImageIO` downsampling; Android `LIBMTP_Get_Thumbnail` / `LIBMTP_Get_Representative_Sample` with bounded `<= 4 MiB` image fallback; `BoundedThumbnailCache` (`180` / `48 MiB` RAM, `64 MiB` / `24 h` SHA-256 disk cache), session-token cache keys, lazy prefetch window, generation-guarded cancellation, and automatic pause during explicit file transfers.
   - **List / Grid Views, Search, File-Type Filter & Sorting:** Independent persisted List/Grid toggles and adjustable grid sizing (`96...160 pt`), aspect-fit grid tiles preserving multi-selection, case-insensitive in-folder search, `All / Photos / Videos / Audio / Documents / Folders` filters using `UTType` + `RemoteMediaKind`, and natural sorting by Name / Size / Date Modified / Kind without fabricating missing Android dates.
 
-- **M2-C (`macOS/DroidBridgeApp/`):**
-  - **Complete File Management:** Toolbar/shortcut/context-menu New Folder (`⌘⇧N`), Rename (`Return`), Get Info (`⌘I`), and Delete (`⌘⌫`) with explicit confirmation distinguishing Mac Trash (`trashItem`) vs permanent Android deletion (`deleteRecursively`).
-  - **Clipboard & Context Menus:** Multi-item Mac↔Mac, Mac/Finder→Android, and session-validated Android→Mac Copy/Paste (`⌘C`/`⌘V` via `AppClipboardManager`), stale remote clipboard invalidation on disconnect/recovery, safe rejection of unsupported Android→Android USB paste, and Finder-consistent right-click context menus.
+- **M2-C & M2-D (`macOS/DroidBridgeApp/`):**
+  - **Complete File Management & Clipboard:** Toolbar/shortcut/context-menu New Folder (`⌘⇧N`), Rename (`Return`), Get Info (`⌘I`), and Delete (`⌘⌫`) with explicit confirmation distinguishing Mac Trash (`trashItem`) vs permanent Android deletion (`deleteRecursively`); multi-item Mac↔Mac, Mac/Finder→Android, and session-validated Android→Mac Copy/Paste (`⌘C`/`⌘V` via `AppClipboardManager`).
+  - **Centralized Transfer Queue & History:** Sequential multi-batch queue (`TransferQueueCoordinator`) with individual queued-item cancellation, `Cancel All`, real speed/ETA, safe collision-only retry (partial uploads forbidden), persistent bounded `100`-entry `TransferHistoryStore`, `TransfersPanelSheet`, and `Show in Finder`.
+  - **Android → External Finder Integration:** AppKit `NSFilePromiseProvider` + `NSDraggingSource` (`FinderPromiseDragSupport.swift`) supporting single files, multi-selection, and recursive remote folders dragged from DroidBridge directly to Finder/Desktop with copy-only semantics, `.fail` collision protection, and partial cleanup.
 
 ---
 
@@ -34,21 +35,21 @@
 - **Storage, Browsing & File Transfers (`100 MiB`, `0 B`, Binary, Spaces, Unicode, Recursive Folders):** **PASS** (SHA-256 verified; Upload `29.05 MiB/s`, Download `28.53 MiB/s`).
 - **Upload & Download Cancellation Lifecycle & Idle / Mid-Transfer Disconnect Recovery:** **PASS**.
 - **M2-B Physical 100-Image MTP Thumbnail Benchmark (`mtp-probe-cli test-thumbnails`):** **PASS** — `canFetchThumbnails=true`, uploaded `100` `.bmp` images (`9.87 s`), listed `100` items with `mediaKinds=100` (`0.128 s`), retrieved **`100/100` real MTP thumbnails in `0.556 s`** (`unavailable/fallback_needed=0`), verified SHA-256 round-trip on 5 selected images (`0.089 s`), cleaned up all `100` objects (`4.73 s`), closed cleanly.
-- **Native GUI Application (`DroidBridge.app`):** Rebuilt & launched (`Running instances: 1`, `adb` absent, `free=111.65 GiB`); interactive GUI verification (`m2b_gui_test/` fixtures staged) and Dark/Light user screenshots **PENDING** user execution due to macOS TCC restrictions.
+- **Native GUI Application (`DroidBridge.app`):** Rebuilt & launched (`Running instances: 1`, `free=111.56 GiB`); interactive GUI verification (including `Transfers` sheet & Finder promised drops) and Dark/Light user screenshots **PENDING** user execution due to macOS TCC restrictions.
 
 ---
 
 ## Automated Test Results (Isolated from Hardware)
 
 - **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`10/10` tests in `0.006 s`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`18/18` tests in `0.817 s` across 2 suites).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`21/21` tests in `0.788 s` across 2 suites).
 
 ---
 
 ## Known Limitations & Pending Tests
 
 1. **Interactive GUI verification & screenshots:** Blocked in automated terminal by macOS TCC (Screen Recording & Accessibility permissions); pending user interactive testing & screenshots.
-2. **Android-to-External-Finder drag-and-drop:** **PENDING** (requires AppKit `NSDraggingSource` + `NSFilePromiseProvider`).
+2. **Pause/Resume:** Intentionally omitted as `libmtp` USB MTP backend does not support mid-file pause/resume checkpoints.
 3. **Download cancellation native timeout (`~60 s`):** Inherited from `libmtp` `ptp_usb_control_cancel_request` on MediaTek Android and requires `recoverSession`; UI updates immediately and stays responsive.
 4. **Full `Xcode.app` & signing identity:** Not required for current SwiftPM `.app` builds; needed later for `.xcodeproj`/DMG distribution.
 

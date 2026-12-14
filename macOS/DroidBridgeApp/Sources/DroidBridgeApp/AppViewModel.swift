@@ -105,7 +105,7 @@ public struct ActiveTransferPresentation: Equatable, Sendable {
 }
 
 @MainActor
-public final class AppViewModel: ObservableObject {
+public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     // MARK: - Appearance
     @Published public var appearancePreference: AppearancePreference
 
@@ -178,6 +178,8 @@ public final class AppViewModel: ObservableObject {
     public let thumbnailService: ThumbnailService
     public let quickLook: QuickLookCoordinator
     public let clipboardManager: AppClipboardManager
+    public let transferQueue: TransferQueueCoordinator
+    public lazy var finderPromiseCoordinator: RemoteFinderPromiseCoordinator = RemoteFinderPromiseCoordinator(handler: self)
     public private(set) var activeSessionToken: UUID?
 
     private let engine: any TransferEngine
@@ -198,7 +200,8 @@ public final class AppViewModel: ObservableObject {
         userDefaults: UserDefaults = .standard,
         thumbnailService: ThumbnailService? = nil,
         quickLook: QuickLookCoordinator? = nil,
-        clipboardManager: AppClipboardManager? = nil
+        clipboardManager: AppClipboardManager? = nil,
+        transferQueue: TransferQueueCoordinator? = nil
     ) {
         self.engine = engine
         self.userDefaults = userDefaults
@@ -206,6 +209,7 @@ public final class AppViewModel: ObservableObject {
         self.thumbnailService = thumbnailService ?? ThumbnailService()
         self.quickLook = quickLook ?? QuickLookCoordinator()
         self.clipboardManager = clipboardManager ?? AppClipboardManager()
+        self.transferQueue = transferQueue ?? TransferQueueCoordinator()
         let canonicalInitial = initialLocalDirectory.standardizedFileURL.resolvingSymlinksInPath()
         self.localDirectory = canonicalInitial
         self.localHistory = NavigationHistory(initial: canonicalInitial)
@@ -426,7 +430,9 @@ public final class AppViewModel: ObservableObject {
 
     public var canUpload: Bool {
         connectionStatus.isReady &&
-        !transferPhase.isActive &&
+        !needsRecovery &&
+        transferPhase != .cancelling &&
+        transferPhase != .cancellationRequested &&
         !isLoadingRemote &&
         selectedStorageID != nil &&
         !selectedLocalItems.isEmpty
@@ -434,7 +440,9 @@ public final class AppViewModel: ObservableObject {
 
     public var canDownload: Bool {
         connectionStatus.isReady &&
-        !transferPhase.isActive &&
+        !needsRecovery &&
+        transferPhase != .cancelling &&
+        transferPhase != .cancellationRequested &&
         !isLoadingRemote &&
         !selectedRemoteItems.isEmpty
     }
@@ -651,6 +659,16 @@ public final class AppViewModel: ObservableObject {
             }
         }
         return [item.url]
+    }
+
+    public func remoteDragItems(startingFrom item: RemoteItem) -> [RemoteItem] {
+        if remoteSelection.selectedIDs.contains(item.id) {
+            let selected = selectedRemoteItems
+            if !selected.isEmpty {
+                return selected
+            }
+        }
+        return [item]
     }
 
     public func remoteDragPayload(startingFrom item: RemoteItem) -> RemoteDragBatchPayload? {
@@ -1294,8 +1312,8 @@ public final class AppViewModel: ObservableObject {
         await refreshRemote()
     }
 
-    public func refreshRemote() async {
-        guard !transferPhase.isActive else { return }
+    public func refreshRemote(allowDuringQueueTransition: Bool = false) async {
+        guard allowDuringQueueTransition || !transferPhase.isActive else { return }
         guard let session = activeSession else {
             await connectToDeviceIfAvailable()
             return
@@ -1434,7 +1452,9 @@ public final class AppViewModel: ObservableObject {
         }
 
         guard connectionStatus.isReady,
-              !transferPhase.isActive,
+              !needsRecovery,
+              transferPhase != .cancelling,
+              transferPhase != .cancellationRequested,
               let storageID = targetFolder?.storageID ?? selectedStorageID else {
             return false
         }
@@ -1469,7 +1489,7 @@ public final class AppViewModel: ObservableObject {
             activeSessionToken: activeSessionToken,
             activeDeviceID: activeDeviceID,
             isSessionReady: connectionStatus.isReady
-        ), !transferPhase.isActive, let session = activeSession else {
+        ), !needsRecovery, transferPhase != .cancelling, transferPhase != .cancellationRequested, let session = activeSession else {
             return false
         }
 
@@ -1505,7 +1525,9 @@ public final class AppViewModel: ObservableObject {
         destinationLabel: String
     ) async -> Bool {
         guard connectionStatus.isReady,
-              !transferPhase.isActive,
+              !needsRecovery,
+              transferPhase != .cancelling,
+              transferPhase != .cancellationRequested,
               let session = activeSession,
               let storageID,
               !urls.isEmpty else {
@@ -1513,100 +1535,57 @@ public final class AppViewModel: ObservableObject {
         }
 
         let peerName = connectionStatus.deviceDisplayName
-        let token = TransferCancellationToken()
-        activeCancellationToken = token
+        let deviceID = session.deviceInfo.id
         transferPhase = .transferring
         thumbnailService.setRemotePausedForTransfer(true)
-        defer { thumbnailService.setRemotePausedForTransfer(false) }
         quickLook.cancelPreparation()
         lastCompletedNotice = nil
         remoteErrorMessage = nil
 
-        let totalCount = urls.count
-        var transferredCount = 0
-        var lastUploadedName = urls[0].lastPathComponent
-
-        for (index, url) in urls.enumerated() {
-            if token.isCancelled {
-                activeCancellationToken = nil
-                await handleTransferFailure(
-                    TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil),
-                    fileName: urls[index].lastPathComponent,
-                    direction: .macToAndroid,
-                    peerName: peerName
-                )
-                return false
-            }
-
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-            let isDir = values?.isDirectory == true
-            let itemSize = UInt64(max(0, values?.fileSize ?? 0))
-            let displayName = totalCount > 1
-                ? "\(url.lastPathComponent) (\(index + 1)/\(totalCount))"
-                : url.lastPathComponent
-
+        if let first = urls.first {
+            let size = (try? first.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { UInt64(max(0, $0)) } ?? 0
             transferPresentation = ActiveTransferPresentation(
-                fileName: displayName,
+                fileName: urls.count > 1 ? "\(first.lastPathComponent) (1/\(urls.count))" : first.lastPathComponent,
                 direction: .macToAndroid,
                 peerName: peerName,
                 bytesTransferred: 0,
-                totalBytes: itemSize,
+                totalBytes: size,
                 fractionCompleted: 0,
                 mebibytesPerSecond: 0,
                 phase: .transferring
             )
+        }
 
-            do {
-                if isDir {
-                    let result = try await session.uploadDirectory(
-                        from: url,
-                        toStorage: storageID,
-                        parent: parentID,
-                        remoteFolderName: url.lastPathComponent,
-                        collisionPolicy: .fail,
-                        cancellation: token
-                    ) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyProgress(progress, fileName: displayName, direction: .macToAndroid, peerName: peerName)
-                        }
-                    }
-                    lastUploadedName = result.rootFolder.name
-                } else {
-                    let uploaded = try await session.uploadFile(
-                        from: url,
-                        toStorage: storageID,
-                        parent: parentID,
-                        remoteName: url.lastPathComponent,
-                        collisionPolicy: .fail,
-                        cancellation: token
-                    ) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyProgress(progress, fileName: displayName, direction: .macToAndroid, peerName: peerName)
-                        }
-                    }
-                    lastUploadedName = uploaded.name
+        return await transferQueue.enqueueUploads(
+            urls: urls,
+            storageID: storageID,
+            parentID: parentID,
+            destinationLabel: destinationLabel,
+            deviceID: deviceID,
+            deviceName: peerName,
+            sessionProvider: { [weak self] in self?.activeSession },
+            onItemProgress: { [weak self] progress, label, direction, peer in
+                self?.applyProgress(progress, fileName: label, direction: direction, peerName: peer)
+            },
+            onItemCompleted: { [weak self] _ in
+                await self?.refreshRemote(allowDuringQueueTransition: true)
+            },
+            onTransferFailure: { [weak self] err, name, direction, peer in
+                await self?.handleTransferFailure(err, fileName: name, direction: direction, peerName: peer)
+            },
+            onQueueIdle: { [weak self] finalNotice in
+                guard let self else { return }
+                self.thumbnailService.setRemotePausedForTransfer(false)
+                if let finalNotice {
+                    self.transferPhase = .ready
+                    self.transferPresentation = nil
+                    self.lastCompletedNotice = finalNotice
+                } else if self.transferPhase == .transferring {
+                    self.transferPhase = .ready
+                    self.transferPresentation = nil
                 }
-                transferredCount += 1
-            } catch {
-                activeCancellationToken = nil
-                await handleTransferFailure(error, fileName: displayName, direction: .macToAndroid, peerName: peerName)
-                if transferredCount > 0 {
-                    await refreshRemote()
-                }
-                return false
             }
-        }
-
-        activeCancellationToken = nil
-        transferPhase = .ready
-        transferPresentation = nil
-        if totalCount == 1 {
-            lastCompletedNotice = "Sent \(lastUploadedName) to \(destinationLabel)"
-        } else {
-            lastCompletedNotice = "Sent \(transferredCount) items to \(destinationLabel)"
-        }
-        await refreshRemote()
-        return true
+        )
     }
 
     @discardableResult
@@ -1615,105 +1594,67 @@ public final class AppViewModel: ObservableObject {
         toLocalDirectory destinationDir: URL
     ) async -> Bool {
         guard connectionStatus.isReady,
-              !transferPhase.isActive,
+              !needsRecovery,
+              transferPhase != .cancelling,
+              transferPhase != .cancellationRequested,
               let session = activeSession,
               !items.isEmpty else {
             return false
         }
 
         let peerName = connectionStatus.deviceDisplayName
-        let token = TransferCancellationToken()
-        activeCancellationToken = token
+        let deviceID = session.deviceInfo.id
         transferPhase = .transferring
         thumbnailService.setRemotePausedForTransfer(true)
-        defer { thumbnailService.setRemotePausedForTransfer(false) }
         quickLook.cancelPreparation()
         lastCompletedNotice = nil
         remoteErrorMessage = nil
 
-        let totalCount = items.count
-        var downloadedCount = 0
-        var lastSavedName = items[0].name
-
-        for (index, item) in items.enumerated() {
-            if token.isCancelled {
-                activeCancellationToken = nil
-                await handleTransferFailure(
-                    TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil),
-                    fileName: item.name,
-                    direction: .androidToMac,
-                    peerName: peerName
-                )
-                return false
-            }
-
-            let displayName = totalCount > 1
-                ? "\(item.name) (\(index + 1)/\(totalCount))"
-                : item.name
-
+        if let first = items.first {
             transferPresentation = ActiveTransferPresentation(
-                fileName: displayName,
+                fileName: items.count > 1 ? "\(first.name) (1/\(items.count))" : first.name,
                 direction: .androidToMac,
                 peerName: peerName,
                 bytesTransferred: 0,
-                totalBytes: item.size,
+                totalBytes: first.size,
                 fractionCompleted: 0,
                 mebibytesPerSecond: 0,
                 phase: .transferring
             )
+        }
 
-            do {
-                if item.isDirectory {
-                    let result = try await session.downloadDirectory(
-                        itemID: item.id,
-                        to: destinationDir,
-                        collisionPolicy: .fail,
-                        cancellation: token
-                    ) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyProgress(progress, fileName: displayName, direction: .androidToMac, peerName: peerName)
-                        }
-                    }
-                    lastSavedName = result.localRoot.lastPathComponent
-                } else {
-                    let destinationURL = destinationDir.appendingPathComponent(item.name)
-                    let savedURL = try await session.downloadFile(
-                        itemID: item.id,
-                        to: destinationURL,
-                        collisionPolicy: .fail,
-                        cancellation: token
-                    ) { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            self?.applyProgress(progress, fileName: displayName, direction: .androidToMac, peerName: peerName)
-                        }
-                    }
-                    lastSavedName = savedURL.lastPathComponent
+        return await transferQueue.enqueueDownloads(
+            items: items,
+            localDestinationDir: destinationDir,
+            deviceID: deviceID,
+            deviceName: peerName,
+            sessionProvider: { [weak self] in self?.activeSession },
+            onItemProgress: { [weak self] progress, label, direction, peer in
+                self?.applyProgress(progress, fileName: label, direction: direction, peerName: peer)
+            },
+            onItemCompleted: { [weak self] _ in
+                await self?.refreshLocal()
+            },
+            onTransferFailure: { [weak self] err, name, direction, peer in
+                await self?.handleTransferFailure(err, fileName: name, direction: direction, peerName: peer)
+            },
+            onQueueIdle: { [weak self] finalNotice in
+                guard let self else { return }
+                self.thumbnailService.setRemotePausedForTransfer(false)
+                if let finalNotice {
+                    self.transferPhase = .ready
+                    self.transferPresentation = nil
+                    self.lastCompletedNotice = finalNotice
+                } else if self.transferPhase == .transferring {
+                    self.transferPhase = .ready
+                    self.transferPresentation = nil
                 }
-                downloadedCount += 1
-            } catch {
-                activeCancellationToken = nil
-                await handleTransferFailure(error, fileName: displayName, direction: .androidToMac, peerName: peerName)
-                if downloadedCount > 0 {
-                    await refreshLocal()
-                }
-                return false
             }
-        }
-
-        activeCancellationToken = nil
-        transferPhase = .ready
-        transferPresentation = nil
-        if totalCount == 1 {
-            lastCompletedNotice = "Saved \(lastSavedName) to \(destinationDir.lastPathComponent)"
-        } else {
-            lastCompletedNotice = "Saved \(downloadedCount) items to \(destinationDir.lastPathComponent)"
-        }
-        await refreshLocal()
-        return true
+        )
     }
 
     public func cancelActiveTransfer() {
-        guard let token = activeCancellationToken, transferPhase == .transferring else { return }
+        guard transferPhase == .transferring else { return }
         transferPhase = .cancellationRequested
         if let current = transferPresentation {
             transferPresentation = ActiveTransferPresentation(
@@ -1727,7 +1668,8 @@ public final class AppViewModel: ObservableObject {
                 phase: .cancellationRequested
             )
         }
-        token.cancel()
+        activeCancellationToken?.cancel()
+        transferQueue.cancelActive()
         transferPhase = .cancelling
         if let current = transferPresentation {
             transferPresentation = ActiveTransferPresentation(
@@ -1743,6 +1685,181 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    public func cancelAllTransfers() {
+        if transferPhase == .transferring {
+            transferPhase = .cancellationRequested
+        }
+        activeCancellationToken?.cancel()
+        transferQueue.cancelAll()
+        if transferQueue.isCancellingActive {
+            transferPhase = .cancelling
+        }
+    }
+
+    @discardableResult
+    public func retryHistoryEntry(_ entry: TransferHistoryEntry) async -> Bool {
+        guard connectionStatus.isReady,
+              !needsRecovery,
+              let deviceID = activeDeviceID else {
+            return false
+        }
+        let peerName = connectionStatus.deviceDisplayName
+        transferPhase = .transferring
+        thumbnailService.setRemotePausedForTransfer(true)
+        lastCompletedNotice = nil
+
+        return await transferQueue.retry(
+            historyEntryID: entry.id,
+            activeDeviceID: deviceID,
+            deviceName: peerName,
+            isSessionReady: connectionStatus.isReady,
+            sessionProvider: { [weak self] in self?.activeSession },
+            onItemProgress: { [weak self] progress, label, direction, peer in
+                self?.applyProgress(progress, fileName: label, direction: direction, peerName: peer)
+            },
+            onItemCompleted: { [weak self] dir in
+                if dir == .macToAndroid {
+                    await self?.refreshRemote(allowDuringQueueTransition: true)
+                } else {
+                    await self?.refreshLocal()
+                }
+            },
+            onTransferFailure: { [weak self] err, name, direction, peer in
+                await self?.handleTransferFailure(err, fileName: name, direction: direction, peerName: peer)
+            },
+            onQueueIdle: { [weak self] finalNotice in
+                guard let self else { return }
+                self.thumbnailService.setRemotePausedForTransfer(false)
+                if let finalNotice {
+                    self.transferPhase = .ready
+                    self.transferPresentation = nil
+                    self.lastCompletedNotice = finalNotice
+                }
+            }
+        )
+    }
+
+    public func performFinderPromiseDownload(item: RemoteItem, to destinationURL: URL) async throws -> URL {
+        guard connectionStatus.isReady, !needsRecovery, let session = activeSession else {
+            throw TransferError.deviceDisconnected("Connect your phone before dragging files to Finder.")
+        }
+        let targetURL = destinationURL.standardizedFileURL.resolvingSymlinksInPath()
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            throw TransferError.destinationAlreadyExists(targetURL.lastPathComponent)
+        }
+
+        let peerName = connectionStatus.deviceDisplayName
+        let token = TransferCancellationToken()
+        activeCancellationToken = token
+        transferPhase = .transferring
+        thumbnailService.setRemotePausedForTransfer(true)
+        defer {
+            activeCancellationToken = nil
+            thumbnailService.setRemotePausedForTransfer(false)
+        }
+
+        transferPresentation = ActiveTransferPresentation(
+            fileName: item.name,
+            direction: .androidToMac,
+            peerName: peerName,
+            bytesTransferred: 0,
+            totalBytes: item.size,
+            fractionCompleted: 0,
+            mebibytesPerSecond: 0,
+            phase: .transferring
+        )
+
+        do {
+            let finalURL: URL
+            let finalBytes: UInt64
+            if item.isDirectory {
+                let parentDir = targetURL.deletingLastPathComponent()
+                if targetURL.lastPathComponent == item.name {
+                    let result = try await session.downloadDirectory(
+                        itemID: item.id,
+                        to: parentDir,
+                        collisionPolicy: .fail,
+                        cancellation: token
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
+                        }
+                    }
+                    finalURL = result.localRoot
+                    finalBytes = result.summary.bytesTransferred
+                } else {
+                    let stagingDir = parentDir.appendingPathComponent(".droidbridge-promise-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                    defer { try? FileManager.default.removeItem(at: stagingDir) }
+                    let result = try await session.downloadDirectory(
+                        itemID: item.id,
+                        to: stagingDir,
+                        collisionPolicy: .fail,
+                        cancellation: token
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
+                        }
+                    }
+                    try FileManager.default.moveItem(at: result.localRoot, to: targetURL)
+                    finalURL = targetURL
+                    finalBytes = result.summary.bytesTransferred
+                }
+            } else {
+                finalURL = try await session.downloadFile(
+                    itemID: item.id,
+                    to: targetURL,
+                    collisionPolicy: .fail,
+                    cancellation: token
+                ) { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        self?.applyProgress(progress, fileName: item.name, direction: .androidToMac, peerName: peerName)
+                    }
+                }
+                finalBytes = item.size
+            }
+
+            transferPhase = .ready
+            transferPresentation = nil
+            lastCompletedNotice = "Saved \(finalURL.lastPathComponent) to Finder"
+            transferQueue.recordExternalTransferHistory(
+                TransferHistoryEntry(
+                    fileName: item.name,
+                    isDirectory: item.isDirectory,
+                    directionLabel: "Phone → Finder",
+                    deviceName: peerName,
+                    byteCount: finalBytes,
+                    outcome: .completed,
+                    localDestinationPath: finalURL.path,
+                    canRetrySafely: false
+                )
+            )
+            return finalURL
+        } catch {
+            try? FileManager.default.removeItem(at: targetURL)
+            let isCancel: Bool
+            if let tErr = error as? TransferError, case .cancelled = tErr {
+                isCancel = true
+            } else {
+                isCancel = false
+            }
+            let friendly = UserFacingErrorMapper.message(for: error)
+            transferQueue.recordExternalTransferHistory(
+                TransferHistoryEntry(
+                    fileName: item.name,
+                    isDirectory: item.isDirectory,
+                    directionLabel: "Phone → Finder",
+                    deviceName: peerName,
+                    byteCount: item.size,
+                    outcome: isCancel ? .cancelled : .failed(friendly),
+                    canRetrySafely: false
+                )
+            )
+            await handleTransferFailure(error, fileName: item.name, direction: .androidToMac, peerName: peerName)
+            throw error
+        }
+    }
+
     public func recoverSession() async {
         guard !isConnectingOrRecovering, !transferPhase.isActive else { return }
         isConnectingOrRecovering = true
@@ -1754,6 +1871,7 @@ public final class AppViewModel: ObservableObject {
         activeSession = nil
         activeSessionToken = nil
         clipboardManager.invalidateRemoteClipboardIfPresent()
+        transferQueue.invalidateRetriesOnDisconnect()
         clipboardRevision &+= 1
         thumbnailService.invalidateRemote()
         quickLook.closePreview()
@@ -1811,6 +1929,7 @@ public final class AppViewModel: ObservableObject {
         activeSession = nil
         activeSessionToken = nil
         clipboardManager.invalidateRemoteClipboardIfPresent()
+        transferQueue.invalidateRetriesOnDisconnect()
         clipboardRevision &+= 1
         thumbnailService.invalidateRemote()
         quickLook.closePreview()

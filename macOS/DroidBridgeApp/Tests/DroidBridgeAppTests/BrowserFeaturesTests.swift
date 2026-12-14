@@ -35,6 +35,8 @@ private final class ThumbnailStubSession: DeviceSession, @unchecked Sendable {
     var thumbnailFetchCount = 0
     var downloadCount = 0
     var fetchDelayNs: UInt64 = 0
+    var uploadDelayNs: UInt64 = 0
+    var simulatePartialUploadFailureName: String? = nil
 
     init(canFetchThumbnails: Bool = true) {
         self.deviceInfo = DeviceInfo(
@@ -114,9 +116,10 @@ private final class ThumbnailStubSession: DeviceSession, @unchecked Sendable {
         progress: (@Sendable (TransferProgress) -> Void)?
     ) async throws -> URL {
         lock.withLock { downloadCount += 1 }
+        let resolved = try CollisionResolver.resolveLocalDestination(desiredURL: localURL, policy: collisionPolicy)
         let data = lock.withLock { downloadPayloadByID[itemID] ?? Data("file-bytes".utf8) }
-        try data.write(to: localURL)
-        return localURL
+        try data.write(to: resolved.url)
+        return resolved.url
     }
 
     func uploadFile(
@@ -130,6 +133,22 @@ private final class ThumbnailStubSession: DeviceSession, @unchecked Sendable {
     ) async throws -> RemoteItem {
         let data = try Data(contentsOf: localURL)
         let name = remoteName ?? localURL.lastPathComponent
+        if uploadDelayNs > 0 {
+            progress?(TransferProgress(operationID: UUID(), bytesTransferred: 2, totalBytes: UInt64(data.count), elapsedSeconds: 0.05, state: .inProgress, isCancelled: false))
+            var remaining = uploadDelayNs
+            while remaining > 0 {
+                if cancellation?.isCancelled == true {
+                    throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
+                }
+                let step = min(remaining, 20_000_000)
+                try await Task.sleep(nanoseconds: step)
+                remaining -= step
+            }
+        }
+        if simulatePartialUploadFailureName == name {
+            progress?(TransferProgress(operationID: UUID(), bytesTransferred: 4, totalBytes: UInt64(max(8, data.count)), elapsedSeconds: 0.2, state: .inProgress, isCancelled: false))
+            throw TransferError.ioFailure(code: 5, message: "Partial cable glitch")
+        }
         return try lock.withLock {
             if collisionPolicy == .fail && items.contains(where: { $0.parentID == parent && $0.name == name }) {
                 throw TransferError.destinationAlreadyExists(name)
@@ -475,5 +494,184 @@ struct BrowserFeaturesTests {
         vm.copyRemoteItems([phoneNote])
         await vm.recoverSession()
         #expect(vm.canPaste(into: .mac) == false)
+    }
+
+    @Test("M2-D transfer queue executes multiple queued batches sequentially and supports queued-item cancellation and Cancel All")
+    @MainActor
+    func transferQueueMultiBatchAndCancellation() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M2D_Queue_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+        let f1 = rawRoot.appendingPathComponent("q1.txt")
+        let f2 = rawRoot.appendingPathComponent("q2.txt")
+        let f3 = rawRoot.appendingPathComponent("q3.txt")
+        try Data("111".utf8).write(to: f1)
+        try Data("222".utf8).write(to: f2)
+        try Data("333".utf8).write(to: f3)
+        let historyFile = rawRoot.appendingPathComponent("history.json")
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let session = ThumbnailStubSession()
+        session.uploadDelayNs = 250_000_000
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: historyFile))
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: rawRoot.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            transferQueue: queue
+        )
+        await vm.startup()
+
+        // Enqueue Batch 1 (f1) and immediately queue Batch 2 (f2, f3) while Batch 1 runs
+        let t1 = Task { await vm.handleLocalDropToRemote(rawURLs: [f1], deduplicate: false) }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        #expect(vm.canUpload || !queue.isTransferringOrQueued == false)
+        let t2 = Task { await vm.handleLocalDropToRemote(rawURLs: [f2, f3], deduplicate: false) }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        #expect(queue.pendingItems.count == 2)
+
+        // Cancel only the last queued item (f3) while q1 finishes and q2 still succeeds
+        let lastQueued = try #require(queue.pendingItems.last)
+        #expect(lastQueued.displayName == "q3.txt")
+        queue.cancelPendingItem(id: lastQueued.id)
+
+        let ok1 = await t1.value
+        let ok2 = await t2.value
+        #expect(ok1 == true)
+        #expect(ok2 == false) // f3 was cancelled from queue
+        #expect(vm.remoteItems.contains(where: { $0.name == "q1.txt" }))
+        #expect(vm.remoteItems.contains(where: { $0.name == "q2.txt" }))
+        #expect(!vm.remoteItems.contains(where: { $0.name == "q3.txt" }))
+        #expect(queue.history.count == 3)
+
+        // Test Cancel All clears both pending & active
+        let f4 = rawRoot.appendingPathComponent("q4.txt")
+        let f5 = rawRoot.appendingPathComponent("q5.txt")
+        try Data("444".utf8).write(to: f4)
+        try Data("555".utf8).write(to: f5)
+        session.uploadDelayNs = 200_000_000
+        let tCancel = Task { await vm.handleLocalDropToRemote(rawURLs: [f4, f5], deduplicate: false) }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        vm.cancelAllTransfers()
+        let okCancel = await tCancel.value
+        #expect(okCancel == false)
+        #expect(queue.pendingItems.isEmpty)
+    }
+
+    @Test("M2-D history persists bounded entries, forbids partial upload retries, and allows safe collision retry after resolution")
+    @MainActor
+    func transferHistoryPersistenceAndRetrySafety() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M2D_Retry_\(UUID().uuidString)", isDirectory: true)
+        let outDir = rawRoot.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let historyFile = rawRoot.appendingPathComponent("history.json")
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let session = ThumbnailStubSession()
+        let srcFile = rawRoot.appendingPathComponent("partial.txt")
+        try Data("upload-partial".utf8).write(to: srcFile)
+        session.simulatePartialUploadFailureName = "partial.txt"
+
+        let remoteDoc = RemoteItem(id: RemoteItemID("rDoc"), storageID: StorageID("s1"), parentID: nil, name: "doc.txt", isDirectory: false, size: 10, mediaKind: .document)
+        session.items = [remoteDoc]
+        session.downloadPayloadByID[remoteDoc.id] = Data("fresh-doc".utf8)
+
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: historyFile, maxEntries: 10))
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: outDir.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            transferQueue: queue
+        )
+        await vm.startup()
+
+        // 1. Ambiguous partial upload must NEVER allow retry
+        _ = await vm.handleLocalDropToRemote(rawURLs: [srcFile], deduplicate: false)
+        let partialEntry = try #require(queue.history.first)
+        #expect(partialEntry.canRetrySafely == false)
+        #expect(queue.canRetry(historyEntryID: partialEntry.id, activeDeviceID: session.deviceInfo.id, isSessionReady: true) == false)
+
+        // 2. Collision failure on download can retry safely ONLY after existing file is removed (never overwrites)
+        let collidingTarget = outDir.appendingPathComponent("doc.txt")
+        try Data("DO_NOT_OVERWRITE".utf8).write(to: collidingTarget)
+        vm.selectedRemoteItemID = remoteDoc.id
+        await vm.downloadSelectedRemoteItems()
+        let failDownloadEntry = try #require(queue.history.first)
+        #expect(failDownloadEntry.canRetrySafely == true)
+        #expect(try Data(contentsOf: collidingTarget) == Data("DO_NOT_OVERWRITE".utf8))
+
+        // Remove collision and retry -> succeeds & reveals in Finder
+        try FileManager.default.removeItem(at: collidingTarget)
+        #expect(await vm.retryHistoryEntry(failDownloadEntry) == true)
+        #expect(try Data(contentsOf: collidingTarget) == Data("fresh-doc".utf8))
+        let completedEntry = try #require(queue.history.first)
+        #expect(queue.canRevealInFinder(entry: completedEntry) == true)
+
+        // History survives reload cleanly
+        let reloadedStore = TransferHistoryStore(fileURL: historyFile, maxEntries: 10)
+        let loaded = reloadedStore.load()
+        #expect(loaded.count == 3)
+        queue.removeHistoryEntry(id: completedEntry.id)
+        #expect(reloadedStore.load().count == 2)
+        queue.clearHistory()
+        #expect(reloadedStore.load().isEmpty)
+    }
+
+    @Test("M2-D Android-to-Finder NSFilePromiseProvider exports internal batch + Finder promises, downloads files/folders safely, and prevents overwrite")
+    @MainActor
+    func finderFilePromiseLifecycle() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M2D_Finder_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+        let historyFile = rawRoot.appendingPathComponent("history.json")
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let session = ThumbnailStubSession()
+        let folder = RemoteItem(id: RemoteItemID("rFld"), storageID: StorageID("s1"), parentID: nil, name: "Album", isDirectory: true, size: 0, mediaKind: .folder)
+        let inner = RemoteItem(id: RemoteItemID("rInner"), storageID: StorageID("s1"), parentID: folder.id, name: "photo.jpg", isDirectory: false, size: 8, mediaKind: .image)
+        let topFile = RemoteItem(id: RemoteItemID("rTop"), storageID: StorageID("s1"), parentID: nil, name: "note.txt", isDirectory: false, size: 5, mediaKind: .document)
+        session.items = [folder, inner, topFile]
+        session.downloadPayloadByID[inner.id] = Data("jpg-data".utf8)
+        session.downloadPayloadByID[topFile.id] = Data("notes".utf8)
+
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: historyFile))
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: rawRoot.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            transferQueue: queue
+        )
+        await vm.startup()
+
+        let token = try #require(vm.activeSessionToken)
+        let payload = RemoteDragBatchPayload(sessionToken: token, deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [topFile.id, folder.id])
+        let draggingItems = vm.finderPromiseCoordinator.makeDraggingItems(
+            for: [topFile, folder],
+            payload: payload,
+            originFrame: NSRect(x: 0, y: 0, width: 40, height: 40)
+        )
+        #expect(draggingItems.count == 2)
+        let fileProvider = try #require(draggingItems.first?.item as? RemoteFilePromiseProvider)
+        let types = fileProvider.writableTypes(for: NSPasteboard.withUniqueName())
+        #expect(types.contains(NSPasteboard.PasteboardType("com.droidbridge.macos.remote-drag-batch")))
+        #expect(vm.finderPromiseCoordinator.filePromiseProvider(fileProvider, fileNameForType: "public.plain-text") == "note.txt")
+
+        // File promise downloads cleanly & preserves remote source
+        let fileDest = rawRoot.appendingPathComponent("note.txt")
+        let savedFile = try await vm.performFinderPromiseDownload(item: topFile, to: fileDest)
+        #expect(try Data(contentsOf: savedFile) == Data("notes".utf8))
+        #expect(session.items.contains(where: { $0.id == topFile.id }))
+        #expect(queue.history.first?.directionLabel == "Phone → Finder")
+
+        // Folder promise downloads recursive contents cleanly
+        let folderDest = rawRoot.appendingPathComponent("Album 2", isDirectory: true)
+        let savedFolder = try await vm.performFinderPromiseDownload(item: folder, to: folderDest)
+        #expect(try Data(contentsOf: savedFolder.appendingPathComponent("photo.jpg")) == Data("jpg-data".utf8))
+
+        // Collision rejects overwrite cleanly
+        await #expect(throws: TransferError.destinationAlreadyExists("note.txt")) {
+            _ = try await vm.performFinderPromiseDownload(item: topFile, to: fileDest)
+        }
     }
 }
