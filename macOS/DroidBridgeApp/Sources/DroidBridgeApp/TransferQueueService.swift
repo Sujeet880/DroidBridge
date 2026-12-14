@@ -641,6 +641,8 @@ public final class TransferQueueCoordinator: ObservableObject {
                     ),
                     recipe: nil
                 )
+                let preCancelErr = TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
+                await onTransferFailure(preCancelErr, next.displayName, next.direction, next.deviceName)
                 markBatchItemFinished(batchID: next.batchID, succeeded: false)
                 continue
             }

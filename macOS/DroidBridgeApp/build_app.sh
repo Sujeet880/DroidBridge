@@ -68,6 +68,29 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>DroidBridge Local Drag Batch</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.droidbridge.macos.local-drag-batch</string>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>DroidBridge Remote Drag Batch</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.droidbridge.macos.remote-drag-batch</string>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

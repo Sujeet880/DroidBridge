@@ -2,10 +2,10 @@
 
 - **Milestone:** M3-A (Final USB Acceptance Testing & Bug Fixes)
 - **Branch:** `dev/macos`
-- **Base Commit:** `240986f`
+- **Base Commit:** `eb0ab13` (Prompt 12A continuation from M3-A)
 - **Bundle Identifier:** `com.droidbridge.macos` (`arm64`)
 - **Physical Test Device:** Infinix GT 20 Pro (`Infinix X6871`, MTP mode, USB debugging disabled)
-- **USB Release Readiness:** **NOT READY** (Automated regression suites, M3-A reliability bug fixes, physical MTP CLI probe, and packaging dependency inspection are verified; essential interactive GUI acceptance tests remain **NOT TESTED** pending user execution)
+- **USB Release Readiness:** **NOT READY** (Core navigation, Grid thumbnails, Quick Look, selection, Mac→Android drag, Copy/Paste, file management, USB reconnect, and Dark/Light themes **PASSED** user verification; Prompt 12A root-cause fixes for Android→Mac and Android→Finder drag-and-drop plus `10/10` Core & `24/24` App tests are verified, while user retest of the two drag paths and queue/progress/history remain **NOT TESTED** / pending confirmation)
 
 ---
 
@@ -13,11 +13,11 @@
 
 | Check | Scope / Command | Outcome | Notes |
 |---|---|---|---|
-| `DroidBridgeCore` regression suite | `./macOS/DroidBridgeCore/run_tests.sh` | **PASS** | `10/10` tests in `1` suite passed (`0.006 s`) |
-| `DroidBridgeApp` regression suite | `./macOS/DroidBridgeApp/run_tests.sh` | **PASS** | `22/22` tests in `2` suites passed (`0.868 s`) |
-| Native ARM64 app build & sign | `./macOS/DroidBridgeApp/build_app.sh` | **PASS** | `Mach-O 64-bit executable arm64`, `com.droidbridge.macos`, `Signature=adhoc`, `AppIcon` bundled |
-| Physical USB/MTP CLI probe | `./macOS/DroidBridgeCore/.build/debug/mtp-probe-cli probe` | **PASS** | `usb:0e8d:2008:1:2` (`Infinix X6871` / `Infinix GT 20 Pro`), `224.78 GiB` total / `111.45 GiB` free, `19` root folders + `2` root files, clean closure (`closed`) |
-| Launched USB candidate | `DroidBridge.app` (`PID 22053`) | **PASS** | Running cleanly as single instance (`open`) |
+| `DroidBridgeCore` regression suite | `./macOS/DroidBridgeCore/run_tests.sh` | **PASS** | `10/10` tests in `1` suite passed (`0.007 s`) |
+| `DroidBridgeApp` regression suite | `./macOS/DroidBridgeApp/run_tests.sh` | **PASS** | `24/24` tests in `2` suites passed (`0.955 s`) |
+| Native ARM64 app build & sign | `./macOS/DroidBridgeApp/build_app.sh` | **PASS** | `Mach-O 64-bit executable arm64`, `com.droidbridge.macos`, `Signature=adhoc`, `Info.plist: OK` (`UTExportedTypeDeclarations` added) |
+| Physical USB/MTP CLI probe | `./macOS/DroidBridgeCore/.build/debug/mtp-probe-cli probe` | **PASS** | `usb:0e8d:2008:1:2` (`Infinix X6871` / `Infinix GT 20 Pro`), `224.78 GiB` total / `111.46 GiB` free, `19` root folders + `3` root files, clean closure (`closed`) |
+| Launched USB candidate | `DroidBridge.app` (`PID 23625`) | **PASS** | Running cleanly as single instance (`open`) |
 
 Previously verified CLI physical hardware evidence reused from M1-B / M2-B without regression: USB debugging OFF verification, `100 MiB` / `0 B` / binary / spaces / Unicode / recursive folder SHA-256 round-trips (`29.05 MiB/s` up, `28.53 MiB/s` down), idle & mid-transfer physical unplug recovery, `~60 s` download-cancel recovery lifecycle, and `100/100` physical MTP image thumbnail benchmark (`0.556 s`).
 
@@ -30,9 +30,12 @@ Previously verified CLI physical hardware evidence reused from M1-B / M2-B witho
    - **Fix:** Added `RemoteInternalBatchPasteboardItem` (`NSPasteboardItem` carrying only `com.droidbridge.macos.remote-drag-batch`) and gated `RemoteFilePromiseProvider` export on `!items.isEmpty && items.allSatisfy { !$0.isDirectory }`. Also guarded `performFinderPromiseDownload` with `TransferError.unsupportedOperation` for directories. Internal DroidBridge Mac-pane folder/mixed drag-and-drop continues to work unchanged, while external Finder drops cleanly reject unsupported folder promises.
    - **Updated Test:** `"M2-D / M3-A Android-to-Finder exports file promises safely, rejects unsupported external folder promises, and preserves internal folder drag"` in [`BrowserFeaturesTests.swift`](../DroidBridgeApp/Tests/DroidBridgeAppTests/BrowserFeaturesTests.swift).
 
-2. **Transfer Queue Cancellation & Failure State Ordering Race ([`TransferQueueService.swift`](../DroidBridgeApp/Sources/DroidBridgeApp/TransferQueueService.swift)):**
-   - **Issue:** In `drainQueue()`, disconnected/cancelled/failed paths invoked `markBatchItemFinished(...)` (resuming `await` callers) *before* `await onTransferFailure(...)` and `await onQueueIdle(...)` finished updating `AppViewModel.transferPhase`, `needsRecovery`, and `connectionStatus`. Caught by `cancellationAndRecoveryState` under parallel Swift Testing execution.
-   - **Fix:** Moved `await onTransferFailure(...)` and `await onQueueIdle(...)` ahead of `markBatchItemFinished(...)` on all disconnected, cancelled, and session-break failure paths. Verified fixed across full regression run (`22/22` pass).
+3. **Android-to-Mac & Android-to-Finder Drag-and-Drop Root Causes & Fixes (Prompt 12A):**
+   - **Root Cause 1 — Passive `mouseDragged` Lost in SwiftUI `ScrollView` + Gesture Graph ([`FinderPromiseDragSupport.swift`](../DroidBridgeApp/Sources/DroidBridgeApp/FinderPromiseDragSupport.swift)):** `OverlayNSView.mouseDown` returned immediately instead of synchronously tracking the drag, allowing SwiftUI `HostingScrollView` / `.onTapGesture` / gesture recognizers to swallow drags while clicks still succeeded. Replaced with AppKit `window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], ...)` inside `mouseDown`, `acceptsFirstMouse(for:) = true`, coordinate-exact `super.hitTest(point)`, and cursor-centered dragging frame.
+   - **Root Cause 2 — `RemoteFilePromiseProvider` Runtime `init()` Crash & Concurrent Multi-File Overwrites ([`FinderPromiseDragSupport.swift`](../DroidBridgeApp/Sources/DroidBridgeApp/FinderPromiseDragSupport.swift)):** Calling `super.init(fileType:delegate:)` triggered Objective-C's `-[NSFilePromiseProvider initWithFileType:delegate:]` -> `[self init]` dynamic dispatch, hitting Swift's unimplemented `init()` fatal error on subclasses with non-default stored properties. Added `override init()` + `convenience init(remoteItem:batchPayloadData:delegate:)`, immediate `writingOptions` (`[]`) for `com.droidbridge.macos.remote-drag-batch`, concrete non-dynamic `fileType`, and `DispatchSemaphore` serialization on `workQueue` for multi-file Finder drops.
+   - **Root Cause 3 — Internal Drop SwiftUI UTI Bridging Failure ([`FinderPromiseDragSupport.swift`](../DroidBridgeApp/Sources/DroidBridgeApp/FinderPromiseDragSupport.swift), [`ContentView.swift`](../DroidBridgeApp/Sources/DroidBridgeApp/ContentView.swift), [`build_app.sh`](../DroidBridgeApp/build_app.sh)):** `UTType("com.droidbridge.macos.remote-drag-batch")` returned `nil` without `UTExportedTypeDeclarations` in `Info.plist`, and SwiftUI `.onDrop(of: [.droidBridgeRemoteBatch])` dropped `NSFilePromiseProvider` custom pasteboard payloads. Declared `UTExportedTypeDeclarations` in `Info.plist` and replaced `LocalPaneDropDelegate` with AppKit `LocalRemoteDropOverlay` (`NSDraggingDestination` decoding `NSPasteboard` directly, gated by `isDraggingRemoteItems` so Mac clicks and `.onDrag` remain untouched) + `LocalFolderDropMarkerOverlay` (`bounds` + `visibleRect` matching).
+   - **Root Cause 4 — Pre-Start Queue Cancel Race ([`TransferQueueService.swift`](../DroidBridgeApp/Sources/DroidBridgeApp/TransferQueueService.swift), [`AppViewModelTests.swift`](../DroidBridgeApp/Tests/DroidBridgeAppTests/AppViewModelTests.swift)):** Cancelled items skipped in `drainQueue()` before starting native I/O did not invoke `onTransferFailure`, leaving `transferPhase` at `.cancelling`. Fixed to transition cleanly via `onTransferFailure(.cancelled(...))`.
+   - **Added Tests:** `appKitDropDestinationAndFolderMarkerRouting` and `finderMultiFilePromiseSerialization` in [`BrowserFeaturesTests.swift`](../DroidBridgeApp/Tests/DroidBridgeAppTests/BrowserFeaturesTests.swift).
 
 ---
 
@@ -44,21 +47,29 @@ Previously verified CLI physical hardware evidence reused from M1-B / M2-B witho
 
 ---
 
-## 4. Interactive GUI Acceptance Matrix (User Execution Required)
+## 4. Interactive GUI Acceptance Matrix (User Results + Pending Retest)
 
-Automated GUI scripting and screenshots remain blocked by macOS TCC permissions (`Screen Recording` and `Accessibility`). Perform all steps in the running `DroidBridge.app` using staged isolated fixtures under `macOS/DroidBridgeApp/build/` and record **PASS** / **FAIL**:
+Previously verified by user interactive run in M3-A (`eb0ab13`):
 
 | # | Area | Status |
 |---|---|---|
-| 1 | Automatic USB detection, unplug `Recover`, and clean reconnect without stale selection | **NOT TESTED** |
-| 2 | Mac & Android browsing: Back, Forward, Up, Home, sidebar favorites/volumes, clickable breadcrumbs | **NOT TESTED** |
-| 3 | List/Grid switching, PNG thumbnails (`m2b_gui_test/`), Spacebar Quick Look (`Notes_Sample.txt`, `Sunset_Card.png`), search, filters, sorting | **NOT TESTED** |
-| 4 | Multi-selection (`Click`, `⌘Click`, `⇧Click`, `⌘A`), shortcuts (`⌘⇧N`, `Return`, `⌘I`, `⌘⌫`), New Folder, Rename, Get Info, Trash vs permanent confirmation | **NOT TESTED** |
-| 5 | Clipboard Copy/Paste (`⌘C`/`⌘V`) Mac ↔ Android & Mac → Mac inside isolated `Documents/DroidBridge_GUI_Test` folder | **NOT TESTED** |
-| 6 | Internal bidirectional drag & drop (`drag_single.txt`, `SourceBundle/`), Finder → Android drop, Android single/multi-file → Finder promise (verify folders rejected externally) | **NOT TESTED** |
-| 7 | Queue & History: multi-item batch, progress/speed, active & queued cancellation, `Transfers` sheet (`Show in Finder`, `Remove`, `Clear History`), collision `.fail` protection & source preservation | **NOT TESTED** |
-| 8 | GUI round-trip SHA-256 verification against baseline fixtures below | **NOT TESTED** |
-| 9 | Settings (`⌘,`) persistence (`Default Mac Folder`, `Clear Caches`), Dark/Light/System switching, `AppIcon` rendering in Dock/Finder/Settings, and minimum-width resize + Dark/Light screenshots | **NOT TESTED** |
+| 1 | Mac and Android navigation (Back, Forward, Up, Home, breadcrumbs) | **PASS** |
+| 2 | Grid View and actual thumbnails | **PASS** |
+| 3 | Spacebar Quick Look | **PASS** |
+| 4 | Multi-selection | **PASS** |
+| 5 | Mac-to-Android drag and drop | **PASS** |
+| 6 | Copy / Paste | **PASS** |
+| 7 | Create folder, rename and confirmed deletion | **PASS** |
+| 8 | USB disconnect / reconnect | **PASS** |
+| 9 | Dark and Light appearance | **PASS** |
+
+Remaining / retest items in rebuilt `DroidBridge.app` (`PID 23625`) using staged fixtures (`m2a_gui_test/`, `m2b_gui_test/`):
+
+| # | Area | Status |
+|---|---|---|
+| 10 | Android-to-Mac internal drag & drop (single file, multi-file, folder, drop onto `MacReceiveDrop/` folder, List & Grid views + SHA-256 verification) | **NOT TESTED** *(failed in `eb0ab13`; fixed in Prompt 12A — pending user retest)* |
+| 11 | Android-to-external-Finder / Desktop single & multi-file promise drag (+ SHA-256 verification) | **NOT TESTED** *(failed in `eb0ab13`; fixed in Prompt 12A — pending user retest)* |
+| 12 | Transfer queue, progress/speed, cancellation, and `Transfers` history (`Show in Finder`, `Remove`, `Clear History`) | **NOT TESTED** |
 
 ### Baseline SHA-256 Checksums for Staged Fixtures
 Compare downloaded phone copies in `MacReceiveDrop/` or Finder with `shasum -a 256 <downloaded-file>`:
@@ -94,5 +105,5 @@ Inspected `macOS/DroidBridgeApp/build/DroidBridge.app` via `file`, `otool -L`, `
 
 ## 6. Release Readiness & Remaining Limitations
 
-- **USB Release Readiness:** **NOT READY** — Automated (`10/10` Core, `22/22` App), physical MTP probe, and packaging audit are complete, but interactive GUI acceptance checks (`1`–`9` above) and Dark/Light screenshots remain **NOT TESTED** by the user.
+- **USB Release Readiness:** **NOT READY** — Prompt 12A automated tests (`10/10` Core, `24/24` App) and physical MTP probe passed and core navigation/thumbnails/Quick Look/selection/Mac→Android drag/clipboard/file-management/reconnect/themes passed earlier, **but** retest of Android→Mac internal drag, Android→Finder file promises (+ SHA-256 verification), and transfer queue/progress/history remain **NOT TESTED** pending user execution.
 - **Known Limitations:** `~60 s` MediaTek/libmtp native download cancellation timeout (with responsive UI + session recovery); external Finder folder promises intentionally unsupported until GUI-verified (files supported); bundle still links Homebrew `/opt/homebrew/...` until Prompt 13.

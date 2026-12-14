@@ -2,6 +2,7 @@ import AppKit
 import DroidBridgeTransfer
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import DroidBridgeApp
 
 private func makeSolidPNGData(width: Int = 24, height: Int = 24, color: NSColor = .systemGreen) -> Data {
@@ -743,4 +744,206 @@ struct BrowserFeaturesTests {
         #expect(vm.cacheUsageBytes() == 0)
         #expect(!vm.applicationVersionSummary.isEmpty)
     }
+
+    @Test("M3-A AppKit internal drag destination decodes pasteboard payload directly, matches folder targets, and gates hitTest on active drags")
+    @MainActor
+    func appKitDropDestinationAndFolderMarkerRouting() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M3A_Drop_\(UUID().uuidString)", isDirectory: true)
+        let targetSubdir = rawRoot.appendingPathComponent("DropHere", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetSubdir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let session = ThumbnailStubSession()
+        let fileA = RemoteItem(id: RemoteItemID("rA"), storageID: StorageID("s1"), parentID: nil, name: "alpha.png", isDirectory: false, size: 5, mediaKind: .image)
+        let folderB = RemoteItem(id: RemoteItemID("rB"), storageID: StorageID("s1"), parentID: nil, name: "FolderB", isDirectory: true, size: 0, mediaKind: .folder)
+        session.items = [fileA, folderB]
+        session.downloadPayloadByID[fileA.id] = Data("hello".utf8)
+
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: rawRoot.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false
+        )
+        await vm.startup()
+
+        let token = try #require(vm.activeSessionToken)
+        let payload = RemoteDragBatchPayload(sessionToken: token, deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [fileA.id])
+        let draggingItems = vm.finderPromiseCoordinator.makeDraggingItems(
+            for: [fileA],
+            payload: payload,
+            originFrame: NSRect(x: 0, y: 0, width: 40, height: 40)
+        )
+        let provider = try #require(draggingItems.first?.item as? RemoteFilePromiseProvider)
+        #expect(provider.fileType == UTType.png.identifier)
+
+        let pb = NSPasteboard.withUniqueName()
+        #expect(provider.writingOptions(forType: NSPasteboard.PasteboardType(UTType.droidBridgeRemoteBatch.identifier), pasteboard: pb) == [])
+        #expect(pb.writeObjects([provider]))
+        let decoded = RemoteFinderPromiseCoordinator.decodeRemotePayload(from: pb)
+        #expect(decoded == payload)
+
+        // Build real NSWindow hierarchy with LocalDropDestinationNSView + FolderMarkerNSView
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        window.contentView = rootView
+
+        let marker = LocalFolderDropMarkerOverlay.FolderMarkerNSView(frame: NSRect(x: 20, y: 20, width: 120, height: 40))
+        rootView.addSubview(marker)
+        vm.finderPromiseCoordinator.registerFolderMarker(view: marker, url: targetSubdir)
+
+        var droppedPayload: RemoteDragBatchPayload?
+        var droppedFolder: URL?
+        var targetedStates: [(Bool, URL?)] = []
+        let dropDest = LocalRemoteDropOverlay.LocalDropDestinationNSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        dropDest.configure(
+            coordinator: vm.finderPromiseCoordinator,
+            isAllowed: true,
+            onTargetChanged: { targeted, folder in targetedStates.append((targeted, folder)) },
+            onDropPayload: { p, folder in
+                droppedPayload = p
+                droppedFolder = folder
+                return await vm.handleRemoteDropToLocal(payload: p, targetFolderURL: folder)
+            }
+        )
+        rootView.addSubview(dropDest)
+
+        // When no remote drag is active, hitTest returns nil so Mac clicks and .onDrag are untouched
+        #expect(vm.finderPromiseCoordinator.isDraggingRemoteItems == false)
+        #expect(dropDest.hitTest(NSPoint(x: 50, y: 35)) == nil)
+
+        // When remote drag starts, hitTest accepts and folder target resolves at point inside marker
+        vm.finderPromiseCoordinator.beginDragTracking(payload: payload)
+        #expect(dropDest.hitTest(NSPoint(x: 50, y: 35)) === dropDest)
+        #expect(vm.finderPromiseCoordinator.folderURL(atWindowPoint: NSPoint(x: 50, y: 35), in: window) == targetSubdir)
+        #expect(vm.finderPromiseCoordinator.folderURL(atWindowPoint: NSPoint(x: 250, y: 150), in: window) == nil)
+
+        let dragInfo = StubDraggingInfo(pasteboard: pb, location: NSPoint(x: 50, y: 35), destinationWindow: window)
+        #expect(dropDest.draggingEntered(dragInfo) == .copy)
+        #expect(targetedStates.last?.0 == true)
+        #expect(targetedStates.last?.1 == targetSubdir)
+        #expect(dropDest.performDragOperation(dragInfo) == true)
+        #expect(vm.finderPromiseCoordinator.isDraggingRemoteItems == false)
+
+        for _ in 0..<50 where droppedPayload == nil || !FileManager.default.fileExists(atPath: targetSubdir.appendingPathComponent("alpha.png").path) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(droppedPayload == payload)
+        #expect(droppedFolder == targetSubdir)
+        #expect(try Data(contentsOf: targetSubdir.appendingPathComponent("alpha.png")) == Data("hello".utf8))
+    }
+
+    @Test("M3-A External Finder multi-file promise downloads serialize cleanly without overlap")
+    @MainActor
+    func finderMultiFilePromiseSerialization() async throws {
+        @MainActor
+        final class SerialPromiseDelegate: RemoteFinderPromiseDelegate {
+            var inFlight = 0
+            var maxObservedInFlight = 0
+            var writtenURLs: [URL] = []
+
+            func performFinderPromiseDownload(item: RemoteItem, to destinationURL: URL) async throws -> URL {
+                inFlight += 1
+                maxObservedInFlight = max(maxObservedInFlight, inFlight)
+                try await Task.sleep(nanoseconds: 40_000_000)
+                try Data("payload-\(item.name)".utf8).write(to: destinationURL)
+                inFlight -= 1
+                writtenURLs.append(destinationURL)
+                return destinationURL
+            }
+        }
+
+        @MainActor
+        final class CompletionTracker {
+            var err1: Error?
+            var err2: Error?
+            var completedCount = 0
+        }
+
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M3A_MultiFinder_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let delegate = SerialPromiseDelegate()
+        let coordinator = RemoteFinderPromiseCoordinator(handler: delegate)
+        let f1 = RemoteItem(id: RemoteItemID("r1"), storageID: StorageID("s1"), parentID: nil, name: "one.txt", isDirectory: false, size: 11, mediaKind: .document)
+        let f2 = RemoteItem(id: RemoteItemID("r2"), storageID: StorageID("s1"), parentID: nil, name: "two.txt", isDirectory: false, size: 11, mediaKind: .document)
+        let p1 = RemoteFilePromiseProvider(remoteItem: f1, batchPayloadData: Data(), delegate: coordinator)
+        let p2 = RemoteFilePromiseProvider(remoteItem: f2, batchPayloadData: Data(), delegate: coordinator)
+
+        let url1 = rawRoot.appendingPathComponent("one.txt")
+        let url2 = rawRoot.appendingPathComponent("two.txt")
+        let q = coordinator.operationQueue(for: p1)
+        let tracker = CompletionTracker()
+
+        q.addOperation {
+            coordinator.filePromiseProvider(p1, writePromiseTo: url1) { err in
+                Task { @MainActor in
+                    tracker.err1 = err
+                    tracker.completedCount += 1
+                }
+            }
+        }
+        q.addOperation {
+            coordinator.filePromiseProvider(p2, writePromiseTo: url2) { err in
+                Task { @MainActor in
+                    tracker.err2 = err
+                    tracker.completedCount += 1
+                }
+            }
+        }
+
+        for _ in 0..<80 where tracker.completedCount < 2 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(tracker.completedCount == 2)
+        #expect(tracker.err1 == nil)
+        #expect(tracker.err2 == nil)
+        #expect(delegate.maxObservedInFlight == 1)
+        #expect(try String(contentsOf: url1, encoding: .utf8) == "payload-one.txt")
+        #expect(try String(contentsOf: url2, encoding: .utf8) == "payload-two.txt")
+    }
+}
+
+@MainActor
+private final class StubDraggingInfo: NSObject, @MainActor NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingLocation: NSPoint
+    let draggingDestinationWindow: NSWindow?
+
+    init(pasteboard: NSPasteboard, location: NSPoint, destinationWindow: NSWindow?) {
+        self.draggingPasteboard = pasteboard
+        self.draggingLocation = location
+        self.draggingDestinationWindow = destinationWindow
+    }
+
+    var draggingSourceOperationMask: NSDragOperation { .copy }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingSource: Any? { nil }
+    var draggingFormation: NSDraggingFormation {
+        get { .default }
+        set {}
+    }
+    var animatesToDestination: Bool {
+        get { false }
+        set {}
+    }
+    var numberOfValidItemsForDrop: Int {
+        get { 1 }
+        set {}
+    }
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+    var draggedImage: NSImage? { nil }
+    var draggedImageLocation: NSPoint { draggingLocation }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions = [],
+        for view: NSView?,
+        classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }

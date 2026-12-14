@@ -530,16 +530,24 @@ private struct LocalMacPane: View {
                             )
                             .padding(2)
                     )
-                    .onDrop(
-                        of: [.droidBridgeRemoteBatch],
-                        delegate: LocalPaneDropDelegate(
-                            targetFolderURL: nil,
+                    .overlay(
+                        LocalRemoteDropOverlay(
+                            coordinator: viewModel.finderPromiseCoordinator,
                             isAllowed: isDropAllowed,
-                            onTargetChanged: { targeted in
-                                isPaneDropTargeted = targeted
+                            onTargetChanged: { isTargeted, hoveredFolderURL in
+                                if !isTargeted {
+                                    isPaneDropTargeted = false
+                                    targetedFolderID = nil
+                                } else if let hoveredFolderURL {
+                                    isPaneDropTargeted = true
+                                    targetedFolderID = hoveredFolderURL.standardizedFileURL.resolvingSymlinksInPath()
+                                } else {
+                                    isPaneDropTargeted = true
+                                    targetedFolderID = nil
+                                }
                             },
-                            onDropPayload: { payload in
-                                await viewModel.handleRemoteDropToLocal(payload: payload, targetFolderURL: nil)
+                            onDropPayload: { payload, targetFolderURL in
+                                await viewModel.handleRemoteDropToLocal(payload: payload, targetFolderURL: targetFolderURL)
                             }
                         )
                     )
@@ -754,27 +762,14 @@ private struct LocalMacPane: View {
             let urls = viewModel.localDragURLs(startingFrom: item)
             return makeLocalDragItemProvider(for: urls)
         }
-        .onDrop(
-            of: [.droidBridgeRemoteBatch],
-            delegate: LocalPaneDropDelegate(
-                targetFolderURL: item.isDirectory ? item.url : nil,
-                isAllowed: isDropAllowed && item.isDirectory,
-                onTargetChanged: { targeted in
-                    guard item.isDirectory else { return }
-                    if targeted {
-                        targetedFolderID = item.id
-                    } else if targetedFolderID == item.id {
-                        targetedFolderID = nil
-                    }
-                },
-                onDropPayload: { payload in
-                    await viewModel.handleRemoteDropToLocal(
-                        payload: payload,
-                        targetFolderURL: item.isDirectory ? item.url : nil
-                    )
-                }
-            )
-        )
+        .background {
+            if item.isDirectory {
+                LocalFolderDropMarkerOverlay(
+                    coordinator: viewModel.finderPromiseCoordinator,
+                    folderURL: item.url
+                )
+            }
+        }
     }
 
     private func chooseFolder() {
@@ -1183,17 +1178,21 @@ private struct RemoteAndroidPane: View {
                         viewModel.previewRemoteItem(item)
                     }
                 },
-                onStartDrag: { nsView, event in
-                    viewModel.focusedPane = .android
+                onStartDrag: { nsView, event, downPoint in
                     guard let payload = viewModel.remoteDragPayload(startingFrom: item) else { return }
                     let draggedItems = viewModel.remoteDragItems(startingFrom: item)
+                    let origin = NSRect(x: downPoint.x - 20, y: downPoint.y - 20, width: 40, height: 40)
                     let draggingItems = viewModel.finderPromiseCoordinator.makeDraggingItems(
                         for: draggedItems,
                         payload: payload,
-                        originFrame: NSRect(x: 12, y: 12, width: 40, height: 40)
+                        originFrame: origin
                     )
                     guard !draggingItems.isEmpty else { return }
+                    viewModel.finderPromiseCoordinator.beginDragTracking(payload: payload)
                     nsView.beginDraggingSession(with: draggingItems, event: event, source: viewModel.finderPromiseCoordinator)
+                    if viewModel.focusedPane != .android {
+                        viewModel.focusedPane = .android
+                    }
                 }
             )
         )
@@ -1871,19 +1870,6 @@ private func makeLocalDragItemProvider(for urls: [URL]) -> NSItemProvider {
     return provider
 }
 
-private func makeRemoteDragItemProvider(for payload: RemoteDragBatchPayload) -> NSItemProvider {
-    let provider = NSItemProvider()
-    let data = (try? JSONEncoder().encode(payload)) ?? Data()
-    provider.registerDataRepresentation(
-        forTypeIdentifier: UTType.droidBridgeRemoteBatch.identifier,
-        visibility: .ownProcess
-    ) { completion in
-        completion(data, nil)
-        return nil
-    }
-    return provider
-}
-
 @MainActor
 private func loadLocalDropURLs(from info: DropInfo) async -> [URL] {
     let batchProviders = info.itemProviders(for: [.droidBridgeLocalBatch])
@@ -1901,26 +1887,6 @@ private func loadLocalDropURLs(from info: DropInfo) async -> [URL] {
         }
     }
     return collected
-}
-
-@MainActor
-private func loadRemoteDropPayload(from info: DropInfo) async -> RemoteDragBatchPayload? {
-    let providers = info.itemProviders(for: [.droidBridgeRemoteBatch])
-    guard let first = providers.first else { return nil }
-    if let data = await loadDataRepresentation(from: first, typeIdentifier: UTType.droidBridgeRemoteBatch.identifier),
-       let parsed = try? JSONDecoder().decode(RemoteDragBatchPayload.self, from: data) {
-        return parsed
-    }
-    return await withCheckedContinuation { continuation in
-        first.loadItem(forTypeIdentifier: UTType.droidBridgeRemoteBatch.identifier, options: nil) { item, _ in
-            if let data = item as? Data,
-               let parsed = try? JSONDecoder().decode(RemoteDragBatchPayload.self, from: data) {
-                continuation.resume(returning: parsed)
-            } else {
-                continuation.resume(returning: nil)
-            }
-        }
-    }
 }
 
 @MainActor
@@ -1983,41 +1949,6 @@ private struct RemotePaneDropDelegate: DropDelegate {
             let urls = await loadLocalDropURLs(from: info)
             guard !urls.isEmpty else { return }
             _ = await onDropURLs(urls)
-        }
-        return true
-    }
-}
-
-private struct LocalPaneDropDelegate: DropDelegate {
-    let targetFolderURL: URL?
-    let isAllowed: Bool
-    let onTargetChanged: @MainActor (Bool) -> Void
-    let onDropPayload: @MainActor (RemoteDragBatchPayload) async -> Bool
-
-    func validateDrop(info: DropInfo) -> Bool {
-        guard isAllowed else { return false }
-        return info.hasItemsConforming(to: [.droidBridgeRemoteBatch])
-    }
-
-    func dropEntered(info: DropInfo) {
-        let valid = validateDrop(info: info)
-        Task { @MainActor in onTargetChanged(valid) }
-    }
-
-    func dropExited(info: DropInfo) {
-        Task { @MainActor in onTargetChanged(false) }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: validateDrop(info: info) ? .copy : .forbidden)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        Task { @MainActor in onTargetChanged(false) }
-        guard validateDrop(info: info) else { return false }
-        Task { @MainActor in
-            guard let payload = await loadRemoteDropPayload(from: info) else { return }
-            _ = await onDropPayload(payload)
         }
         return true
     }
