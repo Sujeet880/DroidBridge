@@ -25,7 +25,11 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
-                .linkedFramework("IOKit")
+                .linkedFramework("IOKit"),
+                .linkedFramework("QuickLookUI"),
+                .linkedFramework("QuickLookThumbnailing"),
+                .linkedFramework("ImageIO"),
+                .linkedFramework("UniformTypeIdentifiers")
             ]
         ),
         .testTarget(

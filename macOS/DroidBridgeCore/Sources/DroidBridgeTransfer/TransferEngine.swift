@@ -16,6 +16,7 @@ public protocol DeviceSession: Sendable {
     func createFolder(named name: String, in storageID: StorageID, parent: RemoteItemID?) async throws -> RemoteItem
     func rename(itemID: RemoteItemID, to newName: String) async throws -> RemoteItem
     func delete(itemID: RemoteItemID) async throws
+    func fetchThumbnailData(for itemID: RemoteItemID) async throws -> Data?
 
     func downloadFile(
         itemID: RemoteItemID,
@@ -37,6 +38,10 @@ public protocol DeviceSession: Sendable {
 }
 
 public extension DeviceSession {
+    func fetchThumbnailData(for itemID: RemoteItemID) async throws -> Data? {
+        nil
+    }
+
     func downloadFile(
         itemID: RemoteItemID,
         to localURL: URL,

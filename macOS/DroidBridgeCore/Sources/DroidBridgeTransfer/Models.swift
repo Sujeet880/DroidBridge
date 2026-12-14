@@ -51,6 +51,7 @@ public struct TransferCapabilities: Equatable, Sendable, Codable {
     public let supportsPartialObjectWrite: Bool
     public let supportsMoveObject: Bool
     public let supportsCopyObject: Bool
+    public let canFetchThumbnails: Bool
 
     public init(
         canListStorages: Bool = true,
@@ -67,7 +68,8 @@ public struct TransferCapabilities: Equatable, Sendable, Codable {
         supportsPartialObjectRead: Bool = false,
         supportsPartialObjectWrite: Bool = false,
         supportsMoveObject: Bool = false,
-        supportsCopyObject: Bool = false
+        supportsCopyObject: Bool = false,
+        canFetchThumbnails: Bool = false
     ) {
         self.canListStorages = canListStorages
         self.canListDirectory = canListDirectory
@@ -84,6 +86,7 @@ public struct TransferCapabilities: Equatable, Sendable, Codable {
         self.supportsPartialObjectWrite = supportsPartialObjectWrite
         self.supportsMoveObject = supportsMoveObject
         self.supportsCopyObject = supportsCopyObject
+        self.canFetchThumbnails = canFetchThumbnails
     }
 }
 
@@ -140,6 +143,15 @@ public struct StorageInfo: Equatable, Sendable, Codable {
     }
 }
 
+public enum RemoteMediaKind: String, Equatable, Sendable, Codable {
+    case folder
+    case image
+    case video
+    case audio
+    case document
+    case other
+}
+
 public struct RemoteItem: Equatable, Sendable, Codable {
     public let id: RemoteItemID
     public let storageID: StorageID
@@ -148,6 +160,7 @@ public struct RemoteItem: Equatable, Sendable, Codable {
     public let isDirectory: Bool
     public let size: UInt64
     public let modifiedAt: Date?
+    public let mediaKind: RemoteMediaKind
 
     public init(
         id: RemoteItemID,
@@ -156,7 +169,8 @@ public struct RemoteItem: Equatable, Sendable, Codable {
         name: String,
         isDirectory: Bool,
         size: UInt64,
-        modifiedAt: Date? = nil
+        modifiedAt: Date? = nil,
+        mediaKind: RemoteMediaKind? = nil
     ) {
         self.id = id
         self.storageID = storageID
@@ -165,6 +179,7 @@ public struct RemoteItem: Equatable, Sendable, Codable {
         self.isDirectory = isDirectory
         self.size = size
         self.modifiedAt = modifiedAt
+        self.mediaKind = mediaKind ?? (isDirectory ? .folder : .other)
     }
 }
 

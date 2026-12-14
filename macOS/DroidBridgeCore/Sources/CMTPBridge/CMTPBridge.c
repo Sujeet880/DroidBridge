@@ -482,6 +482,31 @@ void db_mtp_free_storages(db_mtp_storage_info_t *storages, int count) {
     free(storages);
 }
 
+static db_mtp_item_kind_t map_libmtp_kind(LIBMTP_filetype_t filetype) {
+    if (filetype == LIBMTP_FILETYPE_FOLDER) {
+        return DB_MTP_KIND_FOLDER;
+    }
+    if (LIBMTP_FILETYPE_IS_IMAGE(filetype)) {
+        return DB_MTP_KIND_IMAGE;
+    }
+    if (LIBMTP_FILETYPE_IS_VIDEO(filetype) || LIBMTP_FILETYPE_IS_AUDIOVIDEO(filetype)) {
+        return DB_MTP_KIND_VIDEO;
+    }
+    if (LIBMTP_FILETYPE_IS_AUDIO(filetype)) {
+        return DB_MTP_KIND_AUDIO;
+    }
+    if (filetype == LIBMTP_FILETYPE_TEXT ||
+        filetype == LIBMTP_FILETYPE_HTML ||
+        filetype == LIBMTP_FILETYPE_XML ||
+        filetype == LIBMTP_FILETYPE_DOC ||
+        filetype == LIBMTP_FILETYPE_XLS ||
+        filetype == LIBMTP_FILETYPE_PPT ||
+        filetype == LIBMTP_FILETYPE_MHT) {
+        return DB_MTP_KIND_DOCUMENT;
+    }
+    return DB_MTP_KIND_UNKNOWN;
+}
+
 static void copy_file_struct(const LIBMTP_file_t *src, db_mtp_item_info_t *dst) {
     dst->item_id = src->item_id;
     dst->parent_id = src->parent_id;
@@ -490,6 +515,7 @@ static void copy_file_struct(const LIBMTP_file_t *src, db_mtp_item_info_t *dst) 
     dst->filesize = src->filesize;
     dst->modification_date = (int64_t)src->modificationdate;
     dst->is_directory = (src->filetype == LIBMTP_FILETYPE_FOLDER);
+    dst->kind = map_libmtp_kind(src->filetype);
 }
 
 db_mtp_status_t db_mtp_list_items(
@@ -873,6 +899,107 @@ db_mtp_status_t db_mtp_upload_file(
 
     *out_item_id = created_id;
     return DB_MTP_OK;
+}
+
+db_mtp_status_t db_mtp_get_thumbnail(
+    db_mtp_session_t *session,
+    uint32_t item_id,
+    uint8_t **out_data,
+    size_t *out_size,
+    bool *out_used_representative_sample,
+    char **out_error_msg
+) {
+    if (session == NULL || session->device == NULL || out_data == NULL || out_size == NULL) {
+        if (out_error_msg != NULL) {
+            *out_error_msg = strdup("Invalid session or arguments for get_thumbnail");
+        }
+        return DB_MTP_ERR_INVALID_ARG;
+    }
+
+    *out_data = NULL;
+    *out_size = 0;
+    if (out_used_representative_sample != NULL) {
+        *out_used_representative_sample = false;
+    }
+    if (out_error_msg != NULL) {
+        *out_error_msg = NULL;
+    }
+
+    LIBMTP_Clear_Errorstack(session->device);
+    unsigned char *thumb_data = NULL;
+    unsigned int thumb_size = 0;
+    int rc = LIBMTP_Get_Thumbnail(session->device, item_id, &thumb_data, &thumb_size);
+    if (rc == 0 && thumb_data != NULL && thumb_size > 0) {
+        uint8_t *copy = (uint8_t *)malloc((size_t)thumb_size);
+        if (copy == NULL) {
+            free(thumb_data);
+            return DB_MTP_ERR_GENERAL;
+        }
+        memcpy(copy, thumb_data, (size_t)thumb_size);
+        free(thumb_data);
+        *out_data = copy;
+        *out_size = (size_t)thumb_size;
+        return DB_MTP_OK;
+    }
+    if (thumb_data != NULL) {
+        free(thumb_data);
+        thumb_data = NULL;
+    }
+
+    // Check if Get_Thumbnail failed due to physical disconnect before trying fallback
+    char *tmp_err = NULL;
+    db_mtp_status_t err_status = extract_session_error(session, DB_MTP_ERR_PTP, "LIBMTP_Get_Thumbnail failed", &tmp_err);
+    if (err_status == DB_MTP_ERR_USB_DISCONNECTED || err_status == DB_MTP_ERR_NO_DEVICE) {
+        if (out_error_msg != NULL) {
+            *out_error_msg = tmp_err;
+        } else {
+            free(tmp_err);
+        }
+        return err_status;
+    }
+    free(tmp_err);
+    tmp_err = NULL;
+
+    // Fallback to LIBMTP_Get_Representative_Sample
+    LIBMTP_Clear_Errorstack(session->device);
+    LIBMTP_filesampledata_t *sample = LIBMTP_new_filesampledata_t();
+    if (sample != NULL) {
+        int sample_rc = LIBMTP_Get_Representative_Sample(session->device, item_id, sample);
+        if (sample_rc == 0 && sample->data != NULL && sample->size > 0) {
+            uint8_t *copy = (uint8_t *)malloc((size_t)sample->size);
+            if (copy == NULL) {
+                LIBMTP_destroy_filesampledata_t(sample);
+                return DB_MTP_ERR_GENERAL;
+            }
+            memcpy(copy, sample->data, (size_t)sample->size);
+            *out_data = copy;
+            *out_size = (size_t)sample->size;
+            if (out_used_representative_sample != NULL) {
+                *out_used_representative_sample = true;
+            }
+            LIBMTP_destroy_filesampledata_t(sample);
+            return DB_MTP_OK;
+        }
+        LIBMTP_destroy_filesampledata_t(sample);
+
+        err_status = extract_session_error(session, DB_MTP_ERR_PTP, "LIBMTP_Get_Representative_Sample failed", &tmp_err);
+        if (err_status == DB_MTP_ERR_USB_DISCONNECTED || err_status == DB_MTP_ERR_NO_DEVICE) {
+            if (out_error_msg != NULL) {
+                *out_error_msg = tmp_err;
+            } else {
+                free(tmp_err);
+            }
+            return err_status;
+        }
+        free(tmp_err);
+    }
+
+    LIBMTP_Clear_Errorstack(session->device);
+    return DB_MTP_OK;
+}
+
+void db_mtp_free_bytes(uint8_t *bytes) {
+    free(bytes);
 }
 
 void db_mtp_free_string(char *str) {

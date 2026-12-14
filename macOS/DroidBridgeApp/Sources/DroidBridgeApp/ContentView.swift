@@ -5,16 +5,50 @@ import UniformTypeIdentifiers
 
 public struct ContentView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var quickLook: QuickLookCoordinator
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingSettingsSheet = false
     @State private var showingMacSidebar = true
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
+        self._quickLook = ObservedObject(wrappedValue: viewModel.quickLook)
     }
 
     private var palette: DroidBridgePalette {
         DroidBridgePalette.forColorScheme(colorScheme)
+    }
+
+    private var unsupportedMetadataBinding: Binding<PreviewMetadata?> {
+        Binding(
+            get: {
+                if case .unsupported(let metadata) = quickLook.preparationState {
+                    return metadata
+                }
+                return nil
+            },
+            set: { newValue in
+                if newValue == nil {
+                    quickLook.dismissNotice()
+                }
+            }
+        )
+    }
+
+    private var largePreviewConfirmationBinding: Binding<RemoteItem?> {
+        Binding(
+            get: {
+                if case .needsConfirmation(let item) = quickLook.preparationState {
+                    return item
+                }
+                return nil
+            },
+            set: { newValue in
+                if newValue == nil {
+                    quickLook.dismissNotice()
+                }
+            }
+        )
     }
 
     public var body: some View {
@@ -31,11 +65,18 @@ public struct ContentView: View {
 
             HSplitView {
                 LocalMacPane(viewModel: viewModel, showingSidebar: showingMacSidebar)
-                    .frame(minWidth: showingMacSidebar ? 430 : 320, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: showingMacSidebar ? 450 : 340, maxWidth: .infinity, maxHeight: .infinity)
                 RemoteAndroidPane(viewModel: viewModel)
-                    .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(palette.background)
+
+            if shouldShowPreviewBar {
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(height: 1)
+                PreviewPreparationBar(quickLook: quickLook)
+            }
 
             if viewModel.transferPresentation != nil || viewModel.lastCompletedNotice != nil || viewModel.needsRecovery {
                 Rectangle()
@@ -44,11 +85,20 @@ public struct ContentView: View {
                 TransferFooterBar(viewModel: viewModel)
             }
         }
-        .frame(minWidth: 920, minHeight: 580)
+        .background(
+            QuickLookResponderAnchor(coordinator: quickLook)
+                .frame(width: 0, height: 0)
+        )
+        .frame(minWidth: 960, minHeight: 600)
         .background(palette.background)
         .tint(palette.primaryAccent)
         .environment(\.dbPalette, palette)
         .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        .onAppear {
+            quickLook.installKeyboardMonitor {
+                viewModel.previewFocusedSelection()
+            }
+        }
         .onChange(of: viewModel.appearancePreference) { _, _ in
             viewModel.applyAppearanceToWindows()
         }
@@ -57,10 +107,48 @@ public struct ContentView: View {
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
+        .sheet(item: unsupportedMetadataBinding) { metadata in
+            UnsupportedPreviewSheet(metadata: metadata) {
+                quickLook.dismissNotice()
+            }
+            .environment(\.dbPalette, palette)
+            .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .alert(
+            "Download Preview from Phone?",
+            isPresented: Binding(
+                get: { largePreviewConfirmationBinding.wrappedValue != nil },
+                set: { if !$0 { quickLook.dismissNotice() } }
+            ),
+            presenting: largePreviewConfirmationBinding.wrappedValue
+        ) { item in
+            Button("Download & Preview") {
+                viewModel.previewRemoteItem(item, allowLargeDownload: true)
+            }
+            Button("Cancel", role: .cancel) {
+                quickLook.dismissNotice()
+            }
+        } message: { item in
+            let sizeText = ByteCountFormatter.string(fromByteCount: Int64(clamping: item.size), countStyle: .file)
+            Text("\"\(item.name)\" is \(sizeText). DroidBridge will download a temporary copy to preview it without modifying your files.")
+        }
         .task {
             await viewModel.startup()
         }
     }
+
+    private var shouldShowPreviewBar: Bool {
+        switch quickLook.preparationState {
+        case .preparing, .failed:
+            return true
+        case .idle, .needsConfirmation, .unsupported:
+            return false
+        }
+    }
+}
+
+extension PreviewMetadata: Identifiable {
+    public var id: String { "\(sourceDescription):\(name):\(sizeBytes)" }
 }
 
 // MARK: - Top Header
@@ -97,6 +185,16 @@ private struct TopActionHeader: View {
             Spacer(minLength: DroidBridgeSpacing.md)
 
             HStack(spacing: DroidBridgeSpacing.xs) {
+                Button {
+                    viewModel.previewFocusedSelection()
+                } label: {
+                    Label("Preview", systemImage: "eye")
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .disabled(!viewModel.canPreviewFocusedSelection)
+                .help("Quick Look selected file (Space)")
+                .accessibilityLabel("Quick Look Preview")
+
                 Button {
                     Task { await viewModel.uploadSelectedLocalItems() }
                 } label: {
@@ -205,10 +303,17 @@ private struct DeviceConnectionHeaderBadge: View {
 
 private struct LocalMacPane: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var thumbnailService: ThumbnailService
     let showingSidebar: Bool
     @Environment(\.dbPalette) private var palette
     @State private var isPaneDropTargeted = false
     @State private var targetedFolderID: URL?
+
+    init(viewModel: AppViewModel, showingSidebar: Bool) {
+        self.viewModel = viewModel
+        self._thumbnailService = ObservedObject(wrappedValue: viewModel.thumbnailService)
+        self.showingSidebar = showingSidebar
+    }
 
     private var isDropAllowed: Bool {
         viewModel.connectionStatus.isReady && !viewModel.transferPhase.isActive
@@ -228,6 +333,10 @@ private struct LocalMacPane: View {
                     title: "Mac",
                     isFocused: viewModel.focusedPane == .mac,
                     selectionCount: viewModel.localSelection.count,
+                    viewMode: Binding(
+                        get: { viewModel.localViewMode },
+                        set: { viewModel.setLocalViewMode($0) }
+                    ),
                     canGoBack: viewModel.canGoLocalBack,
                     canGoForward: viewModel.canGoLocalForward,
                     canGoUp: viewModel.canGoLocalUp,
@@ -239,7 +348,7 @@ private struct LocalMacPane: View {
                     onHome: { Task { await viewModel.navigateLocalHome() } },
                     onRefresh: { Task { await viewModel.refreshLocal() } },
                     extraControl: AnyView(
-                        Button("Choose Folder…") {
+                        Button("Choose…") {
                             chooseFolder()
                         }
                         .buttonStyle(DroidBridgeSecondaryButtonStyle())
@@ -258,6 +367,23 @@ private struct LocalMacPane: View {
                 ) { segment in
                     Task { await viewModel.navigateLocal(to: segment.url) }
                 }
+
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(height: 1)
+
+                PaneSearchFilterSortBar(
+                    searchQuery: $viewModel.localSearchQuery,
+                    filter: $viewModel.localFilter,
+                    sort: $viewModel.localSort,
+                    viewMode: viewModel.localViewMode,
+                    gridTileSize: Binding(
+                        get: { viewModel.gridTileSize },
+                        set: { viewModel.setGridTileSize($0) }
+                    ),
+                    displayedCount: viewModel.displayedLocalItems.count,
+                    totalCount: viewModel.localItems.count
+                )
 
                 Rectangle()
                     .fill(palette.border)
@@ -297,6 +423,7 @@ private struct LocalMacPane: View {
 
     @ViewBuilder
     private var macContentBody: some View {
+        let items = viewModel.displayedLocalItems
         if let err = viewModel.localErrorMessage {
             PaneNoticeView(
                 icon: viewModel.isLocalPermissionDenied ? "lock.shield" : "exclamationmark.triangle",
@@ -324,80 +451,144 @@ private struct LocalMacPane: View {
                 title: "Empty Folder",
                 message: isDropAllowed ? "This folder is empty. Drop phone files here to save them." : "This folder has no visible files."
             )
+        } else if items.isEmpty {
+            PaneNoticeView(
+                icon: "magnifyingglass",
+                tone: .neutral,
+                title: "No Matching Items",
+                message: "No files or folders match your current search or filter.",
+                actionTitle: "Clear Search & Filter",
+                action: {
+                    viewModel.localSearchQuery = ""
+                    viewModel.localFilter = .all
+                }
+            )
         } else {
             ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(viewModel.localItems) { item in
-                        let isSelected = viewModel.localSelection.selectedIDs.contains(item.id)
-                        let isFolderTarget = item.isDirectory && targetedFolderID == item.id
-
-                        SelectableBrowserRow(
-                            name: item.name,
-                            isDirectory: item.isDirectory,
-                            size: item.size,
-                            isSelected: isSelected,
-                            isDropTargeted: isFolderTarget
-                        )
-                        .onTapGesture(count: 2) {
-                            viewModel.focusedPane = .mac
-                            if item.isDirectory {
-                                Task { await viewModel.openLocalItem(item) }
-                            }
+                if viewModel.localViewMode == .grid {
+                    let tileSize = CGFloat(viewModel.gridTileSize)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: tileSize, maximum: tileSize + 24), spacing: DroidBridgeSpacing.sm)],
+                        spacing: DroidBridgeSpacing.sm
+                    ) {
+                        ForEach(items) { item in
+                            localItemView(item, isGrid: true, tileWidth: tileSize)
                         }
-                        .onTapGesture {
-                            let flags = NSEvent.modifierFlags
-                            viewModel.handleLocalRowClick(
-                                item,
-                                commandPressed: flags.contains(.command),
-                                shiftPressed: flags.contains(.shift)
-                            )
-                        }
-                        .contextMenu {
-                            if item.isDirectory {
-                                Button("Open Folder") {
-                                    Task { await viewModel.openLocalItem(item) }
-                                }
-                            }
-                            Button("Send to Phone") {
-                                if !isSelected {
-                                    viewModel.handleLocalRowClick(item, commandPressed: false, shiftPressed: false)
-                                }
-                                Task { await viewModel.uploadSelectedLocalItems() }
-                            }
-                            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
-                        }
-                        .onDrag {
-                            viewModel.focusedPane = .mac
-                            let urls = viewModel.localDragURLs(startingFrom: item)
-                            return makeLocalDragItemProvider(for: urls)
-                        }
-                        .onDrop(
-                            of: [.droidBridgeRemoteBatch],
-                            delegate: LocalPaneDropDelegate(
-                                targetFolderURL: item.isDirectory ? item.url : nil,
-                                isAllowed: isDropAllowed && item.isDirectory,
-                                onTargetChanged: { targeted in
-                                    guard item.isDirectory else { return }
-                                    if targeted {
-                                        targetedFolderID = item.id
-                                    } else if targetedFolderID == item.id {
-                                        targetedFolderID = nil
-                                    }
-                                },
-                                onDropPayload: { payload in
-                                    await viewModel.handleRemoteDropToLocal(
-                                        payload: payload,
-                                        targetFolderURL: item.isDirectory ? item.url : nil
-                                    )
-                                }
-                            )
-                        )
                     }
+                    .padding(DroidBridgeSpacing.sm)
+                } else {
+                    LazyVStack(spacing: 2) {
+                        ForEach(items) { item in
+                            localItemView(item, isGrid: false, tileWidth: 0)
+                        }
+                    }
+                    .padding(DroidBridgeSpacing.xs)
                 }
-                .padding(DroidBridgeSpacing.xs)
             }
             .background(isPaneDropTargeted && targetedFolderID == nil ? palette.selectedSurface.opacity(0.35) : palette.surface)
         }
+    }
+
+    @ViewBuilder
+    private func localItemView(_ item: LocalFileItem, isGrid: Bool, tileWidth: CGFloat) -> some View {
+        let isSelected = viewModel.localSelection.selectedIDs.contains(item.id)
+        let isFolderTarget = item.isDirectory && targetedFolderID == item.id
+        let thumb = viewModel.localThumbnailImage(for: item)
+        let fallbackIcon = sfSymbol(forCategory: FileTypeClassifier.category(for: item), isDirectory: item.isDirectory)
+
+        Group {
+            if isGrid {
+                SelectableGridTile(
+                    name: item.name,
+                    isDirectory: item.isDirectory,
+                    size: item.size,
+                    modifiedAt: item.modifiedAt,
+                    thumbnail: thumb,
+                    fallbackSymbol: fallbackIcon,
+                    tileWidth: tileWidth,
+                    isSelected: isSelected,
+                    isDropTargeted: isFolderTarget
+                )
+            } else {
+                SelectableBrowserRow(
+                    name: item.name,
+                    isDirectory: item.isDirectory,
+                    size: item.size,
+                    modifiedAt: item.modifiedAt,
+                    thumbnail: thumb,
+                    fallbackSymbol: fallbackIcon,
+                    isSelected: isSelected,
+                    isDropTargeted: isFolderTarget
+                )
+            }
+        }
+        .onAppear {
+            if !item.isDirectory {
+                viewModel.requestLocalThumbnail(for: item)
+            }
+        }
+        .onTapGesture(count: 2) {
+            viewModel.focusedPane = .mac
+            if item.isDirectory {
+                Task { await viewModel.openLocalItem(item) }
+            } else {
+                viewModel.handleLocalRowClick(item, commandPressed: false, shiftPressed: false)
+                viewModel.previewLocalItem(item)
+            }
+        }
+        .onTapGesture {
+            let flags = NSEvent.modifierFlags
+            viewModel.handleLocalRowClick(
+                item,
+                commandPressed: flags.contains(.command),
+                shiftPressed: flags.contains(.shift)
+            )
+        }
+        .contextMenu {
+            if item.isDirectory {
+                Button("Open Folder") {
+                    Task { await viewModel.openLocalItem(item) }
+                }
+            } else {
+                Button("Quick Look") {
+                    viewModel.handleLocalRowClick(item, commandPressed: false, shiftPressed: false)
+                    viewModel.previewLocalItem(item)
+                }
+            }
+            Button("Send to Phone") {
+                if !isSelected {
+                    viewModel.handleLocalRowClick(item, commandPressed: false, shiftPressed: false)
+                }
+                Task { await viewModel.uploadSelectedLocalItems() }
+            }
+            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+        }
+        .onDrag {
+            viewModel.focusedPane = .mac
+            let urls = viewModel.localDragURLs(startingFrom: item)
+            return makeLocalDragItemProvider(for: urls)
+        }
+        .onDrop(
+            of: [.droidBridgeRemoteBatch],
+            delegate: LocalPaneDropDelegate(
+                targetFolderURL: item.isDirectory ? item.url : nil,
+                isAllowed: isDropAllowed && item.isDirectory,
+                onTargetChanged: { targeted in
+                    guard item.isDirectory else { return }
+                    if targeted {
+                        targetedFolderID = item.id
+                    } else if targetedFolderID == item.id {
+                        targetedFolderID = nil
+                    }
+                },
+                onDropPayload: { payload in
+                    await viewModel.handleRemoteDropToLocal(
+                        payload: payload,
+                        targetFolderURL: item.isDirectory ? item.url : nil
+                    )
+                }
+            )
+        )
     }
 
     private func chooseFolder() {
@@ -462,7 +653,7 @@ private struct MacLocationsSidebar: View {
             .padding(.horizontal, DroidBridgeSpacing.sm)
             .padding(.vertical, DroidBridgeSpacing.xs)
         }
-        .frame(width: 158)
+        .frame(width: 152)
         .background(palette.navigationSurface)
     }
 }
@@ -519,9 +710,15 @@ private struct SidebarGroupView: View {
 
 private struct RemoteAndroidPane: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var thumbnailService: ThumbnailService
     @Environment(\.dbPalette) private var palette
     @State private var isPaneDropTargeted = false
     @State private var targetedFolderID: RemoteItemID?
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self._thumbnailService = ObservedObject(wrappedValue: viewModel.thumbnailService)
+    }
 
     private var isDropAllowed: Bool {
         viewModel.connectionStatus.isReady &&
@@ -545,6 +742,10 @@ private struct RemoteAndroidPane: View {
                 subtitle: storageCaption,
                 isFocused: viewModel.focusedPane == .android,
                 selectionCount: viewModel.remoteSelection.count,
+                viewMode: Binding(
+                    get: { viewModel.remoteViewMode },
+                    set: { viewModel.setRemoteViewMode($0) }
+                ),
                 canGoBack: viewModel.canGoRemoteBack,
                 canGoForward: viewModel.canGoRemoteForward,
                 canGoUp: viewModel.canGoRemoteUp,
@@ -566,6 +767,25 @@ private struct RemoteAndroidPane: View {
                 RemoteBreadcrumbBar(segments: viewModel.remoteBreadcrumbs) { segment in
                     Task { await viewModel.navigateRemote(toBreadcrumbIndex: segment.index) }
                 }
+
+                Rectangle()
+                    .fill(palette.border)
+                    .frame(height: 1)
+            }
+
+            if viewModel.connectionStatus.isReady {
+                PaneSearchFilterSortBar(
+                    searchQuery: $viewModel.remoteSearchQuery,
+                    filter: $viewModel.remoteFilter,
+                    sort: $viewModel.remoteSort,
+                    viewMode: viewModel.remoteViewMode,
+                    gridTileSize: Binding(
+                        get: { viewModel.gridTileSize },
+                        set: { viewModel.setGridTileSize($0) }
+                    ),
+                    displayedCount: viewModel.displayedRemoteItems.count,
+                    totalCount: viewModel.remoteItems.count
+                )
 
                 Rectangle()
                     .fill(palette.border)
@@ -605,6 +825,7 @@ private struct RemoteAndroidPane: View {
 
     @ViewBuilder
     private var remoteContentBody: some View {
+        let items = viewModel.displayedRemoteItems
         if viewModel.needsRecovery {
             PaneNoticeView(
                 icon: "arrow.triangle.2.circlepath",
@@ -664,82 +885,146 @@ private struct RemoteAndroidPane: View {
                     ? "This folder on your phone is empty. Drop Mac or Finder files here to send them."
                     : "This folder on your phone is empty."
             )
+        } else if items.isEmpty {
+            PaneNoticeView(
+                icon: "magnifyingglass",
+                tone: .neutral,
+                title: "No Matching Items",
+                message: "No files or folders match your current search or filter.",
+                actionTitle: "Clear Search & Filter",
+                action: {
+                    viewModel.remoteSearchQuery = ""
+                    viewModel.remoteFilter = .all
+                }
+            )
         } else {
             ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(viewModel.remoteItems, id: \.id) { item in
-                        let isSelected = viewModel.remoteSelection.selectedIDs.contains(item.id)
-                        let isFolderTarget = item.isDirectory && targetedFolderID == item.id
-
-                        SelectableBrowserRow(
-                            name: item.name,
-                            isDirectory: item.isDirectory,
-                            size: item.size,
-                            isSelected: isSelected,
-                            isDropTargeted: isFolderTarget
-                        )
-                        .onTapGesture(count: 2) {
-                            viewModel.focusedPane = .android
-                            if item.isDirectory {
-                                Task { await viewModel.openRemoteItem(item) }
-                            }
+                if viewModel.remoteViewMode == .grid {
+                    let tileSize = CGFloat(viewModel.gridTileSize)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: tileSize, maximum: tileSize + 24), spacing: DroidBridgeSpacing.sm)],
+                        spacing: DroidBridgeSpacing.sm
+                    ) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            remoteItemView(item, index: index, isGrid: true, tileWidth: tileSize)
                         }
-                        .onTapGesture {
-                            let flags = NSEvent.modifierFlags
-                            viewModel.handleRemoteRowClick(
-                                item,
-                                commandPressed: flags.contains(.command),
-                                shiftPressed: flags.contains(.shift)
-                            )
-                        }
-                        .contextMenu {
-                            if item.isDirectory {
-                                Button("Open Folder") {
-                                    Task { await viewModel.openRemoteItem(item) }
-                                }
-                            }
-                            Button("Save to Mac") {
-                                if !isSelected {
-                                    viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
-                                }
-                                Task { await viewModel.downloadSelectedRemoteItems() }
-                            }
-                            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
-                        }
-                        .onDrag {
-                            viewModel.focusedPane = .android
-                            guard let payload = viewModel.remoteDragPayload(startingFrom: item) else {
-                                return NSItemProvider()
-                            }
-                            return makeRemoteDragItemProvider(for: payload)
-                        }
-                        .onDrop(
-                            of: [.droidBridgeLocalBatch, .fileURL],
-                            delegate: RemotePaneDropDelegate(
-                                targetFolder: item.isDirectory ? item : nil,
-                                isAllowed: isDropAllowed && item.isDirectory,
-                                onTargetChanged: { targeted in
-                                    guard item.isDirectory else { return }
-                                    if targeted {
-                                        targetedFolderID = item.id
-                                    } else if targetedFolderID == item.id {
-                                        targetedFolderID = nil
-                                    }
-                                },
-                                onDropURLs: { urls in
-                                    await viewModel.handleLocalDropToRemote(
-                                        rawURLs: urls,
-                                        targetFolder: item.isDirectory ? item : nil
-                                    )
-                                }
-                            )
-                        )
                     }
+                    .padding(DroidBridgeSpacing.sm)
+                } else {
+                    LazyVStack(spacing: 2) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            remoteItemView(item, index: index, isGrid: false, tileWidth: 0)
+                        }
+                    }
+                    .padding(DroidBridgeSpacing.xs)
                 }
-                .padding(DroidBridgeSpacing.xs)
             }
             .background(isPaneDropTargeted && targetedFolderID == nil ? palette.selectedSurface.opacity(0.35) : palette.surface)
         }
+    }
+
+    @ViewBuilder
+    private func remoteItemView(_ item: RemoteItem, index: Int, isGrid: Bool, tileWidth: CGFloat) -> some View {
+        let isSelected = viewModel.remoteSelection.selectedIDs.contains(item.id)
+        let isFolderTarget = item.isDirectory && targetedFolderID == item.id
+        let thumb = viewModel.remoteThumbnailImage(for: item)
+        let fallbackIcon = sfSymbol(forCategory: FileTypeClassifier.category(for: item), isDirectory: item.isDirectory)
+
+        Group {
+            if isGrid {
+                SelectableGridTile(
+                    name: item.name,
+                    isDirectory: item.isDirectory,
+                    size: item.size,
+                    modifiedAt: item.modifiedAt,
+                    thumbnail: thumb,
+                    fallbackSymbol: fallbackIcon,
+                    tileWidth: tileWidth,
+                    isSelected: isSelected,
+                    isDropTargeted: isFolderTarget
+                )
+            } else {
+                SelectableBrowserRow(
+                    name: item.name,
+                    isDirectory: item.isDirectory,
+                    size: item.size,
+                    modifiedAt: item.modifiedAt,
+                    thumbnail: thumb,
+                    fallbackSymbol: fallbackIcon,
+                    isSelected: isSelected,
+                    isDropTargeted: isFolderTarget
+                )
+            }
+        }
+        .onAppear {
+            if !item.isDirectory {
+                viewModel.requestRemoteThumbnail(for: item, atVisibleIndex: index)
+            }
+        }
+        .onTapGesture(count: 2) {
+            viewModel.focusedPane = .android
+            if item.isDirectory {
+                Task { await viewModel.openRemoteItem(item) }
+            } else {
+                viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
+                viewModel.previewRemoteItem(item)
+            }
+        }
+        .onTapGesture {
+            let flags = NSEvent.modifierFlags
+            viewModel.handleRemoteRowClick(
+                item,
+                commandPressed: flags.contains(.command),
+                shiftPressed: flags.contains(.shift)
+            )
+        }
+        .contextMenu {
+            if item.isDirectory {
+                Button("Open Folder") {
+                    Task { await viewModel.openRemoteItem(item) }
+                }
+            } else {
+                Button("Quick Look") {
+                    viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
+                    viewModel.previewRemoteItem(item)
+                }
+            }
+            Button("Save to Mac") {
+                if !isSelected {
+                    viewModel.handleRemoteRowClick(item, commandPressed: false, shiftPressed: false)
+                }
+                Task { await viewModel.downloadSelectedRemoteItems() }
+            }
+            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+        }
+        .onDrag {
+            viewModel.focusedPane = .android
+            guard let payload = viewModel.remoteDragPayload(startingFrom: item) else {
+                return NSItemProvider()
+            }
+            return makeRemoteDragItemProvider(for: payload)
+        }
+        .onDrop(
+            of: [.droidBridgeLocalBatch, .fileURL],
+            delegate: RemotePaneDropDelegate(
+                targetFolder: item.isDirectory ? item : nil,
+                isAllowed: isDropAllowed && item.isDirectory,
+                onTargetChanged: { targeted in
+                    guard item.isDirectory else { return }
+                    if targeted {
+                        targetedFolderID = item.id
+                    } else if targetedFolderID == item.id {
+                        targetedFolderID = nil
+                    }
+                },
+                onDropURLs: { urls in
+                    await viewModel.handleLocalDropToRemote(
+                        rawURLs: urls,
+                        targetFolder: item.isDirectory ? item : nil
+                    )
+                }
+            )
+        )
     }
 
     private var storageMenu: AnyView? {
@@ -760,13 +1045,14 @@ private struct RemoteAndroidPane: View {
     }
 }
 
-// MARK: - Shared Pane Toolbars & Breadcrumbs
+// MARK: - Shared Toolbars, Search/Filter/Sort & Breadcrumbs
 
 private struct NavigationToolbarHeader: View {
     let title: String
     var subtitle: String? = nil
     let isFocused: Bool
     let selectionCount: Int
+    @Binding var viewMode: PaneViewMode
     let canGoBack: Bool
     let canGoForward: Bool
     let canGoUp: Bool
@@ -847,6 +1133,8 @@ private struct NavigationToolbarHeader: View {
 
                 Spacer(minLength: DroidBridgeSpacing.xs)
 
+                ViewModeToggle(mode: $viewMode, paneTitle: title)
+
                 if let extraControl {
                     extraControl
                 }
@@ -867,6 +1155,188 @@ private struct NavigationToolbarHeader: View {
                 .fill(isFocused ? palette.primaryAccent.opacity(0.65) : Color.clear)
                 .frame(height: 1.5)
         }
+    }
+}
+
+private struct ViewModeToggle: View {
+    @Binding var mode: PaneViewMode
+    let paneTitle: String
+    @Environment(\.dbPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(PaneViewMode.allCases, id: \.rawValue) { candidate in
+                let isSelected = (mode == candidate)
+                Button {
+                    mode = candidate
+                } label: {
+                    Image(systemName: candidate.systemImage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isSelected ? palette.onPrimary : palette.secondaryText)
+                        .frame(width: 24, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isSelected ? palette.primaryAccent : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("\(paneTitle) \(candidate.title) View")
+                .accessibilityLabel("\(paneTitle) \(candidate.title) View")
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                .fill(palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                .stroke(palette.border, lineWidth: 1)
+        )
+    }
+}
+
+private struct PaneSearchFilterSortBar: View {
+    @Binding var searchQuery: String
+    @Binding var filter: FileTypeFilter
+    @Binding var sort: PaneSortOption
+    let viewMode: PaneViewMode
+    @Binding var gridTileSize: Double
+    let displayedCount: Int
+    let totalCount: Int
+    @Environment(\.dbPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: DroidBridgeSpacing.xs) {
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.secondaryText)
+
+                TextField("Search folder…", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(palette.primaryText)
+
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                    .fill(palette.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                    .stroke(palette.border, lineWidth: 1)
+            )
+
+            if !searchQuery.isEmpty || filter != .all {
+                Text("\(displayedCount)/\(totalCount)")
+                    .font(.caption2)
+                    .foregroundStyle(palette.secondaryText)
+                    .monospacedDigit()
+            }
+
+            Menu {
+                ForEach(FileTypeFilter.allCases) { candidate in
+                    Button {
+                        filter = candidate
+                    } label: {
+                        if filter == candidate {
+                            Label(candidate.title, systemImage: "checkmark")
+                        } else {
+                            Label(candidate.title, systemImage: candidate.systemImage)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: filter.systemImage)
+                    if filter != .all {
+                        Text(filter.title)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(filter == .all ? palette.secondaryText : palette.primaryAccent)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                        .fill(filter == .all ? palette.surface : palette.selectedSurface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                        .stroke(palette.border, lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Filter by file type")
+            .accessibilityLabel("Filter by file type: \(filter.title)")
+
+            Menu {
+                ForEach(BrowserSortField.allCases) { field in
+                    Button {
+                        if sort.field == field {
+                            sort.order = sort.order.toggled
+                        } else {
+                            sort = PaneSortOption(field: field, order: .ascending)
+                        }
+                    } label: {
+                        if sort.field == field {
+                            Label(
+                                "\(field.title) (\(sort.order == .ascending ? "Asc" : "Desc"))",
+                                systemImage: sort.order == .ascending ? "chevron.up" : "chevron.down"
+                            )
+                        } else {
+                            Text(field.title)
+                        }
+                    }
+                }
+                if viewMode == .grid {
+                    Divider()
+                    Button("Small Grid (100 pt)") { gridTileSize = 100 }
+                    Button("Medium Grid (118 pt)") { gridTileSize = 118 }
+                    Button("Large Grid (144 pt)") { gridTileSize = 144 }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.arrow.down")
+                    Text(sort.field.title)
+                }
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                        .fill(palette.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                        .stroke(palette.border, lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Sort order and grid size options")
+            .accessibilityLabel("Sort by \(sort.field.title)")
+        }
+        .padding(.horizontal, DroidBridgeSpacing.sm)
+        .padding(.vertical, 5)
+        .background(palette.navigationSurface)
     }
 }
 
@@ -955,22 +1425,48 @@ private struct RemoteBreadcrumbBar: View {
     }
 }
 
-// MARK: - Rows & Drag-and-Drop Helpers
+// MARK: - List Rows & Thumbnail Grid Tiles
+
+private func sfSymbol(forCategory category: FileTypeFilter, isDirectory: Bool) -> String {
+    if isDirectory { return "folder.fill" }
+    switch category {
+    case .photos: return "photo"
+    case .videos: return "film"
+    case .audio: return "music.note"
+    case .documents: return "doc.text"
+    case .folders: return "folder.fill"
+    case .all: return "doc"
+    }
+}
 
 private struct SelectableBrowserRow: View {
     let name: String
     let isDirectory: Bool
     let size: UInt64
+    let modifiedAt: Date?
+    let thumbnail: NSImage?
+    let fallbackSymbol: String
     let isSelected: Bool
     var isDropTargeted: Bool = false
     @Environment(\.dbPalette) private var palette
 
     var body: some View {
         HStack(spacing: DroidBridgeSpacing.xs) {
-            Image(systemName: isDirectory ? "folder.fill" : "doc")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(isDirectory ? palette.primaryAccent : palette.secondaryText)
-                .frame(width: 18)
+            Group {
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 24, height: 24)
+                        .background(palette.navigationSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                } else {
+                    Image(systemName: fallbackSymbol)
+                        .font(.system(size: 14, weight: .regular))
+                        .foregroundStyle(isDirectory ? palette.primaryAccent : palette.secondaryText)
+                        .frame(width: 24, height: 24)
+                }
+            }
 
             Text(name)
                 .font(.body)
@@ -981,14 +1477,21 @@ private struct SelectableBrowserRow: View {
             Spacer(minLength: DroidBridgeSpacing.xs)
 
             if !isDirectory {
+                if let modifiedAt {
+                    Text(modifiedAt, style: .date)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(minWidth: 74, alignment: .trailing)
+                }
                 Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
                     .font(.caption)
                     .foregroundStyle(palette.secondaryText)
                     .monospacedDigit()
+                    .frame(minWidth: 62, alignment: .trailing)
             }
         }
         .padding(.horizontal, DroidBridgeSpacing.xs)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
                 .fill(isDropTargeted || isSelected ? palette.selectedSurface : Color.clear)
@@ -1007,6 +1510,83 @@ private struct SelectableBrowserRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
+
+private struct SelectableGridTile: View {
+    let name: String
+    let isDirectory: Bool
+    let size: UInt64
+    let modifiedAt: Date?
+    let thumbnail: NSImage?
+    let fallbackSymbol: String
+    let tileWidth: CGFloat
+    let isSelected: Bool
+    var isDropTargeted: Bool = false
+    @Environment(\.dbPalette) private var palette
+
+    private var previewHeight: CGFloat {
+        max(72, tileWidth * 0.78)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                    .fill(palette.navigationSurface)
+
+                if let thumbnail {
+                    Image(nsImage: thumbnail)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .padding(4)
+                } else {
+                    Image(systemName: fallbackSymbol)
+                        .font(.system(size: 32, weight: .regular))
+                        .foregroundStyle(isDirectory ? palette.primaryAccent : palette.secondaryText)
+                }
+            }
+            .frame(height: previewHeight)
+            .clipShape(RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous))
+
+            VStack(spacing: 2) {
+                Text(name)
+                    .font(.caption)
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
+
+                if !isDirectory {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                        .monospacedDigit()
+                } else {
+                    Text("Folder")
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+        }
+        .padding(DroidBridgeSpacing.xs)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
+                .fill(isDropTargeted || isSelected ? palette.selectedSurface : palette.elevatedSurface.opacity(0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
+                .stroke(
+                    isDropTargeted || isSelected ? palette.primaryAccent : palette.border.opacity(0.6),
+                    lineWidth: isDropTargeted || isSelected ? 1.5 : 1
+                )
+        )
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+// MARK: - Drag-and-Drop Helpers
 
 private func makeLocalDragItemProvider(for urls: [URL]) -> NSItemProvider {
     let provider = NSItemProvider()
@@ -1163,6 +1743,142 @@ private struct LocalPaneDropDelegate: DropDelegate {
             _ = await onDropPayload(payload)
         }
         return true
+    }
+}
+
+// MARK: - Preview Preparation Bar & Unsupported Sheet
+
+private struct PreviewPreparationBar: View {
+    @ObservedObject var quickLook: QuickLookCoordinator
+    @Environment(\.dbPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: DroidBridgeSpacing.sm) {
+            switch quickLook.preparationState {
+            case .preparing(let fileName, let bytes, let total, let fraction):
+                Image(systemName: "eye")
+                    .foregroundStyle(palette.primaryAccent)
+                VStack(alignment: .leading, spacing: DroidBridgeSpacing.xxs) {
+                    HStack {
+                        Text("Preparing preview: \(fileName)")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                        Spacer()
+                        let curStr = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+                        let totStr = ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
+                        Text("\(curStr) / \(totStr)")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    DroidBridgeLinearProgressView(fractionCompleted: fraction)
+                }
+                Button("Cancel") {
+                    quickLook.cancelPreparation()
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(palette.warning)
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(palette.primaryText)
+                Spacer()
+                Button("Dismiss") {
+                    quickLook.dismissNotice()
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+
+            default:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, DroidBridgeSpacing.md)
+        .padding(.vertical, DroidBridgeSpacing.xs)
+        .background(palette.elevatedSurface)
+    }
+}
+
+private struct UnsupportedPreviewSheet: View {
+    let metadata: PreviewMetadata
+    let onDismiss: () -> Void
+    @Environment(\.dbPalette) private var palette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
+            HStack(spacing: DroidBridgeSpacing.sm) {
+                Image(systemName: "doc.questionmark")
+                    .font(.system(size: 28))
+                    .foregroundStyle(palette.primaryAccent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(metadata.name)
+                        .font(.headline)
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(2)
+                    Text(metadata.reason)
+                        .font(.callout)
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+
+            Rectangle()
+                .fill(palette.border)
+                .frame(height: 1)
+
+            Grid(alignment: .leading, horizontalSpacing: DroidBridgeSpacing.md, verticalSpacing: DroidBridgeSpacing.xs) {
+                GridRow {
+                    Text("Kind")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Text(metadata.kindDescription)
+                        .font(.callout)
+                        .foregroundStyle(palette.primaryText)
+                }
+                GridRow {
+                    Text("Size")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: metadata.sizeBytes), countStyle: .file))
+                        .font(.callout)
+                        .foregroundStyle(palette.primaryText)
+                        .monospacedDigit()
+                }
+                GridRow {
+                    Text("Modified")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    if let modified = metadata.modifiedAt {
+                        Text(modified.formatted(date: .abbreviated, time: .shortened))
+                            .font(.callout)
+                            .foregroundStyle(palette.primaryText)
+                    } else {
+                        Text("Date unavailable")
+                            .font(.callout)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                }
+                GridRow {
+                    Text("Location")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                    Text(metadata.sourceDescription)
+                        .font(.callout)
+                        .foregroundStyle(palette.primaryText)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Done", action: onDismiss)
+                    .buttonStyle(DroidBridgePrimaryButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(DroidBridgeSpacing.lg)
+        .frame(width: 400)
+        .background(palette.background)
     }
 }
 

@@ -54,6 +54,15 @@ typedef struct {
     char *volume_identifier;
 } db_mtp_storage_info_t;
 
+typedef enum {
+    DB_MTP_KIND_UNKNOWN = 0,
+    DB_MTP_KIND_FOLDER = 1,
+    DB_MTP_KIND_IMAGE = 2,
+    DB_MTP_KIND_VIDEO = 3,
+    DB_MTP_KIND_AUDIO = 4,
+    DB_MTP_KIND_DOCUMENT = 5
+} db_mtp_item_kind_t;
+
 typedef struct {
     uint32_t item_id;
     uint32_t parent_id;
@@ -62,6 +71,7 @@ typedef struct {
     uint64_t filesize;
     int64_t modification_date;
     bool is_directory;
+    db_mtp_item_kind_t kind;
 } db_mtp_item_info_t;
 
 typedef void (*db_mtp_progress_cb)(uint64_t sent, uint64_t total, void *context);
@@ -167,6 +177,16 @@ db_mtp_status_t db_mtp_upload_file(
     char **out_error_msg
 );
 
+db_mtp_status_t db_mtp_get_thumbnail(
+    db_mtp_session_t *session,
+    uint32_t item_id,
+    uint8_t **out_data,
+    size_t *out_size,
+    bool *out_used_representative_sample,
+    char **out_error_msg
+);
+
+void db_mtp_free_bytes(uint8_t *bytes);
 void db_mtp_free_string(char *str);
 
 #ifdef __cplusplus

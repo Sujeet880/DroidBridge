@@ -318,7 +318,8 @@ public final class USBMTPTransferEngine: TransferEngine, @unchecked Sendable {
                             supportsPartialObjectRead: details.supports_partial_read,
                             supportsPartialObjectWrite: details.supports_partial_write,
                             supportsMoveObject: details.supports_move_object,
-                            supportsCopyObject: details.supports_copy_object
+                            supportsCopyObject: details.supports_copy_object,
+                            canFetchThumbnails: true
                         )
                         db_mtp_free_device_details(&details)
 
@@ -396,6 +397,11 @@ public final class USBMTPTransferEngine: TransferEngine, @unchecked Sendable {
     }
 }
 
+private enum SessionOperationPriority {
+    case high
+    case low
+}
+
 public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
     public let deviceInfo: DeviceInfo
 
@@ -403,6 +409,10 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
     private var _state: SessionState = .connected
     private var nativeHandle: OpaquePointer?
     private let ioQueue: DispatchQueue
+    private let priorityLock = NSLock()
+    private var highPriorityQueue: [@Sendable () -> Void] = []
+    private var lowPriorityQueue: [@Sendable () -> Void] = []
+    private var isDrainingQueue = false
     private let onRelease: @Sendable (DeviceID) -> Void
 
     init(
@@ -645,6 +655,48 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
             guard status == DB_MTP_OK else {
                 throw self.handleErrorStatus(status, message: errMsg ?? "Failed to delete item")
             }
+        }
+    }
+
+    public func fetchThumbnailData(for itemID: RemoteItemID) async throws -> Data? {
+        guard let parsed = ParsedItemID.parse(itemID) else {
+            throw TransferError.itemNotFound(itemID)
+        }
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+        return try await executeSerialized(
+            priority: .low,
+            shouldAbortBeforeStart: { Task.isCancelled }
+        ) { [self] handle in
+            var dataPtr: UnsafeMutablePointer<UInt8>?
+            var dataSize: Int = 0
+            var usedSample = false
+            var errMsgPtr: UnsafeMutablePointer<CChar>?
+
+            let status = db_mtp_get_thumbnail(
+                handle,
+                parsed.objectID,
+                &dataPtr,
+                &dataSize,
+                &usedSample,
+                &errMsgPtr
+            )
+            let errMsg = takeCString(errMsgPtr)
+            defer {
+                if let dataPtr {
+                    db_mtp_free_bytes(dataPtr)
+                }
+            }
+
+            if status != DB_MTP_OK {
+                throw self.handleErrorStatus(status, message: errMsg ?? "Failed to load thumbnail")
+            }
+
+            guard let dataPtr, dataSize > 0 else {
+                return nil
+            }
+            return Data(bytes: dataPtr, count: dataSize)
         }
     }
 
@@ -1027,10 +1079,16 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
     }
 
     private func executeSerialized<T: Sendable>(
+        priority: SessionOperationPriority = .high,
+        shouldAbortBeforeStart: (@Sendable () -> Bool)? = nil,
         _ work: @escaping @Sendable (OpaquePointer) throws -> T
     ) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            ioQueue.async { [self] in
+            let job: @Sendable () -> Void = { [self] in
+                if let shouldAbortBeforeStart, shouldAbortBeforeStart() {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 stateLock.lock()
                 let currentState = _state
                 let handle = nativeHandle
@@ -1066,6 +1124,44 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                     continuation.resume(throwing: error)
                 }
             }
+
+            priorityLock.lock()
+            switch priority {
+            case .high:
+                highPriorityQueue.append(job)
+            case .low:
+                lowPriorityQueue.append(job)
+            }
+            let shouldScheduleDrain = !isDrainingQueue
+            if shouldScheduleDrain {
+                isDrainingQueue = true
+            }
+            priorityLock.unlock()
+
+            if shouldScheduleDrain {
+                ioQueue.async { [self] in
+                    self.drainPriorityQueues()
+                }
+            }
+        }
+    }
+
+    private func drainPriorityQueues() {
+        while true {
+            priorityLock.lock()
+            let nextJob: (@Sendable () -> Void)?
+            if !highPriorityQueue.isEmpty {
+                nextJob = highPriorityQueue.removeFirst()
+            } else if !lowPriorityQueue.isEmpty {
+                nextJob = lowPriorityQueue.removeFirst()
+            } else {
+                nextJob = nil
+                isDrainingQueue = false
+            }
+            priorityLock.unlock()
+
+            guard let nextJob else { return }
+            nextJob()
         }
     }
 
@@ -1138,6 +1234,21 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
         let modifiedAt: Date? = cItem.modification_date > 0
             ? Date(timeIntervalSince1970: TimeInterval(cItem.modification_date))
             : nil
+        let mediaKind: RemoteMediaKind
+        switch cItem.kind {
+        case DB_MTP_KIND_FOLDER:
+            mediaKind = .folder
+        case DB_MTP_KIND_IMAGE:
+            mediaKind = .image
+        case DB_MTP_KIND_VIDEO:
+            mediaKind = .video
+        case DB_MTP_KIND_AUDIO:
+            mediaKind = .audio
+        case DB_MTP_KIND_DOCUMENT:
+            mediaKind = .document
+        default:
+            mediaKind = cItem.is_directory ? .folder : .other
+        }
         return RemoteItem(
             id: RemoteItemID(itemParsed.rawString),
             storageID: swiftStorageID,
@@ -1145,7 +1256,8 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
             name: filename,
             isDirectory: cItem.is_directory,
             size: cItem.filesize,
-            modifiedAt: modifiedAt
+            modifiedAt: modifiedAt,
+            mediaKind: mediaKind
         )
     }
 

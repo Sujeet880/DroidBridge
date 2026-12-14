@@ -1002,6 +1002,157 @@ private struct ExitFailure: Error {
 
 @main
 struct MTPProbeCLIMain {
+    private static func makeBMPPayload(index: Int, width: Int = 64, height: Int = 64) -> Data {
+        let rowBytes = width * 3
+        let pixelDataSize = rowBytes * height
+        let fileSize = 54 + pixelDataSize
+        var data = Data()
+        data.reserveCapacity(fileSize)
+
+        func appendUInt16(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendUInt32(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        // BITMAPFILEHEADER (14 bytes)
+        data.append(contentsOf: [0x42, 0x4D]) // "BM"
+        appendUInt32(UInt32(fileSize))
+        appendUInt16(0)
+        appendUInt16(0)
+        appendUInt32(54)
+
+        // BITMAPINFOHEADER (40 bytes)
+        appendUInt32(40)
+        appendUInt32(UInt32(width))
+        appendUInt32(UInt32(height))
+        appendUInt16(1)
+        appendUInt16(24)
+        appendUInt32(0)
+        appendUInt32(UInt32(pixelDataSize))
+        appendUInt32(2835)
+        appendUInt32(2835)
+        appendUInt32(0)
+        appendUInt32(0)
+
+        let b = UInt8((index * 37) & 0xFF)
+        let g = UInt8((index * 73) & 0xFF)
+        let r = UInt8((index * 113) & 0xFF)
+        var row = Data(capacity: rowBytes)
+        for _ in 0..<width {
+            row.append(b)
+            row.append(g)
+            row.append(r)
+        }
+        for _ in 0..<height {
+            data.append(row)
+        }
+        return data
+    }
+
+    static func runThumbnailHardwareBenchmark(engine: USBMTPTransferEngine) async throws {
+        print("==> Starting M2-B Physical MTP Thumbnail & 100-Image Hardware Benchmark...")
+        let devices = try await engine.discoverDevices()
+        guard let dev = devices.first else {
+            fputs("ERROR: No MTP device found\n", stderr)
+            throw ExitFailure(code: 1)
+        }
+        let session = try await engine.openSession(for: dev.id)
+        defer { Task { await session.close() } }
+        let storages = try await session.listStorages()
+        guard let storage = storages.first else {
+            fputs("ERROR: No storage volume found\n", stderr)
+            throw ExitFailure(code: 1)
+        }
+        print("Device: \(session.deviceInfo.friendlyName), canFetchThumbnails=\(session.deviceInfo.capabilities.canFetchThumbnails)")
+
+        let testFolderName = "DroidBridge_M2B_ThumbTest"
+        // Clean pre-existing test folder if left over
+        let existingRoot = try await session.listItems(in: storage.id, parent: nil)
+        if let leftover = existingRoot.first(where: { $0.name == testFolderName }) {
+            let children = try await session.listItems(in: storage.id, parent: leftover.id)
+            for child in children {
+                try? await session.delete(itemID: child.id)
+            }
+            try? await session.delete(itemID: leftover.id)
+        }
+
+        let remoteDir = try await session.createFolder(named: testFolderName, in: storage.id, parent: nil)
+        let localTmp = FileManager.default.temporaryDirectory.appendingPathComponent("DB_M2B_Bench_\(UUID().uuidString)", isDirectory: true)
+        let localVerify = localTmp.appendingPathComponent("verify", isDirectory: true)
+        try FileManager.default.createDirectory(at: localVerify, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: localTmp) }
+
+        var expectedHashes: [String: String] = [:]
+        let imageCount = 100
+
+        let uploadStart = CFAbsoluteTimeGetCurrent()
+        for idx in 1...imageCount {
+            let name = String(format: "IMG_%03d.bmp", idx)
+            let url = localTmp.appendingPathComponent(name)
+            let payload = makeBMPPayload(index: idx)
+            try payload.write(to: url)
+            if idx == 1 || idx == 25 || idx == 50 || idx == 75 || idx == 100 {
+                expectedHashes[name] = try sha256Hex(of: url)
+            }
+            _ = try await session.uploadFile(from: url, toStorage: storage.id, parent: remoteDir.id, remoteName: name, collisionPolicy: .fail, cancellation: nil, progress: nil)
+        }
+        let uploadElapsed = CFAbsoluteTimeGetCurrent() - uploadStart
+        print(String(format: "Uploaded %d test images in %.2f s", imageCount, uploadElapsed))
+
+        let listStart = CFAbsoluteTimeGetCurrent()
+        let listed = try await session.listItems(in: storage.id, parent: remoteDir.id)
+        let listElapsed = CFAbsoluteTimeGetCurrent() - listStart
+        print(String(format: "Listed %d items in %.3f s (mediaKinds=%d)", listed.count, listElapsed, listed.filter { $0.mediaKind != .other }.count))
+
+        // Measure 100 MTP fetchThumbnailData calls directly over USB
+        let thumbStart = CFAbsoluteTimeGetCurrent()
+        var mtpHits = 0
+        var mtpNil = 0
+        for item in listed {
+            if let data = try await session.fetchThumbnailData(for: item.id), !data.isEmpty {
+                mtpHits += 1
+            } else {
+                mtpNil += 1
+            }
+        }
+        let thumbElapsed = CFAbsoluteTimeGetCurrent() - thumbStart
+        print(String(format: "MTP fetchThumbnailData (%d queries): %.3f s (hits=%d, unavailable/fallback_needed=%d)", listed.count, thumbElapsed, mtpHits, mtpNil))
+
+        // Verify fallback small-image download & SHA-256 round-trip on 5 selected images
+        let dlStart = CFAbsoluteTimeGetCurrent()
+        for (name, expected) in expectedHashes.sorted(by: { $0.key < $1.key }) {
+            guard let item = listed.first(where: { $0.name == name }) else {
+                fputs("ERROR: Missing uploaded item \(name)\n", stderr)
+                throw ExitFailure(code: 1)
+            }
+            let outURL = localVerify.appendingPathComponent(name)
+            _ = try await session.downloadFile(itemID: item.id, to: outURL, collisionPolicy: .overwrite, cancellation: nil, progress: nil)
+            let actual = try sha256Hex(of: outURL)
+            if actual != expected {
+                fputs("ERROR: SHA-256 mismatch on \(name): \(actual) vs \(expected)\n", stderr)
+                throw ExitFailure(code: 1)
+            }
+        }
+        let dlElapsed = CFAbsoluteTimeGetCurrent() - dlStart
+        print(String(format: "Verified SHA-256 round-trip on 5 selected test images in %.3f s", dlElapsed))
+
+        // Also check one real system non-personal media extension or verify cleanup
+        let cleanStart = CFAbsoluteTimeGetCurrent()
+        for item in listed {
+            try await session.delete(itemID: item.id)
+        }
+        try await session.delete(itemID: remoteDir.id)
+        let cleanElapsed = CFAbsoluteTimeGetCurrent() - cleanStart
+        print(String(format: "Cleaned up %d remote objects + folder in %.2f s", listed.count, cleanElapsed))
+
+        await session.close()
+        print("M2-B hardware benchmark PASSED (session state=\(session.state)).")
+    }
+
     static func main() async {
         setbuf(stdout, nil)
         setbuf(stderr, nil)
@@ -1034,6 +1185,8 @@ struct MTPProbeCLIMain {
                 try await runDownloadCancelRecoveryDiag(engine: engine)
             case "cleanup-test-folders":
                 try await runCleanupTestFolders(engine: engine)
+            case "test-thumbnails":
+                try await runThumbnailHardwareBenchmark(engine: engine)
             default:
                 print("Usage: mtp-probe-cli [probe | validate-all [cancelMiB] | idle-disconnect | mid-transfer-disconnect | test-cancel-diag | test-upload-cancel | cleanup-test-folders]")
                 exit(1)

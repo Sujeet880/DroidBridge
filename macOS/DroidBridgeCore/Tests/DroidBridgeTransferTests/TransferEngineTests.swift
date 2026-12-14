@@ -427,4 +427,20 @@ struct TransferEngineTests {
             _ = try await engine.openSession(for: DeviceID("invalid-id"))
         }
     }
+
+    @Test("RemoteMediaKind and thumbnail capability preserve defaults and metadata")
+    func mediaKindAndThumbnailCapability() throws {
+        let caps = TransferCapabilities(canFetchThumbnails: true)
+        #expect(caps.canFetchThumbnails == true)
+        #expect(TransferCapabilities().canFetchThumbnails == false)
+
+        let dir = RemoteItem(id: RemoteItemID("r0"), storageID: StorageID("s1"), parentID: nil, name: "DCIM", isDirectory: true, size: 0)
+        let img = RemoteItem(id: RemoteItemID("r1"), storageID: StorageID("s1"), parentID: dir.id, name: "IMG.jpg", isDirectory: false, size: 1200, mediaKind: .image)
+        #expect(dir.mediaKind == .folder)
+        #expect(img.mediaKind == .image)
+
+        let encoded = try JSONEncoder().encode(img)
+        let decoded = try JSONDecoder().decode(RemoteItem.self, from: encoded)
+        #expect(decoded == img)
+    }
 }

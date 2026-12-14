@@ -134,11 +134,24 @@ public final class AppViewModel: ObservableObject {
     @Published public var remoteErrorMessage: String?
     @Published public var isLoadingRemote = false
 
+    // MARK: - View Modes, Search, Filter & Sort
+    @Published public var localViewMode: PaneViewMode
+    @Published public var remoteViewMode: PaneViewMode
+    @Published public var gridTileSize: Double
+    @Published public var localSearchQuery: String = ""
+    @Published public var localFilter: FileTypeFilter = .all
+    @Published public var localSort: PaneSortOption = PaneSortOption()
+    @Published public var remoteSearchQuery: String = ""
+    @Published public var remoteFilter: FileTypeFilter = .all
+    @Published public var remoteSort: PaneSortOption = PaneSortOption()
+
     // MARK: - Transfer & Recovery
     @Published public var transferPresentation: ActiveTransferPresentation?
     @Published public var transferPhase: AppTransferPhase = .ready
     @Published public var lastCompletedNotice: String?
 
+    public let thumbnailService: ThumbnailService
+    public let quickLook: QuickLookCoordinator
     public private(set) var activeSessionToken: UUID?
 
     private let engine: any TransferEngine
@@ -156,22 +169,60 @@ public final class AppViewModel: ObservableObject {
         engine: any TransferEngine = USBMTPTransferEngine(),
         initialLocalDirectory: URL = LocalBrowserService.defaultDirectory(),
         startUSBMonitor: Bool = true,
-        userDefaults: UserDefaults = .standard
+        userDefaults: UserDefaults = .standard,
+        thumbnailService: ThumbnailService? = nil,
+        quickLook: QuickLookCoordinator? = nil
     ) {
         self.engine = engine
         self.userDefaults = userDefaults
         self.homeDirectory = LocalBrowserService.defaultDirectory()
+        self.thumbnailService = thumbnailService ?? ThumbnailService()
+        self.quickLook = quickLook ?? QuickLookCoordinator()
         let canonicalInitial = initialLocalDirectory.standardizedFileURL.resolvingSymlinksInPath()
         self.localDirectory = canonicalInitial
         self.localHistory = NavigationHistory(initial: canonicalInitial)
         self.favoriteLocations = LocalBrowserService.favoriteLocations()
         self.mountedVolumeLocations = LocalBrowserService.mountedVolumeLocations()
 
+        if let macModeRaw = userDefaults.string(forKey: BrowserPreferencesKeys.macViewMode),
+           let macMode = PaneViewMode(rawValue: macModeRaw) {
+            self.localViewMode = macMode
+        } else {
+            self.localViewMode = .list
+        }
+
+        if let androidModeRaw = userDefaults.string(forKey: BrowserPreferencesKeys.androidViewMode),
+           let androidMode = PaneViewMode(rawValue: androidModeRaw) {
+            self.remoteViewMode = androidMode
+        } else {
+            self.remoteViewMode = .list
+        }
+
+        let storedTile = userDefaults.double(forKey: BrowserPreferencesKeys.gridTileSize)
+        self.gridTileSize = (96...160).contains(storedTile) ? storedTile : 118
+
         if let storedRaw = userDefaults.string(forKey: AppearancePreference.storageKey),
            let parsed = AppearancePreference(rawValue: storedRaw) {
             self.appearancePreference = parsed
         } else {
             self.appearancePreference = AppearancePreference.defaultValue
+        }
+
+        self.quickLook.attachArrowNavigationHandler { [weak self] keyCode in
+            guard let self, self.focusedPane == .android else { return false }
+            if keyCode == 123 || keyCode == 126 {
+                Task { @MainActor [weak self] in
+                    self?.stepRemotePreview(delta: -1)
+                }
+                return true
+            }
+            if keyCode == 124 || keyCode == 125 {
+                Task { @MainActor [weak self] in
+                    self?.stepRemotePreview(delta: 1)
+                }
+                return true
+            }
+            return false
         }
 
         if startUSBMonitor {
@@ -200,6 +251,49 @@ public final class AppViewModel: ObservableObject {
         let target = appearancePreference.nsAppearance
         for window in app.windows {
             window.appearance = target
+        }
+    }
+
+    public func setLocalViewMode(_ mode: PaneViewMode) {
+        localViewMode = mode
+        userDefaults.set(mode.rawValue, forKey: BrowserPreferencesKeys.macViewMode)
+    }
+
+    public func setRemoteViewMode(_ mode: PaneViewMode) {
+        remoteViewMode = mode
+        userDefaults.set(mode.rawValue, forKey: BrowserPreferencesKeys.androidViewMode)
+    }
+
+    public func setGridTileSize(_ size: Double) {
+        let clamped = min(160, max(96, size))
+        gridTileSize = clamped
+        userDefaults.set(clamped, forKey: BrowserPreferencesKeys.gridTileSize)
+    }
+
+    public var displayedLocalItems: [LocalFileItem] {
+        BrowserFiltering.applyLocal(
+            items: localItems,
+            searchQuery: localSearchQuery,
+            filter: localFilter,
+            sort: localSort
+        )
+    }
+
+    public var displayedRemoteItems: [RemoteItem] {
+        BrowserFiltering.applyRemote(
+            items: remoteItems,
+            searchQuery: remoteSearchQuery,
+            filter: remoteFilter,
+            sort: remoteSort
+        )
+    }
+
+    public var canPreviewFocusedSelection: Bool {
+        switch focusedPane {
+        case .mac:
+            return selectedLocalItem != nil
+        case .android:
+            return connectionStatus.isReady && selectedRemoteItem != nil
         }
     }
 
@@ -355,7 +449,7 @@ public final class AppViewModel: ObservableObject {
         focusedPane = .mac
         localSelection.handleClick(
             on: item.id,
-            in: localItems.map(\.id),
+            in: displayedLocalItems.map(\.id),
             commandPressed: commandPressed,
             shiftPressed: shiftPressed
         )
@@ -365,7 +459,7 @@ public final class AppViewModel: ObservableObject {
         focusedPane = .android
         remoteSelection.handleClick(
             on: item.id,
-            in: remoteItems.map(\.id),
+            in: displayedRemoteItems.map(\.id),
             commandPressed: commandPressed,
             shiftPressed: shiftPressed
         )
@@ -374,10 +468,115 @@ public final class AppViewModel: ObservableObject {
     public func selectAllInFocusedPane() {
         switch focusedPane {
         case .mac:
-            localSelection.selectAll(in: localItems.map(\.id))
+            localSelection.selectAll(in: displayedLocalItems.map(\.id))
         case .android:
-            remoteSelection.selectAll(in: remoteItems.map(\.id))
+            remoteSelection.selectAll(in: displayedRemoteItems.map(\.id))
         }
+    }
+
+    // MARK: - Thumbnails & Quick Look
+
+    private var thumbnailPixelDimension: Int {
+        Int(gridTileSize * 2)
+    }
+
+    public func localThumbnailImage(for item: LocalFileItem) -> NSImage? {
+        guard !item.isDirectory else { return nil }
+        let key = thumbnailService.localKey(for: item, pixelDimension: thumbnailPixelDimension)
+        return thumbnailService.cachedThumbnail(for: key)
+    }
+
+    public func requestLocalThumbnail(for item: LocalFileItem) {
+        thumbnailService.requestLocalThumbnail(for: item, pixelDimension: thumbnailPixelDimension)
+    }
+
+    public func remoteThumbnailImage(for item: RemoteItem) -> NSImage? {
+        guard !item.isDirectory, let deviceID = activeDeviceID, let token = activeSessionToken else { return nil }
+        let key = thumbnailService.remoteKey(
+            for: item,
+            deviceID: deviceID,
+            sessionToken: token,
+            pixelDimension: thumbnailPixelDimension
+        )
+        return thumbnailService.cachedThumbnail(for: key)
+    }
+
+    public func requestRemoteThumbnail(for item: RemoteItem, atVisibleIndex visibleIndex: Int? = nil) {
+        guard connectionStatus.isReady,
+              !transferPhase.isActive,
+              let session = activeSession,
+              let token = activeSessionToken else { return }
+
+        if let visibleIndex {
+            thumbnailService.prefetchWindowRemote(
+                around: visibleIndex,
+                in: displayedRemoteItems,
+                session: session,
+                sessionToken: token,
+                currentSessionTokenProvider: { [weak self] in self?.activeSessionToken }
+            )
+        } else {
+            thumbnailService.requestRemoteThumbnail(
+                for: item,
+                session: session,
+                sessionToken: token,
+                currentSessionTokenProvider: { [weak self] in self?.activeSessionToken },
+                pixelDimension: thumbnailPixelDimension
+            )
+        }
+    }
+
+    public func previewFocusedSelection() {
+        if quickLook.isPanelVisible {
+            quickLook.closePreview()
+            return
+        }
+        switch focusedPane {
+        case .mac:
+            guard let item = selectedLocalItem else { return }
+            previewLocalItem(item)
+        case .android:
+            guard let item = selectedRemoteItem else { return }
+            previewRemoteItem(item, allowLargeDownload: false)
+        }
+    }
+
+    public func previewLocalItem(_ item: LocalFileItem) {
+        focusedPane = .mac
+        quickLook.previewLocalItem(item, among: displayedLocalItems, originPane: .mac)
+    }
+
+    public func previewRemoteItem(_ item: RemoteItem, allowLargeDownload: Bool = false) {
+        focusedPane = .android
+        quickLook.previewRemoteItem(
+            item,
+            session: activeSession,
+            sessionToken: activeSessionToken,
+            allowLargeDownload: allowLargeDownload,
+            originPane: .android,
+            onTransferStateChange: { [weak self] active in
+                self?.thumbnailService.setRemotePausedForTransfer(active)
+            }
+        )
+    }
+
+    public func stepRemotePreview(delta: Int) {
+        let previewables = displayedRemoteItems.filter {
+            !$0.isDirectory && PreviewSupportClassifier.isSupported(
+                fileName: $0.name,
+                isDirectory: false,
+                mediaKind: $0.mediaKind
+            )
+        }
+        guard !previewables.isEmpty else { return }
+        let currentIndex = selectedRemoteItem.flatMap { cur in previewables.firstIndex(where: { $0.id == cur.id }) } ?? 0
+        let nextIndex = (currentIndex + delta + previewables.count) % previewables.count
+        let target = previewables[nextIndex]
+        remoteSelection.selectSingle(target.id)
+        if quickLook.isPanelVisible {
+            quickLook.closePreview()
+        }
+        previewRemoteItem(target, allowLargeDownload: false)
     }
 
     public func navigateBackInFocusedPane() async {
@@ -454,6 +653,7 @@ public final class AppViewModel: ObservableObject {
 
     public func refreshLocal() async {
         refreshLocations()
+        thumbnailService.invalidateLocal()
         localNavigationGeneration &+= 1
         let generation = localNavigationGeneration
         let target = localDirectory
@@ -631,6 +831,8 @@ public final class AppViewModel: ObservableObject {
         guard let currentLocation = remoteHistory?.current ?? makeFallbackRemoteLocation() else { return }
 
         remoteNavigationGeneration &+= 1
+        thumbnailService.invalidateRemote()
+        quickLook.cancelPreparation()
         let generation = remoteNavigationGeneration
         isLoadingRemote = true
         remoteErrorMessage = nil
@@ -842,6 +1044,9 @@ public final class AppViewModel: ObservableObject {
         let token = TransferCancellationToken()
         activeCancellationToken = token
         transferPhase = .transferring
+        thumbnailService.setRemotePausedForTransfer(true)
+        defer { thumbnailService.setRemotePausedForTransfer(false) }
+        quickLook.cancelPreparation()
         lastCompletedNotice = nil
         remoteErrorMessage = nil
 
@@ -948,6 +1153,9 @@ public final class AppViewModel: ObservableObject {
         let token = TransferCancellationToken()
         activeCancellationToken = token
         transferPhase = .transferring
+        thumbnailService.setRemotePausedForTransfer(true)
+        defer { thumbnailService.setRemotePausedForTransfer(false) }
+        quickLook.cancelPreparation()
         lastCompletedNotice = nil
         remoteErrorMessage = nil
 
@@ -1070,8 +1278,14 @@ public final class AppViewModel: ObservableObject {
         remoteErrorMessage = nil
 
         let previous = activeSession
+        let oldToken = activeSessionToken
         activeSession = nil
         activeSessionToken = nil
+        thumbnailService.invalidateRemote()
+        quickLook.closePreview()
+        if let oldToken {
+            quickLook.tempStore.cleanupSession(oldToken)
+        }
 
         do {
             let recovered: any DeviceSession
@@ -1119,8 +1333,14 @@ public final class AppViewModel: ObservableObject {
 
     private func resetRemoteStateForDisconnect() {
         remoteNavigationGeneration &+= 1
+        let oldToken = activeSessionToken
         activeSession = nil
         activeSessionToken = nil
+        thumbnailService.invalidateRemote()
+        quickLook.closePreview()
+        if let oldToken {
+            quickLook.tempStore.cleanupSession(oldToken)
+        }
         connectionStatus = .disconnected
         storages = []
         selectedStorageID = nil

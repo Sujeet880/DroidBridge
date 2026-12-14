@@ -1,6 +1,6 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** Phase 1 / Phase 2 Desktop Polish — **M1-B COMPLETE**; **M1-C PARTIAL** (live GUI upload/download & user screenshots pending); **M2-A IMPLEMENTED & AUTOMATED-VERIFIED (PARTIAL)** (Finder-like Back/Forward/Up/Home/Refresh navigation, clickable breadcrumbs, Mac Favorites & mounted volumes sidebar, multi-selection, keyboard shortcuts, internal bidirectional + Finder-to-Android drag-and-drop built, signed, launched onscreen; interactive GUI verification & Android-to-Finder file promises pending). Phase 2 Wi-Fi W1 **Not Started**.
+- **Current Phase & Milestone:** Phase 2 Desktop Polish — **M1-B COMPLETE**; **M1-C PARTIAL** (live GUI transfer & user screenshots pending); **M2-A PARTIAL** (Finder-like navigation, Mac sidebar access, multi-selection & bidirectional drag-and-drop implemented/unit-tested; interactive GUI verification & Android-to-Finder file promises pending); **M2-B IMPLEMENTED & HARDWARE/UNIT VERIFIED (PARTIAL)** (Native Spacebar Quick Look, bounded thumbnail cache & MTP thumbnail support, adaptive Grid/List views, search, filters & sorting built, `10/10` Core + `16/16` App tests passed, and physical 100-image MTP thumbnail benchmark passed on Infinix GT 20 Pro; interactive GUI checks & screenshots pending user execution). Phase 2 Wi-Fi W1 **Not Started**.
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 — `APPROVED FOR IMPLEMENTATION`)
 - **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md`.
@@ -11,47 +11,46 @@
 
 - **M1-A (`90c21e8`):** macOS ARM64 environment audit, `libmtp 1.1.23` / `libusb 1.0.30` / `pkgconf 3.0.11`, native C probe, physical MTP connectivity.
 - **M1-B (COMPLETE):**
-  - Transport-neutral Swift/C engine (`macOS/DroidBridgeCore/`) with opaque IDs, single-owner serial `DispatchQueue`, C11 atomic cancellation, `RetryPolicy`, `recoverSession(closing:)`, and `LIBMTP_Check_Specific_Device` disconnect detection.
-  - CLI validation harness (`mtp-probe-cli`) verifying `probe`, `validate-all`, `watch-disconnect-reconnect`, `watch-mid-upload-disconnect`, and `watch-mid-download-disconnect`.
+  - Transport-neutral Swift/C engine (`macOS/DroidBridgeCore/`) with opaque IDs, single-owner serial `DispatchQueue` with priority scheduling (`.high` transfers/navigation ahead of `.low` thumbnails), C11 atomic cancellation, `RetryPolicy`, `recoverSession(closing:)`, `LIBMTP_Get_Thumbnail` / `LIBMTP_Get_Representative_Sample`, `LIBMTP_filetype_t` media kind mapping (`RemoteMediaKind`), and `LIBMTP_Check_Specific_Device` disconnect detection.
+  - CLI validation harness (`mtp-probe-cli`) verifying `probe`, `validate-all`, `watch-disconnect-reconnect`, `watch-mid-upload-disconnect`, `watch-mid-download-disconnect`, and `test-thumbnails`.
 - **M1-C & M2-A (`macOS/DroidBridgeApp/`):**
   - Native SwiftUI/AppKit macOS application bundle (`com.droidbridge.macos`, `arm64`, ad-hoc signed, built with Command Line Tools without requiring full Xcode).
   - Centralized Production UI/UX v1.0 design system (`DroidBridgeTheme.swift`) preserving exact dark tokens (`#191B18` background, `#282B24` surface, `#131512` navigation surface, `#C2CB9C` sage-green accent, `#EEEBDD` ivory text) and light palette (`#F4F3EB`, `#505E38`, etc.) with live Dark (default) / System / Light switching in `SettingsView`.
-  - **Finder-Like Navigation & Mac Access:** Launch directly into Mac Home folder, collapsible Mac Favorites & dynamic mounted volumes sidebar, independent Mac & Phone navigation histories (`Back`, `Forward`, `Up`, `Home`, `Refresh`) with stale-async generation guards, clickable breadcrumb bars (`Home › …`, `<Storage> › …`), optional `Choose Folder…` / permission notice fallback, and keyboard shortcuts (`⌘←`, `⌘→`, `⌘↑`, `⌘R`, `⌘A`).
-  - **Multi-Selection & Bidirectional Drag-and-Drop:** Desktop click, `⌘`-click, `⇧`-click, `⌘A` selection per pane; sequential multi-file & recursive folder Send/Save; internal bidirectional drag-and-drop (Mac ↔ Phone, onto pane or subfolder rows, sage-green drop feedback, session-token validation, drop deduplication, `.fail` collision protection, copy-never-move); and external **Finder → Android** `.fileURL` drag-and-drop.
-  - **Android → External Finder:** Explicitly **PENDING** (requires AppKit `NSFilePromiseProvider`; not faked with invalid local URLs).
+  - Finder-like independent Mac & Phone Back/Forward/Up/Home/Refresh navigation, clickable breadcrumbs, collapsible Mac Favorites & dynamic mounted volumes sidebar, desktop multi-selection, keyboard shortcuts, internal bidirectional Copy drag-and-drop, and Finder → Android `.fileURL` drop. (`Android → External Finder` remains **PENDING**.)
+- **M2-B (`macOS/DroidBridgeApp/`):**
+  - **Native Quick Look (`QuickLookUI` / `QLPreviewPanel`):** Space/Escape toggle, preview button & context menu, arrow navigation across Mac & Phone items, loading & cancellation bar for Android downloads, explicit user confirmation above `25 MiB`, `UnsupportedPreviewSheet` metadata card for unsupported formats, and bounded `TempPreviewStore` (`128 MiB` / `30 min` + immediate disconnect/recovery session cleanup).
+  - **Thumbnails & Bounded Caching:** Mac `QLThumbnailGenerator` + `ImageIO` downsampling; Android `LIBMTP_Get_Thumbnail` / `LIBMTP_Get_Representative_Sample` with bounded `<= 4 MiB` image fallback; `BoundedThumbnailCache` (`180` / `48 MiB` RAM, `64 MiB` / `24 h` SHA-256 disk cache), session-token cache keys, lazy prefetch window, generation-guarded cancellation, and automatic pause during explicit file transfers.
+  - **List / Grid Views, Search, File-Type Filter & Sorting:** Independent persisted List/Grid toggles and adjustable grid sizing (`96...160 pt`), aspect-fit grid tiles preserving multi-selection, case-insensitive in-folder search, `All / Photos / Videos / Audio / Documents / Folders` filters using `UTType` + `RemoteMediaKind`, and natural sorting by Name / Size / Date Modified / Kind without fabricating missing Android dates.
 
 ---
 
 ## Physical Hardware Test Results (`Infinix GT 20 Pro` / `X6871`)
 
-- **USB Debugging OFF:** **PASS** (`0e8d:2008`, `MTP@0` `6/1/1`, `ADB Interface` absent; re-verified prior to M2-A app launch via `mtp-probe-cli probe`: `111.86 GiB` free / `224.78 GiB` total, `19` root folders, `2` files).
-- **Storage, Browsing & File Transfers (`100 MiB`, `0 B`, Binary, Spaces, Unicode, Recursive Folders):** **PASS** (SHA-256 verified).
-- **Measured Performance (`100 MiB`):** Upload `3.44 s` (`29.05 MiB/s`, `6405` callbacks); Download `3.50 s` (`28.53 MiB/s`, `6404` callbacks).
-- **Upload & Download Cancellation Lifecycle:** **PASS** (`cancellationRequested` -> `cancelling` -> `recoveryRequired` -> `cancelled`, `recoverSession` recovery verified).
-- **Physical Idle Disconnect / Reconnect / Recovery:** **PASS**.
-- **Physical Mid-Upload Disconnect (`48.0%` of `2000 MiB`):** **PASS**.
-- **Physical Mid-Download Disconnect (`12.8%` of `2500 MiB`):** **PASS**.
-- **Native GUI Application (`DroidBridge.app`):** Rebuilt & launched onscreen (`1172×831` window active); interactive GUI upload/download (`macOS/DroidBridgeApp/build/gui_test/downloaded/` empty), M2-A interactive navigation/drag-and-drop (`m2a_gui_test/` fixtures staged), and user Dark/Light screenshots **PENDING** user verification.
+- **USB Debugging OFF:** **PASS** (`0e8d:2008`, `MTP@0` `6/1/1`, `ADB Interface` absent).
+- **Storage, Browsing & File Transfers (`100 MiB`, `0 B`, Binary, Spaces, Unicode, Recursive Folders):** **PASS** (SHA-256 verified; Upload `29.05 MiB/s`, Download `28.53 MiB/s`).
+- **Upload & Download Cancellation Lifecycle & Idle / Mid-Transfer Disconnect Recovery:** **PASS**.
+- **M2-B Physical 100-Image MTP Thumbnail Benchmark (`mtp-probe-cli test-thumbnails`):** **PASS** — `canFetchThumbnails=true`, uploaded `100` `.bmp` images (`9.87 s`), listed `100` items with `mediaKinds=100` (`0.128 s`), retrieved **`100/100` real MTP thumbnails in `0.556 s`** (`unavailable/fallback_needed=0`), verified SHA-256 round-trip on 5 selected images (`0.089 s`), cleaned up all `100` objects (`4.73 s`), closed cleanly.
+- **Native GUI Application (`DroidBridge.app`):** Built & launched (`Running instances: 1`); interactive GUI verification (`gui_test/`, `m2a_gui_test/`, `m2b_gui_test/`) and Dark/Light user screenshots **PENDING** user execution due to macOS TCC restrictions.
 
 ---
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`9/9` tests in `0.006 s`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`11/11` tests in `0.248 s`, covering local browser, ViewModel connect/navigate/transfer, cancel & recovery, appearance persistence, exact dark/light HEX tokens, error mapping, independent Mac/Android navigation histories & breadcrumbs, stale-async discard, multi-selection & focus, Mac favorites/mounted volumes, drag payload validation/stale session rejection/batch/folder drops/collision protection/deduplication).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`10/10` tests in `0.006 s`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`16/16` tests in `0.875 s`).
 
 ---
 
 ## Known Limitations & Pending Tests
 
-1. **Android-to-External-Finder drag-and-drop:** **PENDING** (requires AppKit `NSDraggingSource` + `NSFilePromiseProvider`; intentionally not simulated via SwiftUI `.onDrag`).
-2. **Download cancellation native timeout (`~60 s`):** `libmtp` `ptp_usb_control_cancel_request` waits ~60s on MediaTek Android and requires `recoverSession`; UI updates immediately to `Cancelling…` while keeping the window responsive.
-3. **Interactive GUI verification & screenshots:** Blocked in automated terminal by macOS TCC (Screen Recording & Accessibility permissions); pending user interactive testing & screenshots.
+1. **Interactive GUI verification & screenshots:** Blocked in automated terminal by macOS TCC (Screen Recording & Accessibility permissions); pending user interactive testing & screenshots.
+2. **Android-to-External-Finder drag-and-drop:** **PENDING** (requires AppKit `NSDraggingSource` + `NSFilePromiseProvider`).
+3. **Download cancellation native timeout (`~60 s`):** Inherited from `libmtp` `ptp_usb_control_cancel_request` on MediaTek Android and requires `recoverSession`; UI updates immediately and stays responsive.
 4. **Full `Xcode.app` & signing identity:** Not required for current SwiftPM `.app` builds; needed later for `.xcodeproj`/DMG distribution.
 
 ## Current Blockers
 
-- **NONE** for USB core, M2-A completion, or W1 preparation. (Interactive GUI verification and screenshots require manual user execution/capture.)
+- **NONE** for USB core, M2-A/M2-B code completion, or W1 preparation.
 
 ---
 
@@ -65,4 +64,4 @@
 ## Wi-Fi W1 Readiness & Next Authorized Tasks
 
 - **W1 Implementation Status:** **NOT STARTED** (`PROTOCOL.md` v1.0 and `Shared/WIFI_V1_FIXTURES.json` synchronized and reviewed; USB remains independent of Wi-Fi).
-- **Immediate Next Step:** Complete M1-C / M2-A interactive GUI verification (Finder-like navigation, multi-select, internal & Finder-to-Android drag-and-drop, Light/Dark screenshots), add remaining Phase 1 file-management UI or AppKit `NSFilePromiseProvider` if desired, and proceed to isolated **Wi-Fi W1** (`_droidbridge._tcp.local.` DNS-SD, Keychain ECDSA P-256 + `spki` pin, TLS 1.3/1.2 HTTP/1.1 server, QR invite & `POST /v1/pair`).
+- **Immediate Next Step:** Complete user interactive GUI sign-off & Dark/Light screenshots for M1-C/M2-A/M2-B, then proceed to isolated **Wi-Fi W1** (`_droidbridge._tcp.local.` DNS-SD, Keychain ECDSA P-256 + `spki` pin, TLS 1.3/1.2 HTTP/1.1 server, QR invite & `POST /v1/pair`) or AppKit `NSFilePromiseProvider` if prioritized by Master Control.

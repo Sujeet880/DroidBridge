@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public struct LocalFileItem: Identifiable, Hashable, Sendable {
     public let id: URL
@@ -6,15 +7,24 @@ public struct LocalFileItem: Identifiable, Hashable, Sendable {
     public let isDirectory: Bool
     public let size: UInt64
     public let modifiedAt: Date?
+    public let contentType: UTType?
 
     public var url: URL { id }
 
-    public init(url: URL, name: String, isDirectory: Bool, size: UInt64, modifiedAt: Date?) {
+    public init(
+        url: URL,
+        name: String,
+        isDirectory: Bool,
+        size: UInt64,
+        modifiedAt: Date?,
+        contentType: UTType? = nil
+    ) {
         self.id = url
         self.name = name
         self.isDirectory = isDirectory
         self.size = size
         self.modifiedAt = modifiedAt
+        self.contentType = contentType ?? UTType(filenameExtension: url.pathExtension)
     }
 }
 
@@ -187,7 +197,8 @@ public enum LocalBrowserService {
                 .nameKey,
                 .isDirectoryKey,
                 .fileSizeKey,
-                .contentModificationDateKey
+                .contentModificationDateKey,
+                .contentTypeKey
             ]
             let entries = try fm.contentsOfDirectory(
                 at: canonicalDir,
@@ -205,13 +216,15 @@ public enum LocalBrowserService {
                 let name = values?.name ?? canonical.lastPathComponent
                 let size = isDir ? 0 : UInt64(max(0, values?.fileSize ?? 0))
                 let modified = values?.contentModificationDate
+                let contentType = values?.contentType
                 items.append(
                     LocalFileItem(
                         url: canonical,
                         name: name,
                         isDirectory: isDir,
                         size: size,
-                        modifiedAt: modified
+                        modifiedAt: modified,
+                        contentType: contentType
                     )
                 )
             }
