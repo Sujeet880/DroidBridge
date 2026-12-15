@@ -51,11 +51,24 @@ fun SettingsScreen(
     onOpenDevices: () -> Unit,
     onSafFolderSelected: (Uri) -> Unit = {},
     onClearSafFolder: () -> Unit = {},
+    onAddFolderGrant: (macId: String, Uri) -> Unit = { _, _ -> },
+    onToggleGrantAccess: (grantId: String) -> Unit = {},
+    onRevokeFolderGrant: (grantId: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
     val context = LocalContext.current
     val supportsMediaStore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    var pendingGrantMacId by remember { mutableStateOf<String?>(null) }
+    val shareFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri: Uri? ->
+        val targetMac = pendingGrantMacId
+        pendingGrantMacId = null
+        if (treeUri != null && targetMac != null) {
+            onAddFolderGrant(targetMac, treeUri)
+        }
+    }
     val hasValidSaf = SafDestinationHelper.hasValidPersistedTreePermission(
         context.contentResolver,
         uiState.safDestinationTreeUri,
@@ -201,6 +214,78 @@ fun SettingsScreen(
                         if (hasValidSaf && supportsMediaStore) {
                             TextButton(onClick = onClearSafFolder) {
                                 Text("Use Default", color = colors.primaryAccent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.dp, colors.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(DroidBridgeSpacing.standard),
+                    verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
+                ) {
+                    Text(
+                        text = "Shared Folders (for Mac)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.primaryText,
+                    )
+                    Text(
+                        text = "Allow paired MacBooks to browse authorized Android folders while the app is open.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryText,
+                    )
+                    if (uiState.pairedMacs.isEmpty()) {
+                        Text(
+                            text = "Pair a MacBook first to authorize shared folders.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.tertiaryText,
+                        )
+                    } else {
+                        uiState.pairedMacs.forEach { mac ->
+                            SecondaryActionButton(
+                                label = "Share Folder with ${mac.name}",
+                                onClick = {
+                                    pendingGrantMacId = mac.id
+                                    shareFolderLauncher.launch(null)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    uiState.folderGrants.forEach { grant ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = grant.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.primaryText,
+                                )
+                                Text(
+                                    text = if (grant.access == "read_write") "Read & write" else "Read-only",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.secondaryText,
+                                )
+                            }
+                            TextButton(onClick = { onToggleGrantAccess(grant.grantId) }) {
+                                Text(
+                                    text = if (grant.access == "read_write") "Set Read-only" else "Allow Write",
+                                    color = colors.primaryAccent,
+                                )
+                            }
+                            TextButton(onClick = { onRevokeFolderGrant(grant.grantId) }) {
+                                Text("Revoke", color = colors.error)
                             }
                         }
                     }

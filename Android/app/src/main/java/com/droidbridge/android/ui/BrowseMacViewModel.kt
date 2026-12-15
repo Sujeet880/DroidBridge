@@ -1,0 +1,323 @@
+package com.droidbridge.android.ui
+
+import android.net.Uri
+import android.os.Build
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.droidbridge.android.data.DeviceRepository
+import com.droidbridge.android.data.SettingsRepository
+import com.droidbridge.android.data.remotefs.RemoteBrowseRepository
+import com.droidbridge.android.data.remotefs.RemoteFsResult
+import com.droidbridge.android.model.DeviceConnectionState
+import com.droidbridge.android.model.MacDevice
+import com.droidbridge.android.network.protocol.RemoteEntryDto
+import com.droidbridge.android.network.protocol.RemoteGrantDto
+import com.droidbridge.android.ui.screens.ReceivingDestinationMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class BrowseMacUiState(
+    val selectedDevice: MacDevice? = null,
+    val grants: List<RemoteGrantDto> = emptyList(),
+    val selectedGrant: RemoteGrantDto? = null,
+    val currentPath: List<String> = emptyList(),
+    val entries: List<RemoteEntryDto> = emptyList(),
+    val nextCursor: String? = null,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val errorMessage: String? = null,
+    val isUnsupported: Boolean = false,
+    val statusMessage: String? = null,
+    val thumbnails: Map<String, ByteArray> = emptyMap(),
+)
+
+class BrowseMacViewModel(
+    private val deviceRepository: DeviceRepository,
+    private val remoteBrowseRepository: RemoteBrowseRepository,
+    private val settingsRepository: SettingsRepository,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        BrowseMacUiState(selectedDevice = deviceRepository.selectedDevice.value),
+    )
+    val uiState: StateFlow<BrowseMacUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            deviceRepository.selectedDevice.collect { device ->
+                val previousId = _uiState.value.selectedDevice?.id
+                val changedDevice = previousId != device?.id
+                _uiState.update { state ->
+                    if (changedDevice || device?.connectionState != DeviceConnectionState.CONNECTED) {
+                        state.copy(
+                            selectedDevice = device,
+                            grants = if (changedDevice) emptyList() else state.grants,
+                            selectedGrant = if (changedDevice) null else state.selectedGrant,
+                            currentPath = if (changedDevice) emptyList() else state.currentPath,
+                            entries = if (changedDevice) emptyList() else state.entries,
+                            nextCursor = if (changedDevice) null else state.nextCursor,
+                            errorMessage = null,
+                            isUnsupported = false,
+                        )
+                    } else {
+                        state.copy(selectedDevice = device)
+                    }
+                }
+                if (device?.connectionState == DeviceConnectionState.CONNECTED &&
+                    (changedDevice || _uiState.value.grants.isEmpty())
+                ) {
+                    loadGrants()
+                }
+            }
+        }
+    }
+
+    fun loadGrants() {
+        val device = _uiState.value.selectedDevice ?: return
+        if (device.connectionState != DeviceConnectionState.CONNECTED) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null, isUnsupported = false) }
+            when (val res = remoteBrowseRepository.listGrants(device.id)) {
+                is RemoteFsResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            grants = res.data,
+                            selectedGrant = null,
+                            currentPath = emptyList(),
+                            entries = emptyList(),
+                            nextCursor = null,
+                            isLoading = false,
+                            errorMessage = null,
+                            isUnsupported = false,
+                        )
+                    }
+                }
+                is RemoteFsResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = res.message,
+                            isUnsupported = res.isUnsupported,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openGrant(grant: RemoteGrantDto) {
+        _uiState.update {
+            it.copy(
+                selectedGrant = grant,
+                currentPath = emptyList(),
+                entries = emptyList(),
+                nextCursor = null,
+                thumbnails = emptyMap(),
+                errorMessage = null,
+            )
+        }
+        loadDirectory(grant.grantId, emptyList(), cursor = null, append = false)
+    }
+
+    fun openDirectory(name: String) {
+        val grant = _uiState.value.selectedGrant ?: return
+        val nextPath = _uiState.value.currentPath + name
+        loadDirectory(grant.grantId, nextPath, cursor = null, append = false)
+    }
+
+    fun navigateToBreadcrumb(index: Int) {
+        val grant = _uiState.value.selectedGrant ?: return
+        if (index < 0) {
+            _uiState.update {
+                it.copy(
+                    selectedGrant = null,
+                    currentPath = emptyList(),
+                    entries = emptyList(),
+                    nextCursor = null,
+                    errorMessage = null,
+                )
+            }
+            return
+        }
+        val nextPath = _uiState.value.currentPath.take(index)
+        loadDirectory(grant.grantId, nextPath, cursor = null, append = false)
+    }
+
+    fun navigateUp(): Boolean {
+        val state = _uiState.value
+        val grant = state.selectedGrant ?: return false
+        return if (state.currentPath.isNotEmpty()) {
+            loadDirectory(grant.grantId, state.currentPath.dropLast(1), cursor = null, append = false)
+            true
+        } else {
+            _uiState.update {
+                it.copy(
+                    selectedGrant = null,
+                    entries = emptyList(),
+                    nextCursor = null,
+                    errorMessage = null,
+                )
+            }
+            true
+        }
+    }
+
+    fun loadMore() {
+        val state = _uiState.value
+        val grant = state.selectedGrant ?: return
+        val cursor = state.nextCursor ?: return
+        if (state.isLoadingMore || state.isLoading) return
+        loadDirectory(grant.grantId, state.currentPath, cursor = cursor, append = true)
+    }
+
+    fun refreshCurrent() {
+        val state = _uiState.value
+        val grant = state.selectedGrant
+        if (grant == null) {
+            loadGrants()
+        } else {
+            loadDirectory(grant.grantId, state.currentPath, cursor = null, append = false)
+        }
+    }
+
+    fun downloadFile(entry: RemoteEntryDto) {
+        val state = _uiState.value
+        val device = state.selectedDevice ?: return
+        val grant = state.selectedGrant ?: return
+        val safUri = settingsRepository.safDestinationTreeUri.value
+        val mode = when {
+            !safUri.isNullOrBlank() -> ReceivingDestinationMode.SAF_TREE
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ReceivingDestinationMode.MEDIA_STORE_DOWNLOADS
+            else -> {
+                _uiState.update {
+                    it.copy(errorMessage = "Select a receiving folder in Settings first.")
+                }
+                return
+            }
+        }
+        val sessionId = remoteBrowseRepository.startDownload(
+            macId = device.id,
+            grantId = grant.grantId,
+            path = state.currentPath + entry.name,
+            entry = entry,
+            destinationMode = mode,
+            safTreeUri = safUri,
+        )
+        if (sessionId != null) {
+            _uiState.update { it.copy(statusMessage = "Downloading ${entry.name}…") }
+        } else {
+            _uiState.update { it.copy(errorMessage = "Could not start download.") }
+        }
+    }
+
+    fun uploadFile(uri: Uri, displayName: String, sizeBytes: Long?) {
+        val state = _uiState.value
+        val device = state.selectedDevice ?: return
+        val grant = state.selectedGrant ?: return
+        if (grant.access != "read_write") {
+            _uiState.update { it.copy(errorMessage = "This Mac folder is read-only.") }
+            return
+        }
+        val sessionId = remoteBrowseRepository.startUpload(
+            macId = device.id,
+            grantId = grant.grantId,
+            parentPath = state.currentPath,
+            localUri = uri,
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+        )
+        if (sessionId != null) {
+            _uiState.update { it.copy(statusMessage = "Uploading $displayName…") }
+        } else {
+            _uiState.update { it.copy(errorMessage = "Could not start upload.") }
+        }
+    }
+
+    fun createFolder(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val state = _uiState.value
+        val device = state.selectedDevice ?: return
+        val grant = state.selectedGrant ?: return
+        viewModelScope.launch {
+            when (val res = remoteBrowseRepository.createDirectory(device.id, grant.grantId, state.currentPath + trimmed)) {
+                is RemoteFsResult.Success -> {
+                    _uiState.update { it.copy(statusMessage = "Created folder \"$trimmed\"") }
+                    loadDirectory(grant.grantId, state.currentPath, cursor = null, append = false)
+                }
+                is RemoteFsResult.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+            }
+        }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private fun loadDirectory(
+        grantId: String,
+        path: List<String>,
+        cursor: String?,
+        append: Boolean,
+    ) {
+        val device = _uiState.value.selectedDevice ?: return
+        viewModelScope.launch {
+            _uiState.update {
+                if (append) {
+                    it.copy(isLoadingMore = true, errorMessage = null)
+                } else {
+                    it.copy(isLoading = true, currentPath = path, errorMessage = null)
+                }
+            }
+            when (val res = remoteBrowseRepository.listDirectory(device.id, grantId, path, cursor = cursor)) {
+                is RemoteFsResult.Success -> {
+                    val newEntries = res.data.entries
+                    _uiState.update { state ->
+                        state.copy(
+                            currentPath = path,
+                            entries = if (append) state.entries + newEntries else newEntries,
+                            nextCursor = res.data.nextCursor,
+                            isLoading = false,
+                            isLoadingMore = false,
+                            errorMessage = null,
+                        )
+                    }
+                    prefetchThumbnails(device.id, grantId, path, newEntries)
+                }
+                is RemoteFsResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isLoadingMore = false,
+                            errorMessage = res.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun prefetchThumbnails(
+        macId: String,
+        grantId: String,
+        path: List<String>,
+        entries: List<RemoteEntryDto>,
+    ) {
+        entries.filter { it.hasThumbnail && it.kind == "file" }.take(24).forEach { entry ->
+            val key = entryKey(grantId, path, entry.name)
+            if (_uiState.value.thumbnails.containsKey(key)) return@forEach
+            viewModelScope.launch {
+                val bytes = remoteBrowseRepository.loadThumbnail(macId, grantId, path + entry.name) ?: return@launch
+                _uiState.update { state ->
+                    state.copy(thumbnails = state.thumbnails + (key to bytes))
+                }
+            }
+        }
+    }
+
+    fun entryKey(grantId: String, path: List<String>, name: String): String =
+        "$grantId|${(path + name).joinToString("/")}"
+}

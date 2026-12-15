@@ -52,6 +52,7 @@ fun HomeScreen(
     onCancelTransfer: (String) -> Unit,
     onDismissTransfer: (String) -> Unit,
     onSendFiles: () -> Unit = {},
+    onBrowseMac: () -> Unit = {},
     onSafFolderSelected: (Uri) -> Unit = {},
     onAcceptOffer: (IncomingWifiOffer, ReceivingDestinationMode) -> Unit = { _, _ -> },
     onRejectOffer: (IncomingWifiOffer) -> Unit = {},
@@ -120,14 +121,13 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
                         ) {
                             SecondaryActionButton(
-                                label = "Switch Mac",
-                                onClick = onChangeDevice,
+                                label = "Browse Mac",
+                                onClick = onBrowseMac,
                                 modifier = Modifier.weight(1f),
                             )
                             SecondaryActionButton(
-                                label = "Add Device",
-                                icon = Icons.Outlined.QrCodeScanner,
-                                onClick = onAddDevice,
+                                label = "Switch Mac",
+                                onClick = onChangeDevice,
                                 modifier = Modifier.weight(1f),
                             )
                         }

@@ -82,7 +82,7 @@ sealed interface W2ApiResult<out T> {
  * - DELETE /v1/pairing
  */
 class DroidBridgeApiClient(
-    private val networkContextProvider: () -> LocalNetworkContext = { LocalNetworkContext() },
+    internal val networkContextProvider: () -> LocalNetworkContext = { LocalNetworkContext() },
     private val diagnosticLog: W1DiagnosticLog = W1DiagnosticLog(),
     private val clientFactory: (host: String, spki: String, readTimeoutSeconds: Long, ctx: LocalNetworkContext) -> OkHttpClient =
         { host, spki, timeout, ctx ->
@@ -102,11 +102,11 @@ class DroidBridgeApiClient(
         clientFactory = { host, spki, timeout, _ -> clientFactory(host, spki, timeout) },
     )
 
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val octetStreamMediaType = "application/octet-stream".toMediaType()
+    internal val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    internal val octetStreamMediaType = "application/octet-stream".toMediaType()
     private val clientCache = ConcurrentHashMap<String, OkHttpClient>()
 
-    private fun getOrCreateClient(
+    internal fun getOrCreateClient(
         host: String,
         expectedSpki: String,
         readTimeoutSeconds: Long,
@@ -590,7 +590,7 @@ class DroidBridgeApiClient(
         }
     }
 
-    private fun streamingClient(host: String, expectedSpki: String): OkHttpClient {
+    internal fun streamingClient(host: String, expectedSpki: String): OkHttpClient {
         return getOrCreateClient(host, expectedSpki, 60L, networkContextProvider())
             .newBuilder()
             .writeTimeout(60L, TimeUnit.SECONDS)
@@ -598,15 +598,16 @@ class DroidBridgeApiClient(
             .build()
     }
 
-    private suspend fun <T> executeJsonGet(
+    internal suspend fun <T> executeJsonGet(
         host: String,
         port: Int,
         path: String,
         expectedSpki: String,
         bearerToken: String,
+        readTimeoutSeconds: Long = 15L,
         parser: (String) -> T,
     ): W2ApiResult<T> = withContext(Dispatchers.IO) {
-        val client = getOrCreateClient(host, expectedSpki, 15L, networkContextProvider())
+        val client = getOrCreateClient(host, expectedSpki, readTimeoutSeconds, networkContextProvider())
         val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port$path"
         try {
             val request = Request.Builder()
@@ -624,7 +625,7 @@ class DroidBridgeApiClient(
         }
     }
 
-    private suspend fun <T> executeJsonPost(
+    internal suspend fun <T> executeJsonPost(
         host: String,
         port: Int,
         path: String,
@@ -652,7 +653,35 @@ class DroidBridgeApiClient(
         }
     }
 
-    private fun <T> parseW2Response(
+    internal suspend fun <T> executeJsonPut(
+        host: String,
+        port: Int,
+        path: String,
+        expectedSpki: String,
+        bearerToken: String,
+        bodyJson: String,
+        expectedCodes: Set<Int>,
+        parser: (String) -> T,
+    ): W2ApiResult<T> = withContext(Dispatchers.IO) {
+        val client = getOrCreateClient(host, expectedSpki, 15L, networkContextProvider())
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port$path"
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .put(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val rawBody = readBoundedBody(response.body)
+                parseW2Response(response.code, rawBody, expectedCodes, parser)
+            }
+        } catch (t: Throwable) {
+            if (t is IOException) evictPeerConnections(host)
+            mapW2Throwable("PUT $path", host, port, t)
+        }
+    }
+
+    internal fun <T> parseW2Response(
         code: Int,
         rawBody: String,
         expectedCodes: Set<Int>,
@@ -676,7 +705,7 @@ class DroidBridgeApiClient(
         )
     }
 
-    private fun <T> mapW2Throwable(
+    internal fun <T> mapW2Throwable(
         op: String,
         host: String,
         port: Int,
@@ -699,7 +728,7 @@ class DroidBridgeApiClient(
         }
     }
 
-    private fun readBoundedBody(body: ResponseBody?): String {
+    internal fun readBoundedBody(body: ResponseBody?): String {
         if (body == null) return ""
         val declared = body.contentLength()
         if (declared > ProtocolJsonParser.MAX_JSON_BYTES) {

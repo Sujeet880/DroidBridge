@@ -3,6 +3,7 @@ package com.droidbridge.android.data
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import com.droidbridge.android.data.remotefs.AndroidRemoteFsRelay
 import com.droidbridge.android.model.TransferDirection
 import com.droidbridge.android.model.TransferStatus
 import com.droidbridge.android.network.W1DiagnosticLog
@@ -72,6 +73,7 @@ class WifiTransferCoordinator(
     private val localTransferRepository: LocalTransferRepository,
     private val apiClient: DroidBridgeApiClient,
     private val diagnosticLog: W1DiagnosticLog = W1DiagnosticLog(),
+    private val remoteFsRelay: AndroidRemoteFsRelay? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val appContext = context.applicationContext
@@ -84,7 +86,9 @@ class WifiTransferCoordinator(
 
     private val handledOfferKeys = ConcurrentHashMap.newKeySet<String>()
     private val lastReverifyMs = ConcurrentHashMap<String, Long>()
+    private val syncedRelayPeers = ConcurrentHashMap.newKeySet<String>()
     private var pollingJob: Job? = null
+    private var relayPollingJob: Job? = null
 
     private val startupCleanupJob: Job = scope.launch {
         ReceivingStorageManager(
@@ -94,18 +98,50 @@ class WifiTransferCoordinator(
     }
 
     fun startForegroundPolling() {
-        if (pollingJob?.isActive == true) return
-        pollingJob = scope.launch {
-            while (isActive) {
-                pollOffersOnce()
-                delay(OFFER_POLL_INTERVAL_MS)
+        if (pollingJob?.isActive != true) {
+            pollingJob = scope.launch {
+                while (isActive) {
+                    pollOffersOnce()
+                    delay(OFFER_POLL_INTERVAL_MS)
+                }
             }
+        }
+        if (remoteFsRelay != null && relayPollingJob?.isActive != true) {
+            relayPollingJob = scope.launch {
+                while (isActive) {
+                    val peers = wifiDeviceRepository.getAuthenticatedPeers()
+                        .filter { it.supportsRemoteFs }
+                    val activeKeys = peers.map { it.pairId.lowercase() }.toSet()
+                    syncedRelayPeers.retainAll(activeKeys)
+                    for (peer in peers) {
+                        val key = peer.pairId.lowercase()
+                        if (syncedRelayPeers.add(key)) {
+                            remoteFsRelay.syncGrantsForPeer(peer)
+                        }
+                        remoteFsRelay.pollAndHandleOnce(peer, waitMs = 2_000L)
+                    }
+                    delay(if (peers.isEmpty()) OFFER_POLL_INTERVAL_MS else 500L)
+                }
+            }
+        }
+    }
+
+    fun syncRemoteGrantsNow(pairId: String) {
+        val relay = remoteFsRelay ?: return
+        scope.launch {
+            val peer = wifiDeviceRepository.getAuthenticatedPeers()
+                .firstOrNull { it.pairId.equals(pairId, ignoreCase = true) && it.supportsRemoteFs }
+                ?: return@launch
+            relay.syncGrantsForPeer(peer)
         }
     }
 
     fun stopForegroundPolling() {
         pollingJob?.cancel()
         pollingJob = null
+        relayPollingJob?.cancel()
+        relayPollingJob = null
+        syncedRelayPeers.clear()
     }
 
     internal suspend fun pollOffersOnce() {

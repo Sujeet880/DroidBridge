@@ -35,11 +35,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.droidbridge.android.data.AppContainer
+import com.droidbridge.android.ui.BrowseMacViewModel
 import com.droidbridge.android.ui.DevicesViewModel
 import com.droidbridge.android.ui.DroidBridgeViewModelFactory
 import com.droidbridge.android.ui.HistoryViewModel
 import com.droidbridge.android.ui.HomeViewModel
 import com.droidbridge.android.ui.SettingsViewModel
+import com.droidbridge.android.ui.screens.BrowseMacScreen
 import com.droidbridge.android.ui.screens.DevicesScreen
 import com.droidbridge.android.ui.screens.HistoryScreen
 import com.droidbridge.android.ui.screens.HomeScreen
@@ -59,6 +61,7 @@ sealed class DroidBridgeRoute(
     data object Settings : DroidBridgeRoute("settings", "Settings", Icons.Outlined.Settings)
     data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair Mac")
     data object SendFiles : DroidBridgeRoute("send_files", "Send Files")
+    data object BrowseMac : DroidBridgeRoute("browse_mac", "Browse Mac")
 }
 
 private val bottomDestinations = listOf(
@@ -76,7 +79,8 @@ fun DroidBridgeApp(container: AppContainer) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route ||
-        currentDestination?.route == DroidBridgeRoute.SendFiles.route
+        currentDestination?.route == DroidBridgeRoute.SendFiles.route ||
+        currentDestination?.route == DroidBridgeRoute.BrowseMac.route
     val colors = DroidBridgeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
     val pendingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
@@ -210,6 +214,11 @@ fun DroidBridgeApp(container: AppContainer) {
                             launchSingleTop = true
                         }
                     },
+                    onBrowseMac = {
+                        navController.navigate(DroidBridgeRoute.BrowseMac.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onSafFolderSelected = vm::onSafFolderSelected,
                     onAcceptOffer = vm::acceptOffer,
                     onRejectOffer = vm::rejectOffer,
@@ -285,6 +294,25 @@ fun DroidBridgeApp(container: AppContainer) {
                 )
             }
 
+            composable(DroidBridgeRoute.BrowseMac.route) {
+                val vm: BrowseMacViewModel = viewModel(factory = factory)
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                BrowseMacScreen(
+                    uiState = uiState,
+                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onRefresh = vm::refreshCurrent,
+                    onOpenGrant = vm::openGrant,
+                    onOpenDirectory = vm::openDirectory,
+                    onNavigateBreadcrumb = vm::navigateToBreadcrumb,
+                    onNavigateUp = vm::navigateUp,
+                    onLoadMore = vm::loadMore,
+                    onDownloadFile = vm::downloadFile,
+                    onUploadFile = vm::uploadFile,
+                    onCreateFolder = vm::createFolder,
+                    onClearStatusMessage = vm::clearStatusMessage,
+                )
+            }
+
             composable(DroidBridgeRoute.Settings.route) {
                 val vm: SettingsViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -295,6 +323,9 @@ fun DroidBridgeApp(container: AppContainer) {
                     onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                     onSafFolderSelected = { uri -> vm.updateSafDestinationTreeUri(uri.toString()) },
                     onClearSafFolder = { vm.updateSafDestinationTreeUri(null) },
+                    onAddFolderGrant = vm::addFolderGrant,
+                    onToggleGrantAccess = vm::toggleGrantAccess,
+                    onRevokeFolderGrant = vm::revokeFolderGrant,
                 )
             }
         }

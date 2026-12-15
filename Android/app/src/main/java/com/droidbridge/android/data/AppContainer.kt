@@ -9,10 +9,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.droidbridge.android.data.identity.InstallationIdentityStore
+import com.droidbridge.android.data.remotefs.AndroidFolderGrantStore
+import com.droidbridge.android.data.remotefs.AndroidRemoteFsRelay
+import com.droidbridge.android.data.remotefs.RemoteBrowseRepository
 import com.droidbridge.android.data.trust.TrustedPeerStore
 import com.droidbridge.android.network.PeerEndpointResolver
 import com.droidbridge.android.network.W1DiagnosticLog
 import com.droidbridge.android.network.api.DroidBridgeApiClient
+import com.droidbridge.android.network.api.RemoteFsApiClient
 import com.droidbridge.android.network.discovery.NsdDiscoveryManager
 import java.io.File
 
@@ -38,6 +42,11 @@ class AppContainer(context: Context) {
         diagnosticLog = w1DiagnosticLog,
     )
 
+    val androidFolderGrantStore = AndroidFolderGrantStore(
+        file = File(appContext.filesDir, "droidbridge_folder_grants.json"),
+        contentResolver = appContext.contentResolver,
+    )
+
     val wifiDeviceRepository = WifiDeviceRepository(
         trustedPeerStore = trustedPeerStore,
         identityStore = installationIdentityStore,
@@ -45,9 +54,18 @@ class AppContainer(context: Context) {
         apiClient = apiClient,
         settingsRepository = settingsRepository,
         networkContextProvider = { PeerEndpointResolver.captureLocalNetworkContext(appContext) },
+        onPairRevoked = { pairId -> androidFolderGrantStore.revokeAllForPair(pairId) },
     )
 
     val localTransferRepository = LocalTransferRepository(transferHistoryStore)
+
+    val remoteFsApiClient = RemoteFsApiClient(apiClient)
+    val androidRemoteFsRelay = AndroidRemoteFsRelay(
+        context = appContext,
+        grantStore = androidFolderGrantStore,
+        remoteFsApiClient = remoteFsApiClient,
+        stagingDir = File(appContext.cacheDir, "w2_transfer_staging/relay"),
+    )
 
     val wifiTransferCoordinator = WifiTransferCoordinator(
         context = appContext,
@@ -55,6 +73,15 @@ class AppContainer(context: Context) {
         localTransferRepository = localTransferRepository,
         apiClient = apiClient,
         diagnosticLog = w1DiagnosticLog,
+        remoteFsRelay = androidRemoteFsRelay,
+    )
+
+    val remoteBrowseRepository = RemoteBrowseRepository(
+        context = appContext,
+        wifiDeviceRepository = wifiDeviceRepository,
+        localTransferRepository = localTransferRepository,
+        remoteFsApiClient = remoteFsApiClient,
+        stagingRoot = File(appContext.cacheDir, "w2_transfer_staging"),
     )
 
     val deviceRepository: DeviceRepository = wifiDeviceRepository

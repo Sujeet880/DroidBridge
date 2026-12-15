@@ -15,11 +15,12 @@ import com.droidbridge.android.data.UnpairOutcome
 import com.droidbridge.android.data.UriFileMetadataReader
 import com.droidbridge.android.data.WifiDeviceRepository
 import com.droidbridge.android.data.WifiTransferCoordinator
+import com.droidbridge.android.data.remotefs.AndroidFolderGrant
+import com.droidbridge.android.data.remotefs.AndroidFolderGrantStore
 import com.droidbridge.android.ui.screens.ReceivingDestinationMode
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.model.PickedFileItem
-import com.droidbridge.android.model.RemoteFolderPlaceholder
 import com.droidbridge.android.model.ThemeMode
 import com.droidbridge.android.model.TransferRecord
 import com.droidbridge.android.network.discovery.DiscoveredMacEndpoint
@@ -338,32 +339,6 @@ class SendFilesViewModel(
     }
 }
 
-data class BrowseMacUiState(
-    val selectedDevice: MacDevice? = null,
-    val folders: List<RemoteFolderPlaceholder> = emptyList(),
-)
-
-class BrowseMacViewModel(
-    private val deviceRepository: DeviceRepository,
-) : ViewModel() {
-
-    val uiState: StateFlow<BrowseMacUiState> = deviceRepository.selectedDevice
-        .map { device ->
-            BrowseMacUiState(
-                selectedDevice = device,
-                folders = deviceRepository.getPlaceholderFoldersFor(device),
-            )
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = BrowseMacUiState(
-                selectedDevice = deviceRepository.selectedDevice.value,
-                folders = deviceRepository.getPlaceholderFoldersFor(deviceRepository.selectedDevice.value),
-            ),
-        )
-}
-
 data class HistoryUiState(
     val records: List<TransferRecord> = emptyList(),
     val isDemoModeEnabled: Boolean = false,
@@ -398,21 +373,31 @@ data class SettingsUiState(
     val localDeviceName: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val safDestinationTreeUri: String? = null,
+    val folderGrants: List<AndroidFolderGrant> = emptyList(),
+    val pairedMacs: List<MacDevice> = emptyList(),
 )
 
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
+    private val deviceRepository: DeviceRepository,
+    private val folderGrantStore: AndroidFolderGrantStore,
+    private val wifiDeviceRepository: WifiDeviceRepository?,
+    private val wifiTransferCoordinator: WifiTransferCoordinator?,
 ) : ViewModel() {
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.localDeviceName,
         settingsRepository.themeMode,
         settingsRepository.safDestinationTreeUri,
-    ) { name, theme, safUri ->
+        folderGrantStore.grants,
+        deviceRepository.devices,
+    ) { name, theme, safUri, grants, devices ->
         SettingsUiState(
             localDeviceName = name,
             themeMode = theme,
             safDestinationTreeUri = safUri,
+            folderGrants = grants,
+            pairedMacs = devices,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -421,6 +406,8 @@ class SettingsViewModel(
             localDeviceName = settingsRepository.localDeviceName.value,
             themeMode = settingsRepository.themeMode.value,
             safDestinationTreeUri = settingsRepository.safDestinationTreeUri.value,
+            folderGrants = folderGrantStore.grants.value,
+            pairedMacs = deviceRepository.devices.value,
         ),
     )
 
@@ -430,6 +417,28 @@ class SettingsViewModel(
 
     fun updateSafDestinationTreeUri(uriString: String?) =
         settingsRepository.updateSafDestinationTreeUri(uriString)
+
+    fun addFolderGrant(macId: String, treeUri: Uri) {
+        val peer = wifiDeviceRepository?.trustedPeerFor(macId) ?: return
+        folderGrantStore.addGrant(pairId = peer.pairId, treeUri = treeUri)
+        wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
+    }
+
+    fun toggleGrantAccess(grantId: String) {
+        val current = folderGrantStore.grants.value.firstOrNull { it.grantId == grantId } ?: return
+        val next = if (current.access == AndroidFolderGrant.ACCESS_READ_WRITE) {
+            AndroidFolderGrant.ACCESS_READ_ONLY
+        } else {
+            AndroidFolderGrant.ACCESS_READ_WRITE
+        }
+        folderGrantStore.setGrantAccess(grantId, next)
+        wifiTransferCoordinator?.syncRemoteGrantsNow(current.pairId)
+    }
+
+    fun revokeFolderGrant(grantId: String) {
+        val removed = folderGrantStore.revokeGrant(grantId) ?: return
+        wifiTransferCoordinator?.syncRemoteGrantsNow(removed.pairId)
+    }
 }
 
 class DroidBridgeViewModelFactory(
@@ -450,11 +459,21 @@ class DroidBridgeViewModelFactory(
             modelClass.isAssignableFrom(SendFilesViewModel::class.java) ->
                 SendFilesViewModel(container.deviceRepository, container.wifiTransferCoordinator) as T
             modelClass.isAssignableFrom(BrowseMacViewModel::class.java) ->
-                BrowseMacViewModel(container.deviceRepository) as T
+                BrowseMacViewModel(
+                    container.deviceRepository,
+                    container.remoteBrowseRepository,
+                    container.settingsRepository,
+                ) as T
             modelClass.isAssignableFrom(HistoryViewModel::class.java) ->
                 HistoryViewModel(container.transferRepository) as T
             modelClass.isAssignableFrom(SettingsViewModel::class.java) ->
-                SettingsViewModel(container.settingsRepository) as T
+                SettingsViewModel(
+                    container.settingsRepository,
+                    container.deviceRepository,
+                    container.androidFolderGrantStore,
+                    container.wifiDeviceRepository,
+                    container.wifiTransferCoordinator,
+                ) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }

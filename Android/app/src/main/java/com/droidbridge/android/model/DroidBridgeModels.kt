@@ -46,6 +46,7 @@ data class MacDevice(
     val authStatus: PeerAuthStatus? = null,
     val discoveryInfo: DeviceDiscoveryInfo? = null,
     val isSimulated: Boolean = true,
+    val supportsRemoteFs: Boolean = false,
 )
 
 data class PickedFileItem(

@@ -37,7 +37,8 @@ object ProtocolJsonParser {
         "expired",
     )
 
-    private val strictJson = Json {
+    @PublishedApi
+    internal val strictJson = Json {
         ignoreUnknownKeys = true
         isLenient = false
         coerceInputValues = false
@@ -216,7 +217,7 @@ object ProtocolJsonParser {
 
     fun isValidSpkiHex(value: String): Boolean = SPKI_HEX_REGEX.matches(value)
 
-    private inline fun <reified T> decodeStrict(rawJson: String): T {
+    internal inline fun <reified T> decodeStrict(rawJson: String): T {
         val bytes = rawJson.toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_JSON_BYTES) {
             throw ProtocolValidationException("JSON payload exceeds 256 KiB limit")
@@ -231,13 +232,13 @@ object ProtocolJsonParser {
         }
     }
 
-    private fun requireVersion(v: Int) {
+    internal fun requireVersion(v: Int) {
         if (v != SUPPORTED_VERSION) {
             throw ProtocolValidationException("Unsupported protocol version: $v")
         }
     }
 
-    private fun requireUuid(value: String, field: String) {
+    internal fun requireUuid(value: String, field: String) {
         if (!UUID_REGEX.matches(value)) {
             throw ProtocolValidationException("Invalid UUID for $field")
         }

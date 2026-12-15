@@ -55,6 +55,7 @@ data class AuthenticatedPeerConnection(
     val spkiSha256: String,
     val pairId: String,
     val bearerToken: String,
+    val supportsRemoteFs: Boolean = false,
 ) {
     override fun toString(): String =
         "AuthenticatedPeerConnection(macId=$macId, displayName=$displayName, host=$host, port=$port, pairId=$pairId, token=[REDACTED])"
@@ -73,6 +74,7 @@ class WifiDeviceRepository(
     private val apiClient: DroidBridgeApiClient,
     private val settingsRepository: SettingsRepository,
     private val networkContextProvider: () -> LocalNetworkContext = { LocalNetworkContext() },
+    private val onPairRevoked: (pairId: String) -> Unit = {},
 ) : DeviceRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -82,6 +84,7 @@ class WifiDeviceRepository(
 
     private val _trustedRecords = MutableStateFlow<List<TrustedPeerRecord>>(emptyList())
     private val _authStatuses = MutableStateFlow<Map<String, Pair<PeerAuthStatus, String?>>>(emptyMap())
+    private val _peerCapabilities = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
     private val _selectedDeviceId = MutableStateFlow<String?>(null)
     private val _storageError = MutableStateFlow<String?>(null)
 
@@ -103,7 +106,8 @@ class WifiDeviceRepository(
         _trustedRecords,
         nsdDiscoveryManager.discoveredEndpoints,
         _authStatuses,
-    ) { trusted, discovered, authMap ->
+        _peerCapabilities,
+    ) { trusted, discovered, authMap, capMap ->
         val discoveredById = discovered.associateBy { it.macId.lowercase() }
         trusted.map { record ->
             val key = record.macId.lowercase()
@@ -111,6 +115,7 @@ class WifiDeviceRepository(
             val authEntry = authMap[key]
             val authStatus = authEntry?.first ?: PeerAuthStatus.TRUSTED_OFFLINE
             val statusMessage = authEntry?.second
+            val caps = capMap[key].orEmpty()
 
             val connectionState = when (authStatus) {
                 PeerAuthStatus.AUTHENTICATED -> DeviceConnectionState.CONNECTED
@@ -146,6 +151,7 @@ class WifiDeviceRepository(
                     DeviceDiscoveryInfo(isDiscovered = false)
                 },
                 isSimulated = false,
+                supportsRemoteFs = "remote_fs_v1" in caps,
             )
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -369,6 +375,7 @@ class WifiDeviceRepository(
         val statusPair = when (val result = finalResult) {
             is InfoApiResult.Authenticated -> {
                 retryJobs.remove(key)?.cancel()
+                _peerCapabilities.update { it + (key to result.info.capabilities.toSet()) }
                 if (result.info.name != record.displayName ||
                     workingHost != record.lastKnownHost ||
                     workingPort != record.lastKnownPort
@@ -442,8 +449,10 @@ class WifiDeviceRepository(
         }
 
         trustedPeerStore.removePeer(record.macId)
+        onPairRevoked(record.pairId)
         _trustedRecords.update { list -> list.filterNot { it.macId.equals(record.macId, ignoreCase = true) } }
         _authStatuses.update { it - record.macId.lowercase() }
+        _peerCapabilities.update { it - record.macId.lowercase() }
         if (_selectedDeviceId.value == record.macId) {
             _selectedDeviceId.value = _trustedRecords.value.firstOrNull()?.macId
         }
@@ -461,6 +470,9 @@ class WifiDeviceRepository(
         }
     }
 
+    fun trustedPeerFor(macId: String): TrustedPeerRecord? =
+        _trustedRecords.value.firstOrNull { it.macId.equals(macId, ignoreCase = true) }
+
     fun getAuthenticatedPeers(): List<AuthenticatedPeerConnection> {
         return _trustedRecords.value.mapNotNull { record ->
             val key = record.macId.lowercase()
@@ -475,6 +487,7 @@ class WifiDeviceRepository(
                 spkiSha256 = record.spkiSha256,
                 pairId = record.pairId,
                 bearerToken = record.bearerToken,
+                supportsRemoteFs = "remote_fs_v1" in _peerCapabilities.value[key].orEmpty(),
             )
         }
     }

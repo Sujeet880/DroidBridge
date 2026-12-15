@@ -51,6 +51,7 @@ data class InfoResponseDto(
     val macId: String,
     val name: String,
     val pairId: String,
+    val capabilities: List<String> = emptyList(),
 )
 
 @Serializable
