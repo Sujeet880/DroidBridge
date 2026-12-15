@@ -88,6 +88,7 @@
 
 ## Current Blockers
 
+- **Prompt 21A Physical Wi-Fi Pairing Unreachable (`Couldn't reach your Mac over Wi-Fi`):** Verified on macOS `1.3.0-phase3-dev` (`PID 1818`, `f26bc37`): `NWListener` is listening on `*:64455` (`en0` `192.168.31.33`), Bonjour `_droidbridge._tcp.local.` advertises `Pritams-MacBook-Air.local.:64455`, firewall (`State = 0`) and stealth mode (`off`) are disabled, TLS 1.3 handshake + SPKI `256b1c7c4969d5d5b4b93260726821c3b0f10ffe884449a8cb95961dffa23603` + `POST /v1/pair` (`400 INVALID_REQUEST`) + `GET /v1/info` (`401 UNAUTHORIZED`) all succeed locally. Kernel TCP logs (`com.apple.xnu.net.tcp`) and `WiFiServer` OSLog show **zero** inbound TCP SYN packets from Android on `en0:64455`, while `ping` to LAN peers (`192.168.31.85`, `192.168.31.103`) returns `No route to host` (gateway `192.168.31.1` succeeds). Check **System Settings → Privacy & Security → Local Network** for `DroidBridge` (rebuilt ad-hoc binary) and router AP/client isolation / phone VPN or band isolation; no macOS code regression found.
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 
