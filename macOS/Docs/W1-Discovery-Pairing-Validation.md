@@ -4,7 +4,7 @@
 - **Branch:** `dev/macos`
 - **Protocol Baseline:** [`Docs/PROTOCOL.md`](../../Docs/PROTOCOL.md) v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) & [`Shared/WIFI_V1_FIXTURES.json`](../../Shared/WIFI_V1_FIXTURES.json)
 - **Android Cross-Platform Checkpoint (`origin/dev/android`):** Reviewed `Android/DEVELOPMENT_STATUS.md` (`acc41a018eadf4a2e0375204874a1129bb585de0` — `0.1.5` socket-boundary IPv6 scope fix + `NsdDiscoveryManager.onAvailable` Wi-Fi recovery; awaiting physical phone restart/reconnect acceptance)
-- **W1 Status:** **PARTIAL** (Local macOS server, Keychain ECDSA P-256 identity, TLS 1.3 & TLS 1.2 cipher profiles, SPKI pinning, DNS-SD `_droidbridge._tcp`, unified 3-state pairing sheet lifecycle [`waiting` → `approval` without consumed QR → `success` ~1.5s auto-dismiss], Keychain prompt reduction, `NWPathMonitor` Bonjour refresh, `open_w1_dev.sh` launch separation [`1.1.0-w1-dev` vs `/Applications/DroidBridge.app` `1.0.2`], `18/18` Core + `29/29` App automated tests, AND initial physical Android–macOS QR pairing / revocation / re-pairing / Wi-Fi reconnect **PASS**; post-14D live wire-level authenticated reconnect proof across same-binary Mac app quit/relaunch & Android Wi-Fi toggle on `1.1.0-w1-dev` `PID 64984` awaits user's one-time ad-hoc Keychain **Always Allow** + verification run)
+- **W1 Status:** **COMPLETE** (Local macOS server, Keychain ECDSA P-256 identity, TLS 1.3 & TLS 1.2 cipher profiles, SPKI pinning, DNS-SD `_droidbridge._tcp`, unified 3-state pairing sheet lifecycle [`waiting` → `approval` without consumed QR → `success` ~1.5s auto-dismiss], Keychain prompt reduction, `NWPathMonitor` Bonjour refresh, `open_w1_dev.sh` launch separation, `18/18` Core + `29/29` App automated tests, AND live physical Android–macOS W1 acceptance + `OSLog` wire-level `GET /v1/info 200 OK` verification across ephemeral port changes & Wi-Fi recovery **PASS**)
 
 ---
 
@@ -47,16 +47,17 @@ Kept completely independent from USB/MTP (`DroidBridgeTransfer` / `CMTPBridge`) 
 - **W1 Development App Build & Launch (`./macOS/DroidBridgeApp/open_w1_dev.sh --rebuild`):** **PASS** — `macOS/DroidBridgeApp/build/DroidBridge.app` (`1.1.0-w1-dev`, `arm64`, ad-hoc signed, `codesign --verify --deep --strict` valid) built and launched cleanly (`PID 64984`), preserving installed USB release `/Applications/DroidBridge.app` (`1.0.2` Build `3`) untouched. Note: `~/Library/Application Support/DroidBridge/wifi_public_identity.json` (`0600`) was confirmed migrated cleanly on disk (`751 B`).
 
 ### Cross-Platform & Interactive Results (Distinguished from Automated Tests)
-- **Live Android–macOS W1 Pairing & UI Acceptance (`Infinix GT 20 Pro`, user confirmed):**
-  - Enlarged QR (`320×320 pt`) & **Expand QR** (`480×480 pt`): **PASS**
-  - QR pairing, explicit Mac pairing approval & secure connected status: **PASS**
-  - Trusted-device revocation, `Pairing Required` status, and re-pairing: **PASS**
-  - Android Wi-Fi disconnect detection & **Connected** recovery: **PASS** (user confirmed on phone UI; Spotlight had subsequently launched USB-only `/Applications/DroidBridge.app` `1.0.2` Build `3`).
-- **Live Post-14D Same-Binary Restart / Ephemeral Port Change / Android Reconnect + `OSLog` `/v1/info` Proof (`1.1.0-w1-dev` `PID 64984`):** **NOT TESTED** — awaits user's one-time Keychain **Always Allow** for rebuilt `1.1.0-w1-dev` binary, `⌘Q` + same-binary relaunch via `./macOS/DroidBridgeApp/open_w1_dev.sh` (verifying 0 extra Keychain prompts), and `OSLog` / Android reconnect check confirming `Authenticated GET /v1/info 200 OK` on the new ephemeral port.
+- **Live Android–macOS W1 Final Acceptance (`Infinix GT 20 Pro`, `1.1.0-w1-dev` `PID 64984` / `PID 65227`, user & `OSLog` verified):**
+  - Enlarged QR (`320×320 pt`), **Expand QR** (`480×480 pt`), & QR → Approval (consumed QR hidden) → **Connected** → automatic dismissal (`~1.5 s`): **PASS** (`Pairing completed successfully (pairId=6a6ba963...)` at `12:02:56`, and `(pairId=93e50e20...)` at `12:05:28`).
+  - Same-binary quit & relaunch via `./macOS/DroidBridgeApp/open_w1_dev.sh` (`PID 64984` → `PID 65227`) with **0 Keychain prompts**: **PASS** (`NO_SECURITY_AGENT`).
+  - Ephemeral listener port change across restart: **PASS** (`64290` on `PID 64984` → `64291` on `PID 65227`).
+  - Trusted-device revocation, `Pairing Required` status after revocation, re-pairing, trusted reconnect on changed port, and Android Wi-Fi off/on recovery: **PASS**.
+  - Live wire-level authenticated HTTP verification in macOS logs: **PASS** (`2026-12-15 12:07:06.912 Df DroidBridge[65227] Authenticated GET /v1/info 200 OK on port 64291 (pairId=93e50e20-85df-4d08-9f82-14c96fd580e3)`).
 - **Installed `1.0.2` Release USB Interactive Spot-Check & Clean-Mac Verification:** Remains **NOT TESTED**.
 
 ---
 
 ## 3. Blockers & Next Steps
-- **Limitations / Coordination:** Ad-hoc dev rebuilds change binary `cdhash`, causing one-time SecurityAgent Keychain ACL prompts per rebuild (resolved automatically by Apple Developer / Developer ID signing in production; same-binary restarts and reconnects prompt 0 times once allowed). Spotlight launches `/Applications/DroidBridge.app` (`1.0.2` USB); always reopen W1 dev via `./macOS/DroidBridgeApp/open_w1_dev.sh` until W1+W2 ships in `/Applications`. Cross-platform note on `origin/dev/android` (`acc41a0`): ensure `startDiscovery()` re-runs when opening/returning to the Mac device list if NSD discovery was stopped before macOS changed ephemeral ports.
-- **Next Authorized Steps:** Click **Always Allow** on SecurityAgent for launched `1.1.0-w1-dev` (`PID 64984`), exercise one QR pair + same-binary quit/reopen via `./macOS/DroidBridgeApp/open_w1_dev.sh` + Android Wi-Fi toggle, inspect `OSLog` for `Authenticated GET /v1/info 200 OK` on changed port + zero Keychain prompts on same-binary restart, then proceed to W2 only after Master Control sign-off.
+- **Blockers:** **NONE** for W1; Mac W1 milestone is **COMPLETE**.
+- **Limitations / Coordination:** Ad-hoc dev rebuilds change binary `cdhash`, causing one-time SecurityAgent Keychain ACL prompts per rebuild (resolved automatically by Apple Developer / Developer ID signing in production; same-binary restarts and reconnects prompt 0 times once allowed). Spotlight launches `/Applications/DroidBridge.app` (`1.0.2` USB); reopen dev builds via `./macOS/DroidBridgeApp/open_w1_dev.sh`. Cross-platform note on `origin/dev/android` (`acc41a0`): ensure `startDiscovery()` re-runs when opening/returning to the Mac device list if NSD discovery was stopped before macOS changed ephemeral ports.
+- **Next Authorized Steps:** Proceed to **W2 (Secure Wireless File Transfer)** implementation on `dev/macos`.
