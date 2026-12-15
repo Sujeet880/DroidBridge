@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 /// Local macOS notification coordinator for incoming Wi-Fi file offers and Text Bridge messages.
 /// Safely no-ops inside headless test binaries (`swift test`) where `Bundle.main` is not an `.app` bundle.

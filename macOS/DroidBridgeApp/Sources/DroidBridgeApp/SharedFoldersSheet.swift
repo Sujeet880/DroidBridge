@@ -226,7 +226,8 @@ struct SharedFoldersSheet: View {
 
     @ViewBuilder
     private func myPhoneSection(for device: TrustedDeviceSummary) -> some View {
-        let isConnected = wifiManager.isPeerRecentlyReachable(device.pairId)
+        let peerState = wifiManager.peerConnectionState(for: device.pairId)
+        let hasSynced = wifiManager.hasSyncedAndroidGrants(for: device.pairId)
         let androidGrants = wifiManager.androidGrants(for: device.pairId)
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.sm) {
             VStack(alignment: .leading, spacing: 2) {
@@ -238,17 +239,29 @@ struct SharedFoldersSheet: View {
                     .foregroundStyle(palette.secondaryText)
             }
 
-            if !isConnected && androidGrants.isEmpty {
+            if peerState == .offline && androidGrants.isEmpty {
                 emptyRow(
                     icon: "wifi.exclamationmark",
                     title: "Phone Disconnected",
                     subtitle: "Open DroidBridge on \(device.name) over Wi-Fi to view its shared folders."
                 )
+            } else if peerState == .reconnecting && androidGrants.isEmpty {
+                emptyRow(
+                    icon: "arrow.triangle.2.circlepath",
+                    title: "Reconnecting to \(device.name)…",
+                    subtitle: "Waiting for the phone to resume its Wi-Fi session."
+                )
+            } else if !hasSynced && androidGrants.isEmpty {
+                emptyRow(
+                    icon: "clock.arrow.2.circlepath",
+                    title: "Waiting for Phone Folders…",
+                    subtitle: "Connected to \(device.name). Waiting for shared-folder list from DroidBridge on your phone."
+                )
             } else if androidGrants.isEmpty {
                 emptyRow(
                     icon: "iphone",
                     title: "No Phone Folders Shared Yet",
-                    subtitle: "On \(device.name), open DroidBridge → Share Folders → Add Folder. Authorized folders appear here automatically."
+                    subtitle: "On \(device.name), open DroidBridge → Phone Storage Access → Add Folder. Authorized folders appear here automatically."
                 )
             } else {
                 VStack(spacing: DroidBridgeSpacing.xs) {

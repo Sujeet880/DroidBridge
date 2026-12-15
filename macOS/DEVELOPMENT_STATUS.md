@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 3 R1–R3 + Text Bridge v1.0 + Production Navigation & Notifications (`1.3.0-phase3-dev`); Final Android Remote Browsing & UI Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
+- **Current Phase & Milestone:** **Phase 3 R1–R3 + Text Bridge v1.0 + Prompt 25 UX Recovery & Connection State Hardening (`1.3.0-phase3-dev`); Physical `v0.4.10` `media` Grant Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 `OPEN`) + `edc16b0` (`Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 + `Shared/TEXT_BRIDGE_FIXTURES.json`, PR #3 `OPEN`)
-- **Cross-Platform Context:** Verified `origin/dev/android` (`73f63a2`, Android `0.4.9`, `versionCode = 22` installed on `Infinix X6871`, `53` unit + `20` instrumentation tests passing, adding `CHANNEL_TEXT_BRIDGE` notifications, `ACTION_SEND` staging, and `Phone Storage Access` UX). User confirmed physical **PASS** for bidirectional Text Bridge, Copy/Paste + Share Menu, bidirectional wireless file transfers, Android browsing shared Mac folders, and shared-folder revocation.
+- **Cross-Platform Context:** Verified `origin/dev/android` (`a0fdc0d` / `df63a51`, Android `0.4.10`, `versionCode = 23` installed on `Infinix X6871`, `54` unit + `20` instrumentation tests passing), which fixed Android's `syncedRelayPeers` retry bug and `PhoneStorageAccessScreen` grant display bug that prevented `PUT /v1/fs/android/grants` during the `0.4.9` session (`OSLog` confirmed `0` grant syncs between `01:53`–`02:10`).
 
 ---
 
@@ -72,7 +72,7 @@
 ## Automated Test Results (Isolated from Hardware)
 
 - **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`28/28` tests in `6` suites in `1.537 s` — `11/11` USB Transfer + `8/8` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests` + `1/1` `TextBridgeTests`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`35/35` tests in `3` suites in `1.779 s`, including `phase3AppViewModelRemoteBrowsingIntegration` and `TextBridgeLocalStoreTests`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`35/35` tests in `3` suites in `2.278 s`, including `phase3AppViewModelRemoteBrowsingIntegration` and `TextBridgeLocalStoreTests`).
 
 ---
 
@@ -88,10 +88,10 @@
 
 ## Current Blockers
 
-- **Prompt 24 Fixes & Production UX (`macOS/`):**
-  - Fixed `ContentView.remoteContentBody` where USB-only `.disconnected`/`.lockedOrStorageUnavailable`/`.error`/`needsRecovery` branches shadowed `isWiFiBrowsingActive` when USB was unplugged, and replaced 11 `connectionStatus.isReady` guards in `AppViewModel.swift` with `isRemoteBrowserReady` (enabling Wi-Fi navigation, thumbnails, Quick Look, clipboard, and downloads).
-  - Added 4-tab main navigation (`Files`, `Shared Folders`, `Text Bridge`, `Transfers`), side-by-side responsive `TextBridgeSheet` with unread badge, and privacy-safe `UNUserNotificationCenter` incoming text notifications (`WiFiNotificationCoordinator.swift`, no message body in alerts, click opens Text Bridge).
-- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.9` `73f63a2`):** Ready to verify Mac browsing authorized Android folders (list/grid, thumbnails, Quick Look, download), incoming text notification click, Dark/Light/System appearances, and USB regression (`PR #2` and `PR #3` remain `OPEN` on GitHub; combined DMG withheld until final acceptance passes).
+- **Prompt 25 UX Recovery & Connection State Hardening (`macOS/`):**
+  - Removed the fragmented 4-tab bar and restored the classic USB Edition `1.0.2` dual-pane `HSplitView` workspace with compact sidebar `TOOLS` shortcuts (`Text Bridge`, `Shared Folders`, `Transfers`), contextual `Shared Folders…` in the remote pane & `storageMenu`, fixed `LocalMacPane.isDropAllowed` (`isRemoteBrowserReady`), and fixed `.rejected`/`.cancelled` outcome icons.
+  - Added shared `WiFiPeerConnectionState` (`notPaired`, `connected`, `reconnecting`, `offline`, `authRejected` with `60s`/`180s` windows + active transfer awareness) and `androidGrantsSyncedPairIds` (`hasSyncedAndroidGrants`) so `"Waiting for Phone Folders…"` is shown instead of `"No Phone Folders Shared Yet"` prior to grant sync.
+- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.10` `a0fdc0d`):** Ready to verify Android `media` folder visibility/browsing/download, stable `Connected`/`Reconnecting` state, USB/Wi-Fi switching, Text Bridge, notifications, and USB regression (`PR #2` and `PR #3` remain `OPEN` on GitHub; combined DMG withheld until final acceptance passes).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 

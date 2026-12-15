@@ -7,6 +7,16 @@ public enum WiFiPreferencesKeys {
     public static let wifiEnabled = "droidbridge.wifi.enabled"
 }
 
+public enum WiFiPeerConnectionState: Equatable, Sendable {
+    case notPaired
+    case connected
+    case reconnecting
+    case offline
+    case authRejected
+
+    public var isConnected: Bool { self == .connected }
+}
+
 public enum WiFiPairingSheetState: Equatable, Sendable {
     case waiting
     case approval(PendingPairApproval)
@@ -71,6 +81,7 @@ public final class WiFiManager: ObservableObject {
     @Published public private(set) var isPreparingOutgoingOffer: Bool = false
     @Published public private(set) var macGrantsByPairId: [UUID: [LocalFolderGrantRecord]] = [:]
     @Published public private(set) var androidGrantsByPairId: [UUID: [RemoteGrantDTO]] = [:]
+    @Published public private(set) var androidGrantsSyncedPairIds: Set<UUID> = []
     public let textBridgeStore = TextBridgeStore()
 
     public var onTransferTerminal: ((_ entry: TransferHistoryEntry, _ isFailure: Bool, _ summaryMessage: String, _ refreshDirectory: URL?) -> Void)?
@@ -188,6 +199,7 @@ public final class WiFiManager: ObservableObject {
                 )
                 service.remoteFsCoordinator.onAndroidGrantsChanged = { [weak self] pairId, grants in
                     Task { @MainActor [weak self] in
+                        self?.androidGrantsSyncedPairIds.insert(pairId)
                         self?.androidGrantsByPairId[pairId] = grants
                         self?.onAndroidGrantsUpdated?(pairId)
                         self?.onTrustOrReachabilityChanged?()
@@ -301,6 +313,7 @@ public final class WiFiManager: ObservableObject {
         lastAuthenticatedDateByPairId.removeAll()
         lastOfferPollDateByPairId.removeAll()
         androidGrantsByPairId.removeAll()
+        androidGrantsSyncedPairIds.removeAll()
         activeWiFiTransfers.removeAll()
         pendingIncomingOffer = nil
         queuedIncomingOffers.removeAll()
@@ -308,9 +321,36 @@ public final class WiFiManager: ObservableObject {
         onTrustOrReachabilityChanged?()
     }
 
-    public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 45) -> Bool {
+    public func hasSyncedAndroidGrants(for pairId: UUID) -> Bool {
+        androidGrantsSyncedPairIds.contains(pairId)
+    }
+
+    public func peerConnectionState(for pairId: UUID?) -> WiFiPeerConnectionState {
+        guard isEnabled, case .listening = serverState else { return .offline }
+        guard let pairId, trustedDevices.contains(where: { $0.pairId == pairId }) else {
+            return .notPaired
+        }
+        if !activeWiFiTransfers.isEmpty {
+            return .connected
+        }
+        if let lastAuth = lastAuthenticatedDateByPairId[pairId] {
+            let elapsed = Date().timeIntervalSince(lastAuth)
+            if elapsed <= 60 {
+                return .connected
+            }
+            if elapsed <= 180 {
+                return .reconnecting
+            }
+        }
+        return .offline
+    }
+
+    public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 60) -> Bool {
         guard isEnabled, case .listening = serverState else { return false }
         guard trustedDevices.contains(where: { $0.pairId == pairId }) else { return false }
+        if !activeWiFiTransfers.isEmpty {
+            return true
+        }
         if let lastAuth = lastAuthenticatedDateByPairId[pairId], Date().timeIntervalSince(lastAuth) <= window {
             return true
         }
@@ -321,12 +361,12 @@ public final class WiFiManager: ObservableObject {
         preferredReachablePeer() != nil
     }
 
-    public func preferredReachablePeer(within window: TimeInterval = 30) -> TrustedDeviceSummary? {
+    public func preferredReachablePeer(within window: TimeInterval = 60) -> TrustedDeviceSummary? {
         guard isEnabled, case .listening = serverState else { return nil }
         return trustedDevices.first { isPeerRecentlyReachable($0.pairId, within: window) }
     }
 
-    private func scheduleReachabilityExpiryCheck(window: TimeInterval = 30) {
+    private func scheduleReachabilityExpiryCheck(window: TimeInterval = 60) {
         reachabilityExpiryTask?.cancel()
         guard !lastAuthenticatedDateByPairId.isEmpty else {
             reachabilityExpiryTask = nil
@@ -733,6 +773,7 @@ public final class WiFiManager: ObservableObject {
         serverService?.textBridgeCoordinator.revokePair(device.pairId)
         try? localGrantStore.revokeAllGrants(for: device.pairId)
         androidGrantsByPairId.removeValue(forKey: device.pairId)
+        androidGrantsSyncedPairIds.remove(device.pairId)
         textBridgeStore.clearMessages(for: device.pairId)
         notificationCoordinator.clearTextNotifications(for: device.pairId)
         refreshTrustedDevices()
@@ -746,6 +787,7 @@ public final class WiFiManager: ObservableObject {
         }
         try? trustStore.revokeAll()
         androidGrantsByPairId.removeAll()
+        androidGrantsSyncedPairIds.removeAll()
         textBridgeStore.clearAll()
         notificationCoordinator.clearTextNotifications(for: nil)
         refreshTrustedDevices()
