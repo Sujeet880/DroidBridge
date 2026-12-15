@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Physical Scoped-IPv6 Pairing Regression Fix (`0.4.5`, `versionCode = 18` — **Root Cause Fixed & 48/48 Unit + 17/17 API 26/29/37 Instrumentation Tests Passing; Physical `adb install -r` & QR Retest Pending Phone Reconnection**)
+- **Current Milestone:** Physical Scoped-IPv6 Pairing Regression Fix (`0.4.5`, `versionCode = 18` — **Installed on `Infinix X6871` (`1487 ms` cold start); Ready for Physical QR Pairing & R4/W4 Retest**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN` into `main`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -28,6 +28,10 @@
   - **API 26 (`DroidBridge_API26`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
   - **API 29 (`DroidBridge_API29`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
   - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):**
+  - `droidbridge_w1_diag.log` from `20:03` confirmed `v0.4.4` failed `pair pre-request` with `ConnectException: Failed to connect to /[fe80::1473:ded3:a5cd:74ef]:64455` (missing `%wlan0` scope ID).
+  - `0.4.5` (`versionCode = 18`) installed in place via `adb install -r` -> `Success`, preserving app data, SAF grants, preferences, and transfer history.
+  - Cold-start (`am start -S -W`): `1487 ms` (`WaitTime: 1490 ms`).
 - **Exported & Retained Desktop APKs:**
   - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.5.apk` (`41M`, SHA-256 `1ff4dcb9fc44c34b8740ad2aca4e4a19aaf32dc4d07814ae80e7549b05c63399`, `versionCode = 18`, `versionName = "0.4.5"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
   - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.4.apk`
@@ -35,5 +39,5 @@
 
 ## Remaining Blockers
 
-- **Physical Phone Disconnected (`1206931477134931`):** `Infinix X6871` was not attached over ADB when `0.4.5` completed; `adb install -r` of `v0.4.5` and physical QR pairing / reconnection / R4 / W4 retest await phone reconnection.
+- **Interactive QR Scan & Physical R4/W4 Retest:** The user unpaired the previous peer at `20:03:20`; interactive QR scan on `Infinix X6871` against the running MacBook Air server (`1.3.0-phase3-dev`), Mac approval, reconnection, and physical R4/W4 acceptance remain pending interactive execution.
 - **PR #2 Merge & Phase 4:** `PR #2` (`f8e846b`) remains `OPEN` into `main`; Phase 4 specification is not yet published in `Docs/`.
