@@ -1,5 +1,7 @@
 package com.droidbridge.android.network.api
 
+import android.util.Log
+import com.droidbridge.android.network.LocalNetworkContext
 import com.droidbridge.android.network.LocalNetworkValidator
 import com.droidbridge.android.network.protocol.InfoResponseDto
 import com.droidbridge.android.network.protocol.PairRequestDto
@@ -10,12 +12,15 @@ import com.droidbridge.android.network.protocol.QrPairingPayload
 import com.droidbridge.android.network.tls.PeerPinnedTls
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.cert.CertificateException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 
@@ -23,7 +28,10 @@ sealed interface PairingApiResult {
     data class Success(val response: PairResponseDto) : PairingApiResult
     data class Rejected(val httpCode: Int, val errorCode: String?, val message: String) : PairingApiResult
     data class CertificateMismatch(val reason: String) : PairingApiResult
-    data class NetworkFailure(val message: String) : PairingApiResult
+    data class TlsFailure(val message: String) : PairingApiResult
+    data class EndpointFailure(val message: String) : PairingApiResult
+    data class PreRequestNetworkFailure(val message: String) : PairingApiResult
+    data class PostRequestNetworkFailure(val message: String) : PairingApiResult
 }
 
 sealed interface InfoApiResult {
@@ -47,15 +55,24 @@ sealed interface RevokeApiResult {
  * - DELETE /v1/pairing
  */
 class DroidBridgeApiClient(
-    private val clientFactory: (host: String, spki: String, readTimeoutSeconds: Long) -> OkHttpClient =
-        { host, spki, timeout ->
+    private val networkContextProvider: () -> LocalNetworkContext = { LocalNetworkContext() },
+    private val clientFactory: (host: String, spki: String, readTimeoutSeconds: Long, ctx: LocalNetworkContext) -> OkHttpClient =
+        { host, spki, timeout, ctx ->
             PeerPinnedTls.createPinnedClient(
                 expectedHost = host,
                 expectedSpkiHex = spki,
                 readTimeoutSeconds = timeout,
+                networkContext = ctx,
             )
         },
 ) {
+    constructor(
+        clientFactory: (host: String, spki: String, readTimeoutSeconds: Long) -> OkHttpClient,
+    ) : this(
+        networkContextProvider = { LocalNetworkContext() },
+        clientFactory = { host, spki, timeout, _ -> clientFactory(host, spki, timeout) },
+    )
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun pair(
@@ -64,7 +81,6 @@ class DroidBridgeApiClient(
         phoneName: String,
         readTimeoutSeconds: Long = 65L,
     ): PairingApiResult = withContext(Dispatchers.IO) {
-        val client = clientFactory(payload.host, payload.spki, readTimeoutSeconds.coerceIn(10L, 125L))
         val bodyJson = try {
             ProtocolJsonParser.encodePairRequest(
                 PairRequestDto(
@@ -78,13 +94,34 @@ class DroidBridgeApiClient(
             return@withContext PairingApiResult.Rejected(400, "INVALID_REQUEST", e.message ?: "Invalid pairing request")
         }
 
-        val url = "https://${LocalNetworkValidator.formatUrlHost(payload.host)}:${payload.port}/v1/pair"
-        val request = Request.Builder()
-            .url(url)
-            .post(bodyJson.toRequestBody(jsonMediaType))
+        val requestTransmitted = AtomicBoolean(false)
+        val baseClient = clientFactory(
+            payload.host,
+            payload.spki,
+            readTimeoutSeconds.coerceIn(10L, 125L),
+            networkContextProvider(),
+        )
+        val client = baseClient.newBuilder()
+            .eventListener(
+                object : EventListener() {
+                    override fun requestHeadersStart(call: Call) {
+                        requestTransmitted.set(true)
+                    }
+
+                    override fun requestBodyStart(call: Call) {
+                        requestTransmitted.set(true)
+                    }
+                },
+            )
             .build()
 
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(payload.host)}:${payload.port}/v1/pair"
+
         try {
+            val request = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
             client.newCall(request).execute().use { response ->
                 val rawBody = readBoundedBody(response.body?.bytes())
                 if (response.code == 201) {
@@ -113,17 +150,29 @@ class DroidBridgeApiClient(
                 }
             }
         } catch (e: CertificateException) {
+            safeLog("pair CertificateException: ${e.message}")
             PairingApiResult.CertificateMismatch(e.message ?: "Certificate verification failed")
         } catch (e: SSLPeerUnverifiedException) {
+            safeLog("pair SSLPeerUnverifiedException: ${e.message}")
             PairingApiResult.CertificateMismatch("Mac certificate identity could not be verified")
         } catch (e: SSLHandshakeException) {
+            safeLog("pair SSLHandshakeException: ${e::class.java.simpleName}: ${e.cause?.javaClass?.simpleName ?: e.message}")
             if (e.cause is CertificateException || e.message?.contains("pin", ignoreCase = true) == true) {
                 PairingApiResult.CertificateMismatch(e.cause?.message ?: "Certificate pin mismatch")
             } else {
-                PairingApiResult.NetworkFailure("TLS handshake failed")
+                PairingApiResult.TlsFailure(e.cause?.message ?: e.message ?: "TLS handshake failed")
             }
         } catch (e: IOException) {
-            PairingApiResult.NetworkFailure(e.message ?: "Unable to reach MacBook")
+            val stage = if (requestTransmitted.get()) "post-request" else "pre-request"
+            safeLog("pair $stage IOException (${payload.host}:${payload.port}): ${e::class.java.simpleName}: ${e.message}")
+            if (requestTransmitted.get()) {
+                PairingApiResult.PostRequestNetworkFailure("Connection interrupted after pairing request was sent")
+            } else {
+                PairingApiResult.PreRequestNetworkFailure("${e::class.java.simpleName}: ${e.message ?: "Unable to reach MacBook"}")
+            }
+        } catch (e: IllegalArgumentException) {
+            safeLog("pair IllegalArgumentException (${payload.host}:${payload.port}): ${e.message}")
+            PairingApiResult.EndpointFailure(e.message ?: "Invalid MacBook endpoint")
         }
     }
 
@@ -135,15 +184,15 @@ class DroidBridgeApiClient(
         expectedPairId: String,
         bearerToken: String,
     ): InfoApiResult = withContext(Dispatchers.IO) {
-        val client = clientFactory(host, expectedSpki, 15L)
-        val url = "https://${LocalNetworkValidator.formatUrlHost(host)}:$port/v1/info"
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $bearerToken")
-            .get()
-            .build()
+        val client = clientFactory(host, expectedSpki, 15L, networkContextProvider())
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port/v1/info"
 
         try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .get()
+                .build()
             client.newCall(request).execute().use { response ->
                 val rawBody = readBoundedBody(response.body?.bytes())
                 when (response.code) {
@@ -166,17 +215,24 @@ class DroidBridgeApiClient(
                 }
             }
         } catch (e: CertificateException) {
+            safeLog("verifyInfo CertificateException: ${e.message}")
             InfoApiResult.CertificateMismatch(e.message ?: "Certificate verification failed")
         } catch (e: SSLPeerUnverifiedException) {
+            safeLog("verifyInfo SSLPeerUnverifiedException: ${e.message}")
             InfoApiResult.CertificateMismatch("Mac certificate identity mismatch")
         } catch (e: SSLHandshakeException) {
+            safeLog("verifyInfo SSLHandshakeException: ${e::class.java.simpleName}: ${e.cause?.javaClass?.simpleName ?: e.message}")
             if (e.cause is CertificateException) {
                 InfoApiResult.CertificateMismatch(e.cause?.message ?: "Certificate pin mismatch")
             } else {
                 InfoApiResult.Unavailable("TLS handshake failed")
             }
         } catch (e: IOException) {
+            safeLog("verifyInfo IOException ($host:$port): ${e::class.java.simpleName}: ${e.message}")
             InfoApiResult.Unavailable(e.message ?: "MacBook is offline or unreachable")
+        } catch (e: IllegalArgumentException) {
+            safeLog("verifyInfo IllegalArgumentException ($host:$port): ${e.message}")
+            InfoApiResult.Unavailable(e.message ?: "Invalid MacBook endpoint")
         }
     }
 
@@ -186,15 +242,15 @@ class DroidBridgeApiClient(
         expectedSpki: String,
         bearerToken: String,
     ): RevokeApiResult = withContext(Dispatchers.IO) {
-        val client = clientFactory(host, expectedSpki, 10L)
-        val url = "https://${LocalNetworkValidator.formatUrlHost(host)}:$port/v1/pairing"
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $bearerToken")
-            .delete()
-            .build()
+        val client = clientFactory(host, expectedSpki, 10L, networkContextProvider())
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port/v1/pairing"
 
         try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .delete()
+                .build()
             client.newCall(request).execute().use { response ->
                 when (response.code) {
                     in 200..299 -> RevokeApiResult.RemoteRevoked
@@ -203,8 +259,13 @@ class DroidBridgeApiClient(
                 }
             }
         } catch (e: Exception) {
+            safeLog("revokePairing failed ($host:$port): ${e::class.java.simpleName}: ${e.message}")
             RevokeApiResult.OfflineOrFailed(e.message ?: "MacBook unreachable")
         }
+    }
+
+    private fun safeLog(message: String) {
+        runCatching { Log.w("DroidBridgeApi", message) }
     }
 
     private fun readBoundedBody(bytes: ByteArray?): String {

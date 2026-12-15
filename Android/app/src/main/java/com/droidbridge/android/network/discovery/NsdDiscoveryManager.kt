@@ -8,6 +8,7 @@ import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.util.Log
 import com.droidbridge.android.network.LocalNetworkValidator
 import com.droidbridge.android.network.protocol.ProtocolJsonParser
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +19,7 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 data class ValidatedTxtMetadata(
@@ -253,6 +255,7 @@ class NsdDiscoveryManager(
             port = port,
             allLocalHosts = localHosts,
         )
+        runCatching { Log.i("DroidBridgeNsd", "Resolved macId=${endpoint.macId} port=$port hosts=$localHosts") }
 
         _discoveredEndpoints.update { current ->
             val filtered = current.filterNot {
@@ -277,9 +280,17 @@ class NsdDiscoveryManager(
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
             .build()
 
+        val hadLostNetwork = AtomicBoolean(false)
         val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (generation.get() == expectedGen && hadLostNetwork.compareAndSet(true, false)) {
+                    startDiscovery()
+                }
+            }
+
             override fun onLost(network: Network) {
                 if (generation.get() == expectedGen) {
+                    hadLostNetwork.set(true)
                     _discoveredEndpoints.value = emptyList()
                 }
             }

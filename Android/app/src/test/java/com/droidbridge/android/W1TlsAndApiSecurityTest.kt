@@ -139,4 +139,179 @@ class W1TlsAndApiSecurityTest {
             assertTrue(revoke is RevokeApiResult.RemoteRevoked)
         }
     }
+
+    @Test
+    fun scopedIpv6LinkLocalEndpoint_buildsValidOkHttpUrlWithoutThrowing() = runBlocking {
+        val scopedHost = "fe80::1473:ded3:a5cd:74ef%wlan0"
+        assertEquals(
+            "[fe80::1473:ded3:a5cd:74ef]",
+            com.droidbridge.android.network.LocalNetworkValidator.formatUrlHostWithoutScope(scopedHost),
+        )
+
+        val apiClient = DroidBridgeApiClient { host, spki, timeout ->
+            PeerPinnedTls.createPinnedClient(
+                expectedHost = host,
+                expectedSpkiHex = spki,
+                readTimeoutSeconds = timeout,
+                sdkInt = 34,
+            )
+        }
+        val payload = com.droidbridge.android.network.protocol.QrPairingPayload(
+            v = 1,
+            macId = "856603d2-e5ce-478e-9cbb-747bfde08f71",
+            name = "MacBook Air",
+            host = scopedHost,
+            port = 64258,
+            spki = "a".repeat(64),
+            invite = "A".repeat(43),
+        )
+        val result = apiClient.pair(
+            payload = payload,
+            phoneId = "11111111-1111-4111-8111-111111111111",
+            phoneName = "Test Phone",
+            readTimeoutSeconds = 10L,
+        )
+        assertTrue(result is com.droidbridge.android.network.api.PairingApiResult.PreRequestNetworkFailure)
+    }
+
+    @Test
+    fun endpointResolver_prefersReachableIpv4OverUnscopedIpv6_andMatchesByMacIdOnly() {
+        val qrMacId = "856603d2-e5ce-478e-9cbb-747bfde08f71"
+        val otherMacId = "99999999-9999-4999-8999-999999999999"
+        val payload = com.droidbridge.android.network.protocol.QrPairingPayload(
+            v = 1,
+            macId = qrMacId,
+            name = "MacBook Air",
+            host = "fe80::1473:ded3:a5cd:74ef", // unscoped link-local IPv6
+            port = 64258,
+            spki = "a".repeat(64),
+            invite = "A".repeat(43),
+        )
+        val discovered = listOf(
+            com.droidbridge.android.network.discovery.DiscoveredMacEndpoint(
+                serviceName = "MacBook Air (2)",
+                macId = otherMacId,
+                displayName = "MacBook Air", // duplicate display name!
+                host = "192.168.1.99",
+                port = 55555,
+                allLocalHosts = listOf("192.168.1.99"),
+            ),
+            com.droidbridge.android.network.discovery.DiscoveredMacEndpoint(
+                serviceName = "MacBook Air",
+                macId = qrMacId,
+                displayName = "MacBook Air",
+                host = "192.168.1.42",
+                port = 64258,
+                allLocalHosts = listOf("fe80::1473:ded3:a5cd:74ef%wlan0", "192.168.1.42"),
+            ),
+        )
+        val netCtx = com.droidbridge.android.network.LocalNetworkContext(
+            ipv4Subnets = listOf(byteArrayOf(192.toByte(), 168.toByte(), 1, 0) to 24),
+        )
+
+        val candidates = com.droidbridge.android.network.PeerEndpointResolver.resolvePairingCandidates(
+            payload = payload,
+            discoveredEndpoints = discovered,
+            networkContext = netCtx,
+        )
+
+        assertEquals(3, candidates.size)
+        assertEquals("192.168.1.42", candidates[0].host)
+        assertTrue(candidates.none { it.host == "192.168.1.99" })
+        assertEquals("fe80::1473:ded3:a5cd:74ef%wlan0", candidates[1].host)
+        assertEquals("fe80::1473:ded3:a5cd:74ef", candidates[2].host)
+    }
+
+    @Test
+    fun scopedIpv6SocketRouting_preservesScopeAndEnforcesHttp11Only() {
+        val resolved = com.droidbridge.android.network.PeerEndpointResolver.resolveSocketAddress(
+            host = "fe80::1473:ded3:a5cd:74ef%1",
+        )
+        assertTrue(resolved is java.net.Inet6Address)
+
+        val client = PeerPinnedTls.createPinnedClient(
+            expectedHost = "fe80::1473:ded3:a5cd:74ef%1",
+            expectedSpkiHex = "a".repeat(64),
+            sdkInt = 34,
+        )
+        assertEquals(listOf(okhttp3.Protocol.HTTP_1_1), client.protocols)
+    }
+
+    @Test
+    fun pairing_safePreRequestFallback_andNoReplayAfterTransmission() = runBlocking {
+        val cert = okhttp3.tls.HeldCertificate.Builder()
+            .commonName("DroidBridge")
+            .build()
+        val handshakeCerts = okhttp3.tls.HandshakeCertificates.Builder()
+            .heldCertificate(cert)
+            .addTrustedCertificate(cert.certificate)
+            .build()
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.useHttps(handshakeCerts.sslSocketFactory(), false)
+        server.start()
+
+        val macId = "856603d2-e5ce-478e-9cbb-747bfde08f71"
+        val phoneId = "11111111-1111-4111-8111-111111111111"
+        val pairId = "22222222-2222-4222-8222-222222222222"
+        val spki = PeerPinnedTls.computeSpkiSha256Hex(cert.certificate)
+
+        // Pre-request failure: connect to closed port returns PreRequestNetworkFailure
+        val closedPortPayload = com.droidbridge.android.network.protocol.QrPairingPayload(
+            v = 1,
+            macId = macId,
+            name = "MacBook Air",
+            host = "127.0.0.1",
+            port = 1,
+            spki = spki,
+            invite = "A".repeat(43),
+        )
+        val client = DroidBridgeApiClient { host, expectedSpki, timeout ->
+            PeerPinnedTls.createPinnedClient(
+                expectedHost = host,
+                expectedSpkiHex = expectedSpki,
+                readTimeoutSeconds = timeout,
+                sdkInt = 34,
+            )
+        }
+        val preReqFail = client.pair(closedPortPayload, phoneId, "Phone", readTimeoutSeconds = 10L)
+        assertTrue(preReqFail is com.droidbridge.android.network.api.PairingApiResult.PreRequestNetworkFailure)
+
+        // Post-request failure: server disconnects mid-response after receiving request -> must return PostRequestNetworkFailure (never replay!)
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(201)
+                .setBody("""{"v":1,"pad":"${"x".repeat(8192)}"""")
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+        )
+        // Use a permissive trust client only to test MockWebServer post-request EventListener semantics
+        val permissiveClient = DroidBridgeApiClient { _, _, timeout ->
+            okhttp3.OkHttpClient.Builder()
+                .sslSocketFactory(
+                    handshakeCerts.sslSocketFactory(),
+                    handshakeCerts.trustManager,
+                )
+                .hostnameVerifier { _, _ -> true }
+                .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                .readTimeout(timeout, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+        val livePayload = closedPortPayload.copy(port = server.port)
+        val postReqFail = permissiveClient.pair(livePayload, phoneId, "Phone", readTimeoutSeconds = 10L)
+        assertTrue("Expected PostRequestNetworkFailure but got $postReqFail", postReqFail is com.droidbridge.android.network.api.PairingApiResult.PostRequestNetworkFailure)
+        assertEquals(1, server.requestCount)
+
+        // Successful HTTP/1.1 pairing check
+        server.enqueue(
+            okhttp3.mockwebserver.MockResponse()
+                .setResponseCode(201)
+                .setBody("""{"v":1,"macId":"$macId","phoneId":"$phoneId","pairId":"$pairId","token":"${"B".repeat(43)}"}"""),
+        )
+        val success = permissiveClient.pair(livePayload, phoneId, "Phone", readTimeoutSeconds = 10L)
+        assertTrue(success is com.droidbridge.android.network.api.PairingApiResult.Success)
+        val recorded = server.takeRequest() // first request
+        val recorded2 = server.takeRequest()
+        assertEquals("HTTP/1.1", recorded.requestLine.substringAfterLast(' '))
+        assertEquals("HTTP/1.1", recorded2.requestLine.substringAfterLast(' '))
+        server.shutdown()
+    }
 }

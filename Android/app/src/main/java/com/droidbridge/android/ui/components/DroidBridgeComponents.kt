@@ -67,13 +67,13 @@ fun ConnectionIndicator(
         PeerAuthStatus.PAIRING -> Triple(colors.warning, colors.warning, "Connecting…")
         PeerAuthStatus.AUTH_REJECTED -> Triple(colors.error, colors.error, "Pairing required")
         PeerAuthStatus.CERT_MISMATCH -> Triple(colors.error, colors.error, "Verification failed")
-        PeerAuthStatus.UNAVAILABLE -> Triple(colors.tertiaryText, colors.secondaryText, "Offline")
-        PeerAuthStatus.TRUSTED_OFFLINE -> Triple(colors.tertiaryText, colors.secondaryText, "Offline")
-        PeerAuthStatus.UNPAIRED_DISCOVERED -> Triple(colors.mutedGold, colors.mutedGold, "Available")
+        PeerAuthStatus.UNAVAILABLE -> Triple(colors.tertiaryText, colors.secondaryText, "Disconnected")
+        PeerAuthStatus.TRUSTED_OFFLINE -> Triple(colors.tertiaryText, colors.secondaryText, "Disconnected")
+        PeerAuthStatus.UNPAIRED_DISCOVERED -> Triple(colors.mutedGold, colors.mutedGold, "Available nearby")
         null -> when (state) {
             DeviceConnectionState.CONNECTED -> Triple(colors.success, colors.success, "Connected")
             DeviceConnectionState.CONNECTING -> Triple(colors.warning, colors.warning, "Connecting…")
-            DeviceConnectionState.DISCONNECTED -> Triple(colors.tertiaryText, colors.secondaryText, "Offline")
+            DeviceConnectionState.DISCONNECTED -> Triple(colors.tertiaryText, colors.secondaryText, "Disconnected")
         }
     }
 

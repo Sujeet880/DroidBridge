@@ -55,11 +55,6 @@ fun DevicesScreen(
 ) {
     val colors = DroidBridgeTheme.colors
 
-    DisposableEffect(Unit) {
-        onStartDiscovery()
-        onDispose { onStopDiscovery() }
-    }
-
     var unpairTarget by remember { mutableStateOf<MacDevice?>(null) }
     var manualEndpointTarget by remember { mutableStateOf<MacDevice?>(null) }
 
@@ -203,11 +198,7 @@ fun DevicesScreen(
                     color = colors.primaryText,
                 )
                 Text(
-                    text = if (uiState.isDiscovering) {
-                        "Looking for nearby Macs on Wi-Fi…"
-                    } else {
-                        "Select a paired Mac to use on Home."
-                    },
+                    text = "Select a paired Mac to use on Home.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.secondaryText,
                 )
@@ -280,7 +271,7 @@ fun DevicesScreen(
                                 color = colors.primaryText,
                             )
                             Text(
-                                text = "Available • Pairing required",
+                                text = "Available nearby",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.mutedGold,
                             )

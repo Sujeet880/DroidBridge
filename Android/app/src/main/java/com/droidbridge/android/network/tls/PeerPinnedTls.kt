@@ -1,11 +1,16 @@
 package com.droidbridge.android.network.tls
 
 import android.os.Build
+import com.droidbridge.android.network.LocalNetworkContext
+import com.droidbridge.android.network.PeerEndpointResolver
 import okhttp3.CipherSuite
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.TlsVersion
+import java.net.InetAddress
 import java.net.Proxy
 import java.security.MessageDigest
 import java.security.cert.CertificateException
@@ -108,6 +113,7 @@ object PeerPinnedTls {
         expectedSpkiHex: String,
         readTimeoutSeconds: Long = 15L,
         sdkInt: Int = Build.VERSION.SDK_INT,
+        networkContext: LocalNetworkContext = LocalNetworkContext(),
     ): OkHttpClient {
         val trustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -128,19 +134,39 @@ object PeerPinnedTls {
             verifyPeerSession(hostname, session, expectedHost, expectedSpkiHex)
         }
 
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .hostnameVerifier(hostnameVerifier)
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectionSpecs(listOf(connectionSpecForSdk(sdkInt)))
             .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
             .proxy(Proxy.NO_PROXY)
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .build()
+
+        networkContext.socketFactory?.let { builder.socketFactory(it) }
+
+        val cleanExpected = expectedHost.trim()
+        if (cleanExpected.contains(':')) {
+            val bareExpected = normalizeHost(cleanExpected)
+            builder.dns(
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        return if (normalizeHost(hostname).equals(bareExpected, ignoreCase = true)) {
+                            listOf(PeerEndpointResolver.resolveSocketAddress(cleanExpected, networkContext.interfaceName))
+                        } else {
+                            Dns.SYSTEM.lookup(hostname)
+                        }
+                    }
+                },
+            )
+        }
+
+        return builder.build()
     }
 
     internal fun verifyPeerSession(

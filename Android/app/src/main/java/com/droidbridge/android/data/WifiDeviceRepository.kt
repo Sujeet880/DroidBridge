@@ -10,7 +10,10 @@ import com.droidbridge.android.model.DeviceTrustState
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.model.PeerAuthStatus
 import com.droidbridge.android.model.RemoteFolderPlaceholder
+import com.droidbridge.android.network.EndpointCandidate
+import com.droidbridge.android.network.LocalNetworkContext
 import com.droidbridge.android.network.LocalNetworkValidator
+import com.droidbridge.android.network.PeerEndpointResolver
 import com.droidbridge.android.network.api.DroidBridgeApiClient
 import com.droidbridge.android.network.api.InfoApiResult
 import com.droidbridge.android.network.api.PairingApiResult
@@ -21,7 +24,9 @@ import com.droidbridge.android.network.protocol.ProtocolJsonParser
 import com.droidbridge.android.network.protocol.ProtocolValidationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +35,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface QrPairingOutcome {
@@ -53,10 +59,12 @@ class WifiDeviceRepository(
     private val nsdDiscoveryManager: NsdDiscoveryManager,
     private val apiClient: DroidBridgeApiClient,
     private val settingsRepository: SettingsRepository,
+    private val networkContextProvider: () -> LocalNetworkContext = { LocalNetworkContext() },
 ) : DeviceRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val pairingInFlight = AtomicBoolean(false)
+    private val retryJobs = ConcurrentHashMap<String, Job>()
 
     private val _trustedRecords = MutableStateFlow<List<TrustedPeerRecord>>(emptyList())
     private val _authStatuses = MutableStateFlow<Map<String, Pair<PeerAuthStatus, String?>>>(emptyMap())
@@ -101,11 +109,9 @@ class WifiDeviceRepository(
                 PeerAuthStatus.PAIRING -> "Connecting…"
                 PeerAuthStatus.AUTH_REJECTED -> "Pairing required"
                 PeerAuthStatus.CERT_MISMATCH -> "Verification failed"
-                PeerAuthStatus.UNAVAILABLE -> "Offline"
-                PeerAuthStatus.TRUSTED_OFFLINE -> {
-                    if (liveEndpoint != null) "Available" else "Offline"
-                }
-                PeerAuthStatus.UNPAIRED_DISCOVERED -> "Available"
+                PeerAuthStatus.UNAVAILABLE -> "Disconnected"
+                PeerAuthStatus.TRUSTED_OFFLINE -> "Disconnected"
+                PeerAuthStatus.UNPAIRED_DISCOVERED -> "Available nearby"
             }
 
             MacDevice(
@@ -139,21 +145,45 @@ class WifiDeviceRepository(
     init {
         loadTrustedPeers()
         scope.launch {
+            verifyAllTrustedDevices()
+        }
+        scope.launch {
             nsdDiscoveryManager.discoveredEndpoints.collect { endpoints ->
-                // Auto-verify trusted Macs when their NSD endpoint appears or changes
-                val trustedMap = _trustedRecords.value.associateBy { it.macId.lowercase() }
-                for (ep in endpoints) {
-                    if (trustedMap.containsKey(ep.macId.lowercase())) {
-                        verifyTrustedDevice(ep.macId, ep.host to ep.port)
+                val discoveredIds = endpoints.map { it.macId.lowercase() }.toSet()
+                val trustedRecords = _trustedRecords.value
+                for (record in trustedRecords) {
+                    val key = record.macId.lowercase()
+                    val matchingEndpoint = endpoints.firstOrNull { it.macId.equals(record.macId, ignoreCase = true) }
+                    if (matchingEndpoint != null) {
+                        verifyTrustedDevice(record.macId, matchingEndpoint.host to matchingEndpoint.port)
+                    } else if (_authStatuses.value[key]?.first == PeerAuthStatus.AUTHENTICATED &&
+                        !discoveredIds.contains(key)
+                    ) {
+                        verifyTrustedDevice(record.macId)
                     }
                 }
             }
         }
     }
 
-    fun startDiscovery() = nsdDiscoveryManager.startDiscovery()
+    fun startDiscovery() {
+        nsdDiscoveryManager.startDiscovery()
+        scope.launch {
+            verifyAllTrustedDevices()
+        }
+    }
 
-    fun stopDiscovery() = nsdDiscoveryManager.stopDiscovery()
+    fun stopDiscovery() {
+        retryJobs.values.forEach { it.cancel() }
+        retryJobs.clear()
+        nsdDiscoveryManager.stopDiscovery()
+    }
+
+    private suspend fun verifyAllTrustedDevices() {
+        for (record in _trustedRecords.value) {
+            verifyTrustedDevice(record.macId)
+        }
+    }
 
     fun loadTrustedPeers() {
         try {
@@ -182,16 +212,40 @@ class WifiDeviceRepository(
             val phoneId = identityStore.getOrCreateInstallationId()
             val phoneName = settingsRepository.localDeviceName.value
 
-            when (val result = apiClient.pair(payload, phoneId, phoneName)) {
+            val candidateEndpoints = PeerEndpointResolver.resolvePairingCandidates(
+                payload = payload,
+                discoveredEndpoints = nsdDiscoveryManager.discoveredEndpoints.value,
+                networkContext = networkContextProvider(),
+            )
+
+            var workingHost = payload.host
+            var workingPort = payload.port
+            var lastResult: PairingApiResult = PairingApiResult.PreRequestNetworkFailure("No reachable local endpoint")
+
+            for (candidate in candidateEndpoints) {
+                val candidatePayload = payload.copy(host = candidate.host, port = candidate.port)
+                val attempt = apiClient.pair(candidatePayload, phoneId, phoneName)
+                lastResult = attempt
+                val canTryNextPreRequest = attempt is PairingApiResult.PreRequestNetworkFailure ||
+                    attempt is PairingApiResult.EndpointFailure
+                if (!canTryNextPreRequest) {
+                    workingHost = candidate.host
+                    workingPort = candidate.port
+                    break
+                }
+            }
+
+            when (val result = lastResult) {
                 is PairingApiResult.Success -> {
+                    retryJobs.remove(result.response.macId.lowercase())?.cancel()
                     val record = TrustedPeerRecord(
                         macId = result.response.macId,
                         displayName = payload.name,
                         spkiSha256 = payload.spki,
                         pairId = result.response.pairId,
                         bearerToken = result.response.token,
-                        lastKnownHost = payload.host,
-                        lastKnownPort = payload.port,
+                        lastKnownHost = workingHost,
+                        lastKnownPort = workingPort,
                         pairedAtEpochMs = System.currentTimeMillis(),
                     )
                     trustedPeerStore.upsertPeer(record)
@@ -207,6 +261,9 @@ class WifiDeviceRepository(
                 is PairingApiResult.CertificateMismatch -> {
                     QrPairingOutcome.Failed("Couldn't verify this device. Pair with it again to continue.")
                 }
+                is PairingApiResult.TlsFailure -> {
+                    QrPairingOutcome.Failed("Couldn't establish a secure connection to your Mac.")
+                }
                 is PairingApiResult.Rejected -> {
                     val userMessage = when (result.httpCode) {
                         410 -> "Pairing code expired. Generate a new code on your Mac."
@@ -217,8 +274,13 @@ class WifiDeviceRepository(
                     }
                     QrPairingOutcome.Failed(userMessage)
                 }
-                is PairingApiResult.NetworkFailure -> {
-                    QrPairingOutcome.Failed("Couldn't reach your Mac. Check that both devices are on the same Wi-Fi network.")
+                is PairingApiResult.PostRequestNetworkFailure -> {
+                    QrPairingOutcome.Failed("Pairing request was interrupted. Generate a new code on your Mac and try again.")
+                }
+                is PairingApiResult.EndpointFailure,
+                is PairingApiResult.PreRequestNetworkFailure,
+                -> {
+                    QrPairingOutcome.Failed("Couldn't reach your Mac over Wi-Fi. Check that both devices are on the same local network.")
                 }
             }
         } finally {
@@ -230,45 +292,67 @@ class WifiDeviceRepository(
         macId: String,
         manualOrDiscoveredEndpoint: Pair<String, Int>? = null,
     ) {
+        verifyTrustedDeviceInternal(macId, manualOrDiscoveredEndpoint, scheduleRetryOnFailure = true)
+    }
+
+    private suspend fun verifyTrustedDeviceInternal(
+        macId: String,
+        manualOrDiscoveredEndpoint: Pair<String, Int>? = null,
+        scheduleRetryOnFailure: Boolean,
+    ) {
         val record = _trustedRecords.value.firstOrNull { it.macId.equals(macId, ignoreCase = true) }
             ?: return
         val key = record.macId.lowercase()
 
-        val discovered = nsdDiscoveryManager.discoveredEndpoints.value
-            .firstOrNull { it.macId.equals(macId, ignoreCase = true) }
-        val host = manualOrDiscoveredEndpoint?.first
-            ?: discovered?.host
-            ?: record.lastKnownHost
-        val port = manualOrDiscoveredEndpoint?.second
-            ?: discovered?.port
-            ?: record.lastKnownPort
+        val candidateEndpoints = PeerEndpointResolver.resolveReconnectCandidates(
+            macId = record.macId,
+            manualEndpoint = manualOrDiscoveredEndpoint?.let { EndpointCandidate(it.first, it.second) },
+            discoveredEndpoints = nsdDiscoveryManager.discoveredEndpoints.value,
+            lastKnownEndpoint = record.lastKnownHost?.let { h ->
+                record.lastKnownPort?.let { p -> EndpointCandidate(h, p) }
+            },
+            networkContext = networkContextProvider(),
+        )
 
-        if (host == null || port == null || !LocalNetworkValidator.isValidLocalLiteralIp(host)) {
+        if (candidateEndpoints.isEmpty()) {
             _authStatuses.update {
-                it + (key to (PeerAuthStatus.TRUSTED_OFFLINE to "No reachable local endpoint"))
+                it + (key to (PeerAuthStatus.TRUSTED_OFFLINE to "Disconnected"))
             }
             return
         }
 
-        val result = apiClient.verifyInfo(
-            host = host,
-            port = port,
-            expectedMacId = record.macId,
-            expectedSpki = record.spkiSha256,
-            expectedPairId = record.pairId,
-            bearerToken = record.bearerToken,
-        )
+        var workingHost = candidateEndpoints.first().host
+        var workingPort = candidateEndpoints.first().port
+        var finalResult: InfoApiResult = InfoApiResult.Unavailable("MacBook unreachable")
 
-        val statusPair = when (result) {
+        for (candidate in candidateEndpoints) {
+            val attempt = apiClient.verifyInfo(
+                host = candidate.host,
+                port = candidate.port,
+                expectedMacId = record.macId,
+                expectedSpki = record.spkiSha256,
+                expectedPairId = record.pairId,
+                bearerToken = record.bearerToken,
+            )
+            finalResult = attempt
+            if (attempt !is InfoApiResult.Unavailable) {
+                workingHost = candidate.host
+                workingPort = candidate.port
+                break
+            }
+        }
+
+        val statusPair = when (val result = finalResult) {
             is InfoApiResult.Authenticated -> {
+                retryJobs.remove(key)?.cancel()
                 if (result.info.name != record.displayName ||
-                    host != record.lastKnownHost ||
-                    port != record.lastKnownPort
+                    workingHost != record.lastKnownHost ||
+                    workingPort != record.lastKnownPort
                 ) {
                     val updated = record.copy(
                         displayName = result.info.name,
-                        lastKnownHost = host,
-                        lastKnownPort = port,
+                        lastKnownHost = workingHost,
+                        lastKnownPort = workingPort,
                     )
                     runCatching { trustedPeerStore.upsertPeer(updated) }
                     _trustedRecords.update { list ->
@@ -277,12 +361,42 @@ class WifiDeviceRepository(
                 }
                 PeerAuthStatus.AUTHENTICATED to null
             }
-            is InfoApiResult.Unauthorized -> PeerAuthStatus.AUTH_REJECTED to result.message
-            is InfoApiResult.IdentityMismatch -> PeerAuthStatus.CERT_MISMATCH to result.message
-            is InfoApiResult.CertificateMismatch -> PeerAuthStatus.CERT_MISMATCH to result.reason
-            is InfoApiResult.Unavailable -> PeerAuthStatus.UNAVAILABLE to result.message
+            is InfoApiResult.Unauthorized -> {
+                retryJobs.remove(key)?.cancel()
+                PeerAuthStatus.AUTH_REJECTED to result.message
+            }
+            is InfoApiResult.IdentityMismatch -> {
+                retryJobs.remove(key)?.cancel()
+                PeerAuthStatus.CERT_MISMATCH to result.message
+            }
+            is InfoApiResult.CertificateMismatch -> {
+                retryJobs.remove(key)?.cancel()
+                PeerAuthStatus.CERT_MISMATCH to result.reason
+            }
+            is InfoApiResult.Unavailable -> {
+                if (scheduleRetryOnFailure) {
+                    scheduleBoundedReconnect(record.macId)
+                }
+                PeerAuthStatus.UNAVAILABLE to result.message
+            }
         }
         _authStatuses.update { it + (key to statusPair) }
+    }
+
+    private fun scheduleBoundedReconnect(macId: String) {
+        val key = macId.lowercase()
+        if (retryJobs[key]?.isActive == true) return
+        retryJobs[key] = scope.launch {
+            val backoffsMs = longArrayOf(4_000L, 8_000L, 15_000L)
+            for (waitMs in backoffsMs) {
+                delay(waitMs)
+                if (_trustedRecords.value.none { it.macId.equals(macId, ignoreCase = true) }) break
+                if (_authStatuses.value[key]?.first == PeerAuthStatus.AUTHENTICATED) break
+                verifyTrustedDeviceInternal(macId, scheduleRetryOnFailure = false)
+                if (_authStatuses.value[key]?.first != PeerAuthStatus.UNAVAILABLE) break
+            }
+            retryJobs.remove(key)
+        }
     }
 
     suspend fun unpairDevice(macId: String): UnpairOutcome {

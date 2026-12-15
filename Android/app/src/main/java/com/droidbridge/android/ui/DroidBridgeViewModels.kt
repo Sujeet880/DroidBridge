@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 
 data class HomeUiState(
     val selectedDevice: MacDevice? = null,
+    val unpairedDiscovered: List<DiscoveredMacEndpoint> = emptyList(),
     val activeTransfers: List<ActiveTransfer> = emptyList(),
     val isDemoModeEnabled: Boolean = false,
 )
@@ -39,12 +40,16 @@ class HomeViewModel(
     private val transferRepository: TransferRepository,
 ) : ViewModel() {
 
+    private val wifiRepo = deviceRepository as? WifiDeviceRepository
+
     val uiState: StateFlow<HomeUiState> = combine(
         deviceRepository.selectedDevice,
+        wifiRepo?.unpairedDiscoveredDevices ?: MutableStateFlow(emptyList()),
         transferRepository.activeTransfers,
-    ) { device, transfers ->
+    ) { device, unpaired, transfers ->
         HomeUiState(
             selectedDevice = device,
+            unpairedDiscovered = unpaired,
             activeTransfers = transfers,
             isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         )
@@ -53,6 +58,7 @@ class HomeViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = HomeUiState(
             selectedDevice = deviceRepository.selectedDevice.value,
+            unpairedDiscovered = wifiRepo?.unpairedDiscoveredDevices?.value ?: emptyList(),
             activeTransfers = transferRepository.activeTransfers.value,
             isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         ),

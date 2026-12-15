@@ -65,4 +65,14 @@ object LocalNetworkValidator {
             clean
         }
     }
+
+    /**
+     * Formats a literal host for OkHttp [okhttp3.HttpUrl], bracketing IPv6 addresses and
+     * stripping any `%scope` zone ID (which OkHttp's URL parser rejects).
+     */
+    fun formatUrlHostWithoutScope(host: String): String {
+        val clean = host.trim().removePrefix("[").removeSuffix("]")
+        val withoutScope = if (clean.contains(':')) clean.substringBefore('%') else clean
+        return if (withoutScope.contains(':')) "[$withoutScope]" else withoutScope
+    }
 }

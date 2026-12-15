@@ -18,9 +18,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
@@ -70,6 +74,22 @@ fun DroidBridgeApp(container: AppContainer) {
     val currentDestination = navBackStackEntry?.destination
     val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route
     val colors = DroidBridgeTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, container) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> container.wifiDeviceRepository.startDiscovery()
+                Lifecycle.Event.ON_STOP -> container.wifiDeviceRepository.stopDiscovery()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            container.wifiDeviceRepository.stopDiscovery()
+        }
+    }
 
     val currentTitle = when (currentDestination?.route) {
         DroidBridgeRoute.Home.route -> "DroidBridge"
