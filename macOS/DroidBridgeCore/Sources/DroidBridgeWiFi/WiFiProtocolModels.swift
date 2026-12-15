@@ -145,7 +145,7 @@ public struct AuthenticatedInfoDTO: Codable, Equatable, Sendable {
         macId: String,
         name: String,
         pairId: String,
-        capabilities: [String] = ["transfer_v1", "remote_fs_v1"]
+        capabilities: [String] = ["transfer_v1", "remote_fs_v1", "text_bridge_v1"]
     ) {
         self.v = v
         self.macId = macId

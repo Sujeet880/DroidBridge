@@ -48,7 +48,7 @@ private func locateRepoFixturesURL() -> URL {
 }
 
 /// Real pinned TLS HTTP/1.1 test client validating peer leaf certificate SPKI SHA-256.
-private func sendPinnedHTTPSRequest(
+func sendPinnedHTTPSRequest(
     port: UInt16,
     method: HTTPMethod,
     path: String,

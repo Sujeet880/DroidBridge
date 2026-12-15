@@ -202,6 +202,24 @@ public final class WiFiManager: ObservableObject {
                         self?.handleTransferProgress(snapshot)
                     }
                 }
+                service.textBridgeCoordinator.onIncomingMessage = { [weak self] pairId, peerName, dto in
+                    Task { @MainActor [weak self] in
+                        guard let self, let msgID = UUID(uuidString: dto.messageId) else { return }
+                        let ts = Date(timeIntervalSince1970: TimeInterval(dto.createdAtEpochMs) / 1000.0)
+                        self.textBridgeStore.recordIncomingMessage(
+                            id: msgID,
+                            pairId: pairId,
+                            senderName: peerName,
+                            text: dto.text,
+                            timestamp: ts
+                        )
+                    }
+                }
+                service.textBridgeCoordinator.onOutgoingDelivered = { [weak self] pairId, messageId in
+                    Task { @MainActor [weak self] in
+                        self?.textBridgeStore.markOutgoingDelivered(pairId: pairId, messageId: messageId)
+                    }
+                }
                 serverService = service
             }
             guard let service = serverService else { return }
@@ -699,6 +717,7 @@ public final class WiFiManager: ObservableObject {
     public func revokeDevice(_ device: TrustedDeviceSummary) {
         _ = try? trustStore.revoke(pairId: device.pairId)
         serverService?.remoteFsCoordinator.revokePair(device.pairId)
+        serverService?.textBridgeCoordinator.revokePair(device.pairId)
         try? localGrantStore.revokeAllGrants(for: device.pairId)
         androidGrantsByPairId.removeValue(forKey: device.pairId)
         textBridgeStore.clearMessages(for: device.pairId)
@@ -708,12 +727,34 @@ public final class WiFiManager: ObservableObject {
     public func revokeAllDevices() {
         for peer in trustedDevices {
             serverService?.remoteFsCoordinator.revokePair(peer.pairId)
+            serverService?.textBridgeCoordinator.revokePair(peer.pairId)
             try? localGrantStore.revokeAllGrants(for: peer.pairId)
         }
         try? trustStore.revokeAll()
         androidGrantsByPairId.removeAll()
         textBridgeStore.clearAll()
         refreshTrustedDevices()
+    }
+
+    @discardableResult
+    public func sendTextMessage(_ rawText: String, to pairId: UUID) -> Bool {
+        guard isEnabled, case .listening = serverState, let service = serverService else {
+            textBridgeStore.lastErrorMessage = "Enable and start Wi-Fi Pairing before sending text."
+            return false
+        }
+        guard trustedDevices.contains(where: { $0.pairId == pairId }) else {
+            textBridgeStore.lastErrorMessage = "Selected device is no longer paired."
+            return false
+        }
+        switch service.textBridgeCoordinator.enqueueOutgoing(pairId: pairId, text: rawText) {
+        case .failure(let err):
+            textBridgeStore.lastErrorMessage = err.localizedDescription
+            return false
+        case .success(let dto):
+            guard let msgID = UUID(uuidString: dto.messageId) else { return false }
+            textBridgeStore.enqueueOutgoingMessage(id: msgID, pairId: pairId, validText: dto.text)
+            return true
+        }
     }
 
     // MARK: - Phase 3 Folder Grants & Android Relay

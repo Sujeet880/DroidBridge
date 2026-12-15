@@ -65,7 +65,7 @@ struct TextBridgeSheet: View {
                 Text("Text Bridge")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
-                Text("In-memory only (max 20 items) • Wireless delivery awaits published protocol")
+                Text("In-memory only (max 20 items) • Pinned Wi-Fi delivery")
                     .font(.caption)
                     .foregroundStyle(palette.secondaryText)
             }
@@ -141,7 +141,9 @@ struct TextBridgeSheet: View {
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
 
                 Button("Send Text") {
-                    _ = store.prepareOutgoingMessage(rawText: draftText, pairId: device.pairId)
+                    if wifiManager.sendTextMessage(draftText, to: device.pairId) {
+                        draftText = ""
+                    }
                 }
                 .buttonStyle(DroidBridgePrimaryButtonStyle())
             }

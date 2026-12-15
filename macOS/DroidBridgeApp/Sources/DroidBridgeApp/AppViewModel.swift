@@ -207,6 +207,8 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     private var activeSession: (any DeviceSession)?
     private var usbSession: (any DeviceSession)?
     private var wifiRemoteSession: WiFiRemoteDeviceSession?
+    private var isSyncingWiFiRemoteSession = false
+    private var pendingWiFiRemoteSessionResync = false
     private var activeCancellationToken: TransferCancellationToken?
     private var conflictContinuation: CheckedContinuation<TransferConflictResolution, Never>?
     private var usbMonitor: USBDeviceMonitor?
@@ -2414,6 +2416,20 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     // MARK: - Helpers
 
     private func syncWiFiRemoteSessionIfNeeded() async {
+        if isSyncingWiFiRemoteSession {
+            pendingWiFiRemoteSessionResync = true
+            return
+        }
+        isSyncingWiFiRemoteSession = true
+        defer { isSyncingWiFiRemoteSession = false }
+
+        repeat {
+            pendingWiFiRemoteSessionResync = false
+            await performSyncWiFiRemoteSession()
+        } while pendingWiFiRemoteSessionResync
+    }
+
+    private func performSyncWiFiRemoteSession() async {
         guard isUsingWiFiTransport, let pairId = resolvedWiFiTargetPairID else { return }
         let grants = wifiManager.androidGrants(for: pairId)
         guard !grants.isEmpty else {

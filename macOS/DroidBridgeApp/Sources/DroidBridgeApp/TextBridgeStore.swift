@@ -100,25 +100,39 @@ public final class TextBridgeStore: ObservableObject {
     }
 
     @discardableResult
+    public func enqueueOutgoingMessage(id: UUID, pairId: UUID, validText: String, senderName: String = "This Mac") -> TextBridgeMessage {
+        lastErrorMessage = nil
+        let msg = TextBridgeMessage(
+            id: id,
+            pairId: pairId,
+            senderName: senderName,
+            text: validText,
+            timestamp: Date(),
+            direction: .outgoing,
+            deliveryState: .sending
+        )
+        appendBounded(msg)
+        return msg
+    }
+
+    public func markOutgoingDelivered(pairId: UUID, messageId: UUID) {
+        guard let idx = messages.firstIndex(where: { $0.id == messageId && $0.pairId == pairId }) else { return }
+        messages[idx].deliveryState = .delivered
+    }
+
+    public func markOutgoingFailed(pairId: UUID, messageId: UUID, reason: String) {
+        guard let idx = messages.firstIndex(where: { $0.id == messageId && $0.pairId == pairId }) else { return }
+        messages[idx].deliveryState = .failed(reason)
+    }
+
+    @discardableResult
     public func prepareOutgoingMessage(rawText: String, pairId: UUID, senderName: String = "This Mac") -> TextBridgeMessage? {
         switch Self.validateOutgoingText(rawText) {
         case .failure(let err):
             lastErrorMessage = err.localizedDescription
             return nil
         case .success(let validText):
-            lastErrorMessage = nil
-            // Network delivery remains disabled until Docs/TEXT_BRIDGE_PROTOCOL.md is published.
-            let msg = TextBridgeMessage(
-                id: UUID(),
-                pairId: pairId,
-                senderName: senderName,
-                text: validText,
-                timestamp: Date(),
-                direction: .outgoing,
-                deliveryState: .failed("Awaiting published Text Bridge protocol")
-            )
-            appendBounded(msg)
-            return msg
+            return enqueueOutgoingMessage(id: UUID(), pairId: pairId, validText: validText, senderName: senderName)
         }
     }
 

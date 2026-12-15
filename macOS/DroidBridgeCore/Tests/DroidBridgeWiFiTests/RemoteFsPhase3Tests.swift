@@ -59,7 +59,9 @@ struct RemoteFsPhase3Tests {
         let (infoStatus, infoBody, _) = try await sendP3HTTPS(port: port, method: "GET", path: "/v1/info", bearerToken: tokenA, expectedSPKI: identity.spkiSHA256Hex)
         #expect(infoStatus == 200)
         let infoDTO = try StrictJSONCodec.decodeValidated(AuthenticatedInfoDTO.self, from: infoBody)
-        #expect(infoDTO.capabilities == ["transfer_v1", "remote_fs_v1"])
+        #expect(infoDTO.capabilities.contains("transfer_v1"))
+        #expect(infoDTO.capabilities.contains("remote_fs_v1"))
+        #expect(infoDTO.capabilities.contains("text_bridge_v1"))
 
         // 2. Cross-pair isolation
         let (grantsBStatus, grantsBBody, _) = try await sendP3HTTPS(port: port, method: "GET", path: "/v1/fs/mac/grants", bearerToken: tokenB, expectedSPKI: identity.spkiSHA256Hex)

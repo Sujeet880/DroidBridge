@@ -208,6 +208,7 @@ public final class WiFiServerService: @unchecked Sendable {
     public let pairingCoordinator: PairingCoordinator
     public let transferCoordinator: WiFiTransferCoordinator
     public let remoteFsCoordinator: RemoteFsCoordinator
+    public let textBridgeCoordinator: TextBridgeCoordinator
     public let allowLoopbackClients: Bool
 
     private let displayNameLock = NSLock()
@@ -239,6 +240,7 @@ public final class WiFiServerService: @unchecked Sendable {
         trustStore: TrustedDeviceStore,
         transferCoordinator: WiFiTransferCoordinator = WiFiTransferCoordinator(),
         remoteFsCoordinator: RemoteFsCoordinator = RemoteFsCoordinator(),
+        textBridgeCoordinator: TextBridgeCoordinator = TextBridgeCoordinator(),
         allowLoopbackClients: Bool = false
     ) {
         self.identity = identity
@@ -246,6 +248,7 @@ public final class WiFiServerService: @unchecked Sendable {
         self.trustStore = trustStore
         self.transferCoordinator = transferCoordinator
         self.remoteFsCoordinator = remoteFsCoordinator
+        self.textBridgeCoordinator = textBridgeCoordinator
         self.allowLoopbackClients = allowLoopbackClients
         self.pairingCoordinator = PairingCoordinator(
             macId: identity.macId,
@@ -578,9 +581,24 @@ public final class WiFiServerService: @unchecked Sendable {
         if method == .DELETE && pathOnly == "/v1/pairing" {
             _ = try? trustStore.revoke(pairId: peer.pairId)
             remoteFsCoordinator.revokePair(peer.pairId)
+            textBridgeCoordinator.revokePair(peer.pairId)
             stateLock.withLock { trustChangedHandler }?()
             let resp = RevokePairingResponseDTO(pairId: peer.pairId.uuidString.lowercased(), revoked: true)
             return (.ok, encodeJSON(resp), jsonType)
+        }
+
+        if method == .POST && pathOnly == "/v1/text/messages" {
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            stateLock.withLock { authenticatedRequestHandler }?("POST", "/v1/text/messages", pairIdStr)
+            let (st, dt) = textBridgeCoordinator.handleSubmitAndroidMessage(pairId: peer.pairId, peerName: peer.name, bodyData: body)
+            return (st, dt, jsonType)
+        }
+
+        if method == .GET && pathOnly == "/v1/text/inbox" {
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/text/inbox", pairIdStr)
+            let (st, dt) = textBridgeCoordinator.handlePollInbox(pairId: peer.pairId)
+            return (st, dt, jsonType)
         }
 
         if method == .POST && pathOnly == "/v1/transfers" {
@@ -710,6 +728,13 @@ public final class WiFiServerService: @unchecked Sendable {
                 let (st, dt) = remoteFsCoordinator.submitRelayResponse(pairId: peer.pairId, requestId: segments[4], response: req)
                 return (HTTPResponseStatus(statusCode: st), dt, jsonType)
             }
+        }
+
+        if segments.count == 5 && segments[0] == "v1" && segments[1] == "text" && segments[2] == "messages" && segments[4] == "ack" && method == .POST {
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            stateLock.withLock { authenticatedRequestHandler }?("POST", "/v1/text/messages/{id}/ack", pairIdStr)
+            let (st, dt) = textBridgeCoordinator.handleAckMessage(pairId: peer.pairId, messageIdRaw: segments[3])
+            return (st, dt, jsonType)
         }
 
         return (.notFound, encodeError(code: .notFound, message: "Endpoint is unavailable."), jsonType)
