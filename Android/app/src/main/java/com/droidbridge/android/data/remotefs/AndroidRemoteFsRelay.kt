@@ -21,6 +21,10 @@ import com.droidbridge.android.transfer.StreamingEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -32,6 +36,19 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
+
+enum class GrantSyncState {
+    IDLE,
+    SYNCING,
+    SYNCED,
+    FAILED,
+}
+
+data class PeerGrantSyncStatus(
+    val state: GrantSyncState = GrantSyncState.IDLE,
+    val message: String? = null,
+    val lastSyncedEpochMs: Long? = null,
+)
 
 private data class SafDocNode(
     val docId: String,
@@ -59,24 +76,67 @@ class AndroidRemoteFsRelay(
     private val handledDedupeKeys = LinkedHashMap<String, AndroidRemoteCommandResponseDto>(256, 0.75f, true)
     private val dedupeLock = Any()
     private val activeRelayJobs = ConcurrentHashMap<String, MutableSet<Job>>()
+    private val _grantSyncStatuses = MutableStateFlow<Map<String, PeerGrantSyncStatus>>(emptyMap())
+    val grantSyncStatuses: StateFlow<Map<String, PeerGrantSyncStatus>> = _grantSyncStatuses.asStateFlow()
 
     suspend fun syncGrantsForPeer(peer: AuthenticatedPeerConnection): Boolean {
-        if (!peer.supportsRemoteFs) return false
+        val pairKey = peer.pairId.lowercase()
+        if (!peer.supportsRemoteFs) {
+            _grantSyncStatuses.update {
+                it + (pairKey to PeerGrantSyncStatus(GrantSyncState.FAILED, "${peer.displayName} has not enabled remote folder sharing."))
+            }
+            return false
+        }
+        _grantSyncStatuses.update {
+            it + (pairKey to PeerGrantSyncStatus(GrantSyncState.SYNCING, "Syncing folders…"))
+        }
         val grants = grantStore.grantsForPair(peer.pairId).map { it.toDto() }
-        return remoteFsApiClient.syncAndroidGrants(
+        val result = remoteFsApiClient.syncAndroidGrants(
             host = peer.host,
             port = peer.port,
             expectedSpki = peer.spkiSha256,
             bearerToken = peer.bearerToken,
             grants = grants,
-        ) is W2ApiResult.Success
+        )
+        return when (result) {
+            is W2ApiResult.Success -> {
+                _grantSyncStatuses.update {
+                    it + (pairKey to PeerGrantSyncStatus(GrantSyncState.SYNCED, null, System.currentTimeMillis()))
+                }
+                true
+            }
+            is W2ApiResult.HttpError -> {
+                _grantSyncStatuses.update {
+                    it + (pairKey to PeerGrantSyncStatus(GrantSyncState.FAILED, result.message))
+                }
+                false
+            }
+            is W2ApiResult.Unauthorized -> {
+                _grantSyncStatuses.update {
+                    it + (pairKey to PeerGrantSyncStatus(GrantSyncState.FAILED, "Authorization rejected by ${peer.displayName}."))
+                }
+                false
+            }
+            is W2ApiResult.CertificateMismatch -> {
+                _grantSyncStatuses.update {
+                    it + (pairKey to PeerGrantSyncStatus(GrantSyncState.FAILED, "Certificate verification failed."))
+                }
+                false
+            }
+            is W2ApiResult.NetworkError -> {
+                _grantSyncStatuses.update {
+                    it + (pairKey to PeerGrantSyncStatus(GrantSyncState.FAILED, "Waiting for Wi-Fi connection…"))
+                }
+                false
+            }
+        }
     }
 
     suspend fun pollAndHandleOnce(
         peer: AuthenticatedPeerConnection,
         waitMs: Long = 15_000L,
-    ) {
-        if (!peer.supportsRemoteFs) return
+    ): Boolean {
+        if (!peer.supportsRemoteFs) return false
         val result = remoteFsApiClient.pollAndroidRequests(
             host = peer.host,
             port = peer.port,
@@ -84,10 +144,11 @@ class AndroidRemoteFsRelay(
             bearerToken = peer.bearerToken,
             waitMs = waitMs,
         )
-        if (result !is W2ApiResult.Success) return
+        if (result !is W2ApiResult.Success) return false
         for (cmd in result.data.requests) {
             handleCommand(peer, cmd)
         }
+        return true
     }
 
     fun cancelOperationsForGrant(grantId: String) {

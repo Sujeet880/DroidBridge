@@ -188,7 +188,11 @@ class WifiDeviceRepository(
         }
     }
 
+    @Volatile
+    private var isForegroundDiscoveryActive: Boolean = false
+
     fun startDiscovery() {
+        isForegroundDiscoveryActive = true
         nsdDiscoveryManager.startDiscovery()
         scope.launch {
             verifyAllTrustedDevices()
@@ -196,6 +200,7 @@ class WifiDeviceRepository(
     }
 
     fun stopDiscovery() {
+        isForegroundDiscoveryActive = false
         retryJobs.values.forEach { it.cancel() }
         retryJobs.clear()
         nsdDiscoveryManager.stopDiscovery()
@@ -427,12 +432,16 @@ class WifiDeviceRepository(
         if (retryJobs[key]?.isActive == true) return
         retryJobs[key] = scope.launch {
             val backoffsMs = longArrayOf(4_000L, 8_000L, 15_000L)
-            for (waitMs in backoffsMs) {
+            var attempt = 0
+            while (isForegroundDiscoveryActive) {
+                val waitMs = if (attempt < backoffsMs.size) backoffsMs[attempt] else 20_000L
+                attempt++
                 delay(waitMs)
                 if (_trustedRecords.value.none { it.macId.equals(macId, ignoreCase = true) }) break
                 if (_authStatuses.value[key]?.first == PeerAuthStatus.AUTHENTICATED) break
                 verifyTrustedDeviceInternal(macId, scheduleRetryOnFailure = false)
-                if (_authStatuses.value[key]?.first != PeerAuthStatus.UNAVAILABLE) break
+                val status = _authStatuses.value[key]?.first
+                if (status != PeerAuthStatus.UNAVAILABLE && status != PeerAuthStatus.TRUSTED_OFFLINE) break
             }
             retryJobs.remove(key)
         }

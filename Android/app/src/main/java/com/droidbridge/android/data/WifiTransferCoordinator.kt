@@ -121,16 +121,19 @@ class WifiTransferCoordinator(
                 while (isActive) {
                     val peers = wifiDeviceRepository.getAuthenticatedPeers()
                         .filter { it.supportsRemoteFs }
-                    val activeKeys = peers.map { it.pairId.lowercase() }.toSet()
-                    syncedRelayPeers.retainAll(activeKeys)
+                    val activeEndpointKeys = peers.map { endpointSyncKey(it) }.toSet()
+                    syncedRelayPeers.retainAll(activeEndpointKeys)
                     for (peer in peers) {
-                        val key = peer.pairId.lowercase()
-                        if (key !in syncedRelayPeers) {
+                        val endpointKey = endpointSyncKey(peer)
+                        if (endpointKey !in syncedRelayPeers) {
                             if (remoteFsRelay.syncGrantsForPeer(peer)) {
-                                syncedRelayPeers.add(key)
+                                syncedRelayPeers.add(endpointKey)
                             }
                         }
-                        remoteFsRelay.pollAndHandleOnce(peer, waitMs = 2_000L)
+                        val pollOk = remoteFsRelay.pollAndHandleOnce(peer, waitMs = 2_000L)
+                        if (!pollOk) {
+                            syncedRelayPeers.remove(endpointKey)
+                        }
                     }
                     delay(if (peers.isEmpty()) OFFER_POLL_INTERVAL_MS else 500L)
                 }
@@ -152,13 +155,28 @@ class WifiTransferCoordinator(
 
     fun syncRemoteGrantsNow(pairId: String) {
         val relay = remoteFsRelay ?: return
+        val prefix = "${pairId.lowercase()}@"
+        syncedRelayPeers.removeAll { it.startsWith(prefix) }
         scope.launch {
             val peer = wifiDeviceRepository.getAuthenticatedPeers()
                 .firstOrNull { it.pairId.equals(pairId, ignoreCase = true) && it.supportsRemoteFs }
-                ?: return@launch
-            relay.syncGrantsForPeer(peer)
+            if (peer != null) {
+                if (relay.syncGrantsForPeer(peer)) {
+                    syncedRelayPeers.add(endpointSyncKey(peer))
+                }
+            } else {
+                val macId = wifiDeviceRepository.devices.value.firstOrNull { dev ->
+                    wifiDeviceRepository.trustedPeerFor(dev.id)?.pairId.equals(pairId, ignoreCase = true)
+                }?.id
+                if (macId != null) {
+                    wifiDeviceRepository.verifyTrustedDevice(macId)
+                }
+            }
         }
     }
+
+    private fun endpointSyncKey(peer: AuthenticatedPeerConnection): String =
+        "${peer.pairId.lowercase()}@${peer.host}:${peer.port}"
 
     fun stopForegroundPolling() {
         pollingJob?.cancel()

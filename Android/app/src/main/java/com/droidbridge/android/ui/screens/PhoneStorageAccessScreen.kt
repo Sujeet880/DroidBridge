@@ -45,7 +45,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droidbridge.android.data.remotefs.AndroidFolderGrant
+import com.droidbridge.android.data.remotefs.GrantSyncState
 import com.droidbridge.android.data.remotefs.RemoteFsSecurityGate
+import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.ui.SettingsUiState
 import com.droidbridge.android.ui.components.EmptyStateView
@@ -63,6 +65,7 @@ fun PhoneStorageAccessScreen(
     onToggleGrantAllowDelete: (grantId: String) -> Unit,
     onRevokeFolderGrant: (grantId: String) -> Unit,
     onRevokeAllForMac: (macId: String) -> Unit,
+    onRetryGrantSync: (macId: String) -> Unit = {},
     onOpenDevices: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -143,6 +146,8 @@ fun PhoneStorageAccessScreen(
         }
 
         activeMac?.let { mac ->
+            val pairId = uiState.pairIdsByMacId[mac.id]
+            val syncStatus = pairId?.let { uiState.grantSyncStatuses[it.lowercase()] }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -166,15 +171,34 @@ fun PhoneStorageAccessScreen(
                                     color = colors.primaryText,
                                     fontWeight = FontWeight.SemiBold,
                                 )
+                                val countLabel = when (macGrants.size) {
+                                    0 -> "No folders shared"
+                                    1 -> "1 folder shared"
+                                    else -> "${macGrants.size} folders shared"
+                                }
+                                val syncLabel = when {
+                                    mac.connectionState != DeviceConnectionState.CONNECTED -> "Offline — syncs on reconnect"
+                                    syncStatus?.state == GrantSyncState.SYNCING -> "Syncing with Mac…"
+                                    syncStatus?.state == GrantSyncState.SYNCED -> "Synced with Mac"
+                                    syncStatus?.state == GrantSyncState.FAILED -> syncStatus.message ?: "Sync failed"
+                                    else -> "Ready to sync"
+                                }
                                 Text(
-                                    text = if (macGrants.isEmpty()) {
-                                        "No access — no folders shared"
-                                    } else {
-                                        "Selected folders (${macGrants.size} shared)"
-                                    },
+                                    text = "$countLabel • $syncLabel",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (macGrants.isEmpty()) colors.secondaryText else colors.primaryAccent,
+                                    color = when {
+                                        syncStatus?.state == GrantSyncState.FAILED && mac.connectionState == DeviceConnectionState.CONNECTED -> colors.error
+                                        macGrants.isEmpty() -> colors.secondaryText
+                                        else -> colors.primaryAccent
+                                    },
                                 )
+                            }
+                            if (mac.connectionState == DeviceConnectionState.CONNECTED &&
+                                syncStatus?.state == GrantSyncState.FAILED
+                            ) {
+                                TextButton(onClick = { onRetryGrantSync(mac.id) }) {
+                                    Text("Retry", color = colors.primaryAccent)
+                                }
                             }
                         }
 
@@ -190,7 +214,7 @@ fun PhoneStorageAccessScreen(
                             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
                         ) {
                             SecondaryActionButton(
-                                label = "Add Multiple Folders",
+                                label = "Add Multiple",
                                 onClick = { guidedMultiAuthorize = true },
                                 modifier = Modifier.weight(1f),
                             )

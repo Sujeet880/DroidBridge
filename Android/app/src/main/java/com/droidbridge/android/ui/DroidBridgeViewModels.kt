@@ -18,6 +18,7 @@ import com.droidbridge.android.data.WifiTransferCoordinator
 import com.droidbridge.android.data.remotefs.AndroidFolderGrant
 import com.droidbridge.android.data.remotefs.AndroidFolderGrantStore
 import com.droidbridge.android.data.remotefs.AndroidRemoteFsRelay
+import com.droidbridge.android.data.remotefs.PeerGrantSyncStatus
 import com.droidbridge.android.ui.screens.ReceivingDestinationMode
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.MacDevice
@@ -226,6 +227,7 @@ data class SendFilesUiState(
     val pickedFiles: List<PickedFileItem> = emptyList(),
     val errorMessage: String? = null,
     val isSubmitting: Boolean = false,
+    val isResolvingShare: Boolean = false,
 )
 
 class SendFilesViewModel(
@@ -236,24 +238,31 @@ class SendFilesViewModel(
     private val _pickedFiles = MutableStateFlow<List<PickedFileItem>>(emptyList())
     private val _errorMessage = MutableStateFlow<String?>(null)
     private val _isSubmitting = MutableStateFlow(false)
+    private val _isResolvingShare = MutableStateFlow(false)
 
     val uiState: StateFlow<SendFilesUiState> = combine(
         deviceRepository.selectedDevice,
         _pickedFiles,
         _errorMessage,
         _isSubmitting,
-    ) { device, files, error, submitting ->
+        _isResolvingShare,
+    ) { device, files, error, submitting, resolving ->
         SendFilesUiState(
             selectedDevice = device,
             pickedFiles = files,
             errorMessage = error,
             isSubmitting = submitting,
+            isResolvingShare = resolving,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SendFilesUiState(selectedDevice = deviceRepository.selectedDevice.value),
     )
+
+    fun setResolvingShare(resolving: Boolean) {
+        _isResolvingShare.value = resolving
+    }
 
     fun onUrisSelected(contentResolver: ContentResolver, uris: List<Uri>) {
         if (uris.isEmpty()) {
@@ -377,6 +386,7 @@ data class SettingsUiState(
     val folderGrants: List<AndroidFolderGrant> = emptyList(),
     val pairedMacs: List<MacDevice> = emptyList(),
     val pairIdsByMacId: Map<String, String> = emptyMap(),
+    val grantSyncStatuses: Map<String, PeerGrantSyncStatus> = emptyMap(),
     val storageErrorMessage: String? = null,
 )
 
@@ -403,11 +413,14 @@ class SettingsViewModel(
         folderGrantStore.grants,
         deviceRepository.devices,
         _storageErrorMessage,
+        androidRemoteFsRelay?.grantSyncStatuses ?: MutableStateFlow<Map<String, PeerGrantSyncStatus>>(emptyMap()),
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val devices = values[4] as List<MacDevice>
         @Suppress("UNCHECKED_CAST")
         val grants = values[3] as List<AndroidFolderGrant>
+        @Suppress("UNCHECKED_CAST")
+        val syncMap = values[6] as Map<String, PeerGrantSyncStatus>
         SettingsUiState(
             localDeviceName = values[0] as String,
             themeMode = values[1] as ThemeMode,
@@ -415,6 +428,7 @@ class SettingsViewModel(
             folderGrants = grants,
             pairedMacs = devices,
             pairIdsByMacId = buildPairIdMap(devices),
+            grantSyncStatuses = syncMap,
             storageErrorMessage = values[5] as String?,
         )
     }.stateIn(
@@ -427,6 +441,7 @@ class SettingsViewModel(
             folderGrants = folderGrantStore.grants.value,
             pairedMacs = deviceRepository.devices.value,
             pairIdsByMacId = buildPairIdMap(deviceRepository.devices.value),
+            grantSyncStatuses = androidRemoteFsRelay?.grantSyncStatuses?.value ?: emptyMap(),
         ),
     )
 
@@ -444,6 +459,11 @@ class SettingsViewModel(
         }
         _storageErrorMessage.value = null
         folderGrantStore.addGrant(pairId = peer.pairId, treeUri = treeUri)
+        wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
+    }
+
+    fun retryGrantSync(macId: String) {
+        val peer = wifiDeviceRepository?.trustedPeerFor(macId) ?: return
         wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
     }
 

@@ -42,6 +42,7 @@ object ProtocolJsonParser {
         ignoreUnknownKeys = true
         isLenient = false
         coerceInputValues = false
+        encodeDefaults = true
     }
 
     fun parseQrPairingPayload(

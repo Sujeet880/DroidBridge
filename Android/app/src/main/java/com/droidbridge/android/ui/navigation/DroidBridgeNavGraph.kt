@@ -77,7 +77,9 @@ sealed class DroidBridgeRoute(
     data object History : DroidBridgeRoute("history", "History", Icons.Outlined.History)
     data object Settings : DroidBridgeRoute("settings", "Settings", Icons.Outlined.Settings)
     data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair Mac")
-    data object SendFiles : DroidBridgeRoute("send_files", "Send Files")
+    data object SendFiles : DroidBridgeRoute("send_files?autoPick={autoPick}", "Send Files") {
+        fun createRoute(autoPick: Boolean): String = "send_files?autoPick=$autoPick"
+    }
     data object BrowseMac : DroidBridgeRoute("browse_mac", "Browse Mac")
     data object PhoneStorageAccess : DroidBridgeRoute("phone_storage_access", "Phone Storage Access")
     data object TextBridge : DroidBridgeRoute("text_bridge", "Text Bridge")
@@ -98,7 +100,7 @@ fun DroidBridgeApp(container: AppContainer) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route ||
-        currentDestination?.route == DroidBridgeRoute.SendFiles.route ||
+        currentDestination?.route?.startsWith("send_files") == true ||
         currentDestination?.route == DroidBridgeRoute.BrowseMac.route ||
         currentDestination?.route == DroidBridgeRoute.PhoneStorageAccess.route ||
         currentDestination?.route == DroidBridgeRoute.TextBridge.route
@@ -113,7 +115,7 @@ fun DroidBridgeApp(container: AppContainer) {
 
     LaunchedEffect(pendingShare) {
         if (pendingShare != null) {
-            navController.navigate(DroidBridgeRoute.SendFiles.route) {
+            navController.navigate(DroidBridgeRoute.SendFiles.createRoute(autoPick = false)) {
                 launchSingleTop = true
             }
         }
@@ -166,11 +168,10 @@ fun DroidBridgeApp(container: AppContainer) {
         DroidBridgeRoute.History.route -> "History"
         DroidBridgeRoute.Settings.route -> "Settings"
         DroidBridgeRoute.QrPairing.route -> "Pair Mac"
-        DroidBridgeRoute.SendFiles.route -> "Send Files"
         DroidBridgeRoute.BrowseMac.route -> "Browse Mac"
         DroidBridgeRoute.PhoneStorageAccess.route -> "Phone Storage Access"
         DroidBridgeRoute.TextBridge.route -> "Text Bridge"
-        else -> "DroidBridge"
+        else -> if (currentDestination?.route?.startsWith("send_files") == true) "Send Files" else "DroidBridge"
     }
 
     fun navigateTopLevel(route: String) {
@@ -258,7 +259,7 @@ fun DroidBridgeApp(container: AppContainer) {
                     onCancelTransfer = vm::cancelTransfer,
                     onDismissTransfer = vm::dismissTransfer,
                     onSendFiles = {
-                        navController.navigate(DroidBridgeRoute.SendFiles.route) {
+                        navController.navigate(DroidBridgeRoute.SendFiles.createRoute(autoPick = true)) {
                             launchSingleTop = true
                         }
                     },
@@ -284,15 +285,25 @@ fun DroidBridgeApp(container: AppContainer) {
                 )
             }
 
-            composable(DroidBridgeRoute.SendFiles.route) {
+            composable(
+                route = DroidBridgeRoute.SendFiles.route,
+                arguments = listOf(
+                    androidx.navigation.navArgument("autoPick") {
+                        type = androidx.navigation.NavType.BoolType
+                        defaultValue = false
+                    },
+                ),
+            ) { backStackEntry ->
+                val autoPickArg = backStackEntry.arguments?.getBoolean("autoPick") ?: false
                 val vm: com.droidbridge.android.ui.SendFilesViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val incomingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
-                val hadIncomingShare = androidx.compose.runtime.remember { incomingShare != null }
                 LaunchedEffect(incomingShare) {
                     if (incomingShare != null) {
+                        vm.setResolvingShare(true)
                         container.consumePendingShareBatch()?.let { vm.applySharedBatch(it) }
+                        vm.setResolvingShare(false)
                     }
                 }
                 SendFilesScreen(
@@ -312,7 +323,7 @@ fun DroidBridgeApp(container: AppContainer) {
                             navController.popBackStack()
                         }
                     },
-                    autoOpenPicker = !hadIncomingShare,
+                    autoOpenPicker = autoPickArg && incomingShare == null,
                 )
             }
 
@@ -398,6 +409,7 @@ fun DroidBridgeApp(container: AppContainer) {
                     onToggleGrantAllowDelete = vm::toggleGrantAllowDelete,
                     onRevokeFolderGrant = vm::revokeFolderGrant,
                     onRevokeAllForMac = vm::revokeAllGrantsForMac,
+                    onRetryGrantSync = vm::retryGrantSync,
                     onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                 )
             }

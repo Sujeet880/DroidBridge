@@ -114,4 +114,70 @@ class AndroidStorageCompatibilityTest {
         manager.cancelTextNotification(msg.pairId, msg.messageId)
         manager.syncReceivedTexts(emptyList(), isTextBridgeVisible = false)
     }
+
+    @Test
+    fun relay_syncGrantsForPeer_tracksFailureAndRetryStatuses(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cert = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+        val serverCerts = okhttp3.tls.HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientCerts = okhttp3.tls.HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.useHttps(serverCerts.sslSocketFactory(), false)
+        server.start()
+        try {
+            val apiClient = com.droidbridge.android.network.api.DroidBridgeApiClient { _, _, _ ->
+                okhttp3.OkHttpClient.Builder()
+                    .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+                    .sslSocketFactory(clientCerts.sslSocketFactory(), clientCerts.trustManager)
+                    .hostnameVerifier { _, _ -> true }
+                    .build()
+            }
+            val remoteFsApi = com.droidbridge.android.network.api.RemoteFsApiClient(apiClient)
+            val grantsFile = File(context.cacheDir, "relay_sync_grants.json").apply { delete(); deleteOnExit() }
+            val grantStore = com.droidbridge.android.data.remotefs.AndroidFolderGrantStore(grantsFile)
+            grantStore.addGrantByUriString(
+                pairId = "pair-sync",
+                treeUriString = "content://com.android.externalstorage.documents/tree/primary%3ADCIM",
+                displayName = "DCIM",
+            )
+            val stagingDir = File(context.cacheDir, "relay_stage_test").apply { mkdirs(); deleteOnExit() }
+            val relay = com.droidbridge.android.data.remotefs.AndroidRemoteFsRelay(
+                context = context,
+                grantStore = grantStore,
+                remoteFsApiClient = remoteFsApi,
+                stagingDir = stagingDir,
+            )
+            val peer = com.droidbridge.android.data.AuthenticatedPeerConnection(
+                macId = "mac-sync",
+                displayName = "MacBook Air",
+                host = "127.0.0.1",
+                port = server.port,
+                spkiSha256 = "unused",
+                pairId = "pair-sync",
+                bearerToken = "tok",
+                supportsRemoteFs = true,
+            )
+
+            server.enqueue(
+                okhttp3.mockwebserver.MockResponse()
+                    .setResponseCode(500)
+                    .setBody("""{"v":1,"error":{"code":"internal","message":"Busy"}}"""),
+            )
+            org.junit.Assert.assertFalse(relay.syncGrantsForPeer(peer))
+            assertEquals(
+                com.droidbridge.android.data.remotefs.GrantSyncState.FAILED,
+                relay.grantSyncStatuses.value["pair-sync"]?.state,
+            )
+
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(200))
+            assertTrue(relay.syncGrantsForPeer(peer))
+            assertEquals(
+                com.droidbridge.android.data.remotefs.GrantSyncState.SYNCED,
+                relay.grantSyncStatuses.value["pair-sync"]?.state,
+            )
+        } finally {
+            server.shutdown()
+        }
+        Unit
+    }
 }

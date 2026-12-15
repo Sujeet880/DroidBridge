@@ -95,8 +95,8 @@ fun SendFilesScreen(
     }
 
     var didAutoLaunch by remember { mutableStateOf(false) }
-    LaunchedEffect(autoOpenPicker) {
-        if (autoOpenPicker && !didAutoLaunch && uiState.pickedFiles.isEmpty()) {
+    LaunchedEffect(autoOpenPicker, uiState.pickedFiles.size, uiState.isResolvingShare) {
+        if (autoOpenPicker && !didAutoLaunch && uiState.pickedFiles.isEmpty() && !uiState.isResolvingShare) {
             didAutoLaunch = true
             runCatching { multiFileLauncher.launch(arrayOf("*/*")) }
         }
@@ -255,7 +255,15 @@ fun SendFilesScreen(
             }
         }
 
-        if (uiState.pickedFiles.isEmpty()) {
+        if (uiState.pickedFiles.isEmpty() && uiState.isResolvingShare) {
+            item {
+                EmptyStateView(
+                    icon = Icons.Outlined.UploadFile,
+                    title = "Preparing Shared Files…",
+                    description = "Loading selected items for review.",
+                )
+            }
+        } else if (uiState.pickedFiles.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = Icons.Outlined.UploadFile,

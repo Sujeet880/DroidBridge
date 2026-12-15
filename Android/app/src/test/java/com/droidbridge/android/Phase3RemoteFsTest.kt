@@ -457,4 +457,18 @@ class Phase3RemoteFsTest {
         assertEquals("DCIM", reloaded.first().name)
         assertEquals("read_only", reloaded.first().access)
     }
+
+    @Test
+    fun encodeAndroidGrantsSync_includesVersionAndAllowDeleteDefaults() {
+        val dto = RemoteGrantDto(
+            grantId = "0752be65-f86c-4f5f-98be-724afd4554b5",
+            name = "media",
+            access = "read_only",
+            allowDelete = false,
+            createdAtEpochMs = 1797366285145L,
+        )
+        val encoded = RemoteFsJsonParser.encodeAndroidGrantsSync(listOf(dto))
+        assertTrue("Expected \"v\":1 in $encoded", encoded.contains("\"v\":1"))
+        assertTrue("Expected \"allowDelete\":false in $encoded", encoded.contains("\"allowDelete\":false"))
+    }
 }

@@ -118,6 +118,16 @@ fun HomeScreen(
                             onClick = onSendFiles,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        SecondaryActionButton(
+                            label = "Text Bridge",
+                            onClick = onOpenTextBridge,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "File Access",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.secondaryText,
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
@@ -128,16 +138,11 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             SecondaryActionButton(
-                                label = "Phone Storage",
+                                label = "Share Folders",
                                 onClick = onSharePhoneStorage,
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        SecondaryActionButton(
-                            label = "Text Bridge",
-                            onClick = onOpenTextBridge,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
                 } else {
                     EmptyStateView(

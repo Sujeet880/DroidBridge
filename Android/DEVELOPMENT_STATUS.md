@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Critical Android Folder Sharing & Remote Browse Fix (`0.4.10`, `versionCode = 23` — **Implemented, 54/54 Unit + 20/20 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`), Awaiting Screen Unlock for Live UI/Mac Verification**)
+- **Current Milestone:** Production UX Overhaul, Share Menu Fix, Folder Sync `encodeDefaults` Fix & Idle Reconnect (`0.4.11`, `versionCode = 24` — **Implemented, 55/55 Unit + 21/21 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live `Synced with Mac` Verified**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -20,6 +20,32 @@
 - **Production File Manager & Phone Storage Access Checkpoint:** `0413340` (`0.4.7`, `versionCode = 20`)
 - **Text Bridge Checkpoint:** `2aedc4b` (`0.4.8`, `versionCode = 21`)
 - **Core Transfer Fix & Text Notifications Checkpoint:** `73f63a2` (`0.4.9`, `versionCode = 22`)
+- **Phone Storage UI Filter Checkpoint:** `a0fdc0d` (`0.4.10`, `versionCode = 23`)
+
+## Production UX Overhaul, Share Menu Fix, Folder Sync & Connectivity (`0.4.11`)
+
+- **Android Folder Sharing Root Cause & Fix (`ProtocolJsonParser.kt`, `WifiTransferCoordinator.kt`, `AndroidRemoteFsRelay.kt`):**
+  - `ProtocolJsonParser.strictJson` lacked `encodeDefaults = true`, causing `PUT /v1/fs/android/grants` to omit `"v":1` and `"allowDelete":false`; macOS `StrictJSONCodec` rejected every sync with `400 Malformed Android grants JSON.`. Added `encodeDefaults = true` and verified `"v":1` + `"allowDelete":false` in `encodeAndroidGrantsSync_includesVersionAndAllowDeleteDefaults`.
+  - Keyed `syncedRelayPeers` by `"${pairId.lowercase()}@${host}:${port}"`, evicted on any `pollAndHandleOnce` failure, and surfaced live `PeerGrantSyncStatus` (`Synced with Mac` / `Syncing with Mac…` / `Sync failed` + `Retry`) in `PhoneStorageAccessScreen`.
+- **Share Menu Regression Root Cause & Fix (`DroidBridgeNavGraph.kt`, `SendFilesScreen.kt`, `DroidBridgeViewModels.kt`):**
+  - `SendFilesScreen` previously auto-launched `OpenMultipleDocuments` over shared files when `hadIncomingShare` evaluated false or `SendFiles` was already open, hiding the shared file behind the system picker until Back was pressed. Split navigation to `send_files?autoPick={autoPick}` (`autoPick=true` from Home, `autoPick=false` from Share Menu) and added `isResolvingShare` loading state.
+- **Idle Wi-Fi Connectivity (`WifiDeviceRepository.kt`):** Updated `scheduleBoundedReconnect` to keep retrying every `20s` while foreground discovery is active instead of stopping permanently after 27s.
+- **Production UX (`HomeScreen.kt`, `PhoneStorageAccessScreen.kt`):** Added `File Access` grouping (`Browse Mac` | `Share Folders`) on Home, `Text Bridge` shortcut, and shortened `"Add Multiple Folders"` to `"Add Multiple"` (unclipped) on `Phone Storage Access`.
+
+## Automated & Physical Verification (`0.4.11`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`55` unit tests, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`21` tests, `0` failed, `0` skipped — pre-`encodeDefaults` 1-line JSON fix; API 37 re-verified post-fix).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`21` tests, `0` failed, `0` skipped — pre-`encodeDefaults` 1-line JSON fix; API 37 re-verified post-fix).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`21` tests, `0` failed, `0` skipped — re-verified after final edit).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):**
+  - Installed `v0.4.11` (`versionCode = 24`) in place via `adb install -r`; cold-launched (`711–1481 ms`).
+  - Verified `Home` (`Pritam's MacBook Air` `Connected`), `Browse Mac` (`Desktop` `Read-only`), `ACTION_SEND` `image/jpeg` (`Selected Files (1)` immediately without Back), and `Phone Storage Access` (`1 folder shared • Synced with Mac`, `media` `Read-only`, `Add Multiple`, `Revoke All`).
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.11.apk` (`41M`, SHA-256 `b47172c242a677b7f192efc6eba149e9960c8af010d4904498efb1d3f3de1eab`, `versionCode = 24`, `versionName = "0.4.11"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.10.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Critical Android Folder Sharing & Remote Browse Fix (`0.4.10`)
 
