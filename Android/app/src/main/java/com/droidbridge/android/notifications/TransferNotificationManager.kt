@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.droidbridge.android.MainActivity
 import com.droidbridge.android.data.IncomingWifiOffer
+import com.droidbridge.android.data.textbridge.ReceivedTextRecord
 import com.droidbridge.android.lifecycle.ReceivingLifecycleReadiness
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.TransferDirection
@@ -31,14 +32,22 @@ class TransferNotificationManager(
     private val notificationManager = appContext.getSystemService(NotificationManager::class.java)
     private val shownOfferIds = ConcurrentHashMap<String, Int>()
     private val activeTransferNotifIds = ConcurrentHashMap<String, Int>()
+    private val shownTextNotifIds = ConcurrentHashMap<String, Int>()
+    private val notifiedTextKeys = ConcurrentHashMap.newKeySet<String>()
 
     companion object {
         const val CHANNEL_OFFERS = "droidbridge_incoming_offers"
+        const val CHANNEL_TEXT_BRIDGE = "droidbridge_text_bridge"
         const val ACTION_ACCEPT_OFFER = "com.droidbridge.android.action.ACCEPT_OFFER"
         const val ACTION_DECLINE_OFFER = "com.droidbridge.android.action.DECLINE_OFFER"
+        const val ACTION_COPY_TEXT = "com.droidbridge.android.action.COPY_TEXT"
         const val EXTRA_OFFER_KEY = "extra_offer_key"
+        const val EXTRA_TEXT_PAIR_ID = "extra_text_pair_id"
+        const val EXTRA_TEXT_MESSAGE_ID = "extra_text_message_id"
+        const val EXTRA_OPEN_TEXT_BRIDGE = "extra_open_text_bridge"
         private const val OFFER_ID_BASE = 10_000
         private const val TRANSFER_ID_BASE = 20_000
+        private const val TEXT_ID_BASE = 30_000
     }
 
     fun hasNotificationPermission(): Boolean {
@@ -59,6 +68,17 @@ class TransferNotificationManager(
                     NotificationManager.IMPORTANCE_HIGH,
                 ).apply {
                     description = "Alerts for incoming file transfer offers while DroidBridge is active."
+                },
+            )
+        }
+        if (notificationManager.getNotificationChannel(CHANNEL_TEXT_BRIDGE) == null) {
+            notificationManager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_TEXT_BRIDGE,
+                    "Incoming Text",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Alerts for incoming Text Bridge messages while DroidBridge is active."
                 },
             )
         }
@@ -199,6 +219,82 @@ class TransferNotificationManager(
                 }
                 TransferStatus.CANCELLING -> Unit
             }
+        }
+    }
+
+    fun syncReceivedTexts(
+        messages: List<ReceivedTextRecord>,
+        isTextBridgeVisible: Boolean,
+    ) {
+        val activeKeys = messages.map { "${it.pairId.lowercase()}::${it.messageId.lowercase()}" }.toSet()
+        // Remove notifications for deleted, cleared, or pair-revoked messages
+        val goneKeys = shownTextNotifIds.keys.filter { it !in activeKeys }
+        for (gone in goneKeys) {
+            shownTextNotifIds.remove(gone)?.let { notificationManager?.cancel(it) }
+        }
+        notifiedTextKeys.retainAll(activeKeys)
+
+        if (isTextBridgeVisible) {
+            // Clear active text alerts when user is already viewing Text Bridge
+            shownTextNotifIds.keys.toList().forEach { key ->
+                shownTextNotifIds.remove(key)?.let { notificationManager?.cancel(it) }
+            }
+            notifiedTextKeys.addAll(activeKeys)
+            return
+        }
+
+        if (!hasNotificationPermission() || notificationManager == null) return
+        ensureChannels()
+
+        for (record in messages) {
+            val key = "${record.pairId.lowercase()}::${record.messageId.lowercase()}"
+            if (!notifiedTextKeys.add(key)) continue
+            val id = shownTextNotifIds.computeIfAbsent(key) {
+                TEXT_ID_BASE + (key.hashCode() and 0x7FFF)
+            }
+
+            val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_TEXT_BRIDGE, true)
+            }
+            val openPending = PendingIntent.getActivity(
+                appContext,
+                id,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val copyIntent = Intent(appContext, TransferNotificationActionReceiver::class.java).apply {
+                action = ACTION_COPY_TEXT
+                putExtra(EXTRA_TEXT_PAIR_ID, record.pairId)
+                putExtra(EXTRA_TEXT_MESSAGE_ID, record.messageId)
+            }
+            val copyPending = PendingIntent.getBroadcast(
+                appContext,
+                id + 1,
+                copyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val builder = NotificationCompat.Builder(appContext, CHANNEL_TEXT_BRIDGE)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle(record.senderName)
+                .setContentText("New text received")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setAutoCancel(true)
+                .setContentIntent(openPending)
+                .addAction(0, "Copy Text", copyPending)
+                .addAction(0, "Open", openPending)
+
+            notificationManager.notify(id, builder.build())
+        }
+    }
+
+    fun cancelTextNotification(pairId: String, messageId: String) {
+        val key = "${pairId.lowercase()}::${messageId.lowercase()}"
+        shownTextNotifIds.remove(key)?.let { id ->
+            notificationManager?.cancel(id)
         }
     }
 }

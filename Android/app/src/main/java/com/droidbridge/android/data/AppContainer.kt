@@ -112,6 +112,15 @@ class AppContainer(context: Context) {
     val deviceRepository: DeviceRepository = wifiDeviceRepository
     val transferRepository: TransferRepository = localTransferRepository
     val transferNotificationManager = TransferNotificationManager(appContext)
+    @Volatile
+    var isAppInForeground: Boolean = false
+
+    private val _isTextBridgeVisible = MutableStateFlow(false)
+
+    fun setTextBridgeVisible(visible: Boolean) {
+        _isTextBridgeVisible.value = visible
+    }
+
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     init {
@@ -125,6 +134,16 @@ class AppContainer(context: Context) {
                 transferNotificationManager.syncActiveTransfers(transfers)
             }
         }
+        containerScope.launch {
+            kotlinx.coroutines.flow.combine(
+                textBridgeRepository.receivedMessages,
+                _isTextBridgeVisible,
+            ) { messages, visible ->
+                messages to visible
+            }.collect { (messages, visible) ->
+                transferNotificationManager.syncReceivedTexts(messages, visible)
+            }
+        }
     }
 
     private val _pendingShareBatch = MutableStateFlow<ParsedShareResult?>(null)
@@ -133,7 +152,14 @@ class AppContainer(context: Context) {
     private val _pendingSharedText = MutableStateFlow<String?>(null)
     val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
 
+    private val _pendingOpenTextBridge = MutableStateFlow(false)
+    val pendingOpenTextBridge: StateFlow<Boolean> = _pendingOpenTextBridge.asStateFlow()
+
     fun handleShareIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(TransferNotificationManager.EXTRA_OPEN_TEXT_BRIDGE, false) == true) {
+            _pendingOpenTextBridge.value = true
+            return
+        }
         val action = intent?.action ?: return
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val parsed = ShareIntentParser.parseIncomingIntent(intent, appContext.contentResolver)
@@ -156,6 +182,12 @@ class AppContainer(context: Context) {
     fun consumePendingSharedText(): String? {
         val current = _pendingSharedText.value
         _pendingSharedText.value = null
+        return current
+    }
+
+    fun consumePendingOpenTextBridge(): Boolean {
+        val current = _pendingOpenTextBridge.value
+        _pendingOpenTextBridge.value = false
         return current
     }
 }

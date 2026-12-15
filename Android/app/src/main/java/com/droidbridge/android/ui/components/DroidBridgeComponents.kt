@@ -301,7 +301,7 @@ fun TransferProgressCard(
             Spacer(modifier = Modifier.height(DroidBridgeSpacing.related))
 
             val statusRightLabel = when (transfer.status) {
-                TransferStatus.PREPARING -> "Preparing…"
+                TransferStatus.PREPARING -> transfer.speedLabel.ifBlank { "Preparing…" }
                 TransferStatus.CANCELLING -> "Cancelling…"
                 TransferStatus.COMPLETED -> "Completed"
                 TransferStatus.CANCELLED -> "Cancelled"

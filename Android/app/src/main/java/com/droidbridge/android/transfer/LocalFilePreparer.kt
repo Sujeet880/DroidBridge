@@ -42,7 +42,11 @@ class LocalFilePreparer(
             for (uri in uris) {
                 val item = UriFileMetadataReader.readMetadata(contentResolver, uri).getOrThrow()
                 val safeName = SafePathValidator.sanitizeLeafName(item.displayName)
-                val needsStaging = forceStageUnknownLength && (item.sizeBytes == null || item.sizeBytes < 0L)
+                val isTransientShareUri = uri.authority?.contains("media", ignoreCase = true) == false &&
+                    uri.authority?.contains("com.android.externalstorage", ignoreCase = true) == false &&
+                    (item.sizeBytes != null && item.sizeBytes in 0L..(64L * 1024L * 1024L))
+                val needsStaging = forceStageUnknownLength &&
+                    (item.sizeBytes == null || item.sizeBytes < 0L || isTransientShareUri)
 
                 val result = if (needsStaging) {
                     stageAndHash(uri, item.sizeBytes)

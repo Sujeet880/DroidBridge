@@ -96,4 +96,22 @@ class AndroidStorageCompatibilityTest {
             com.droidbridge.android.share.ShareIntentParser.parseIncomingTextIntent(streamWithCaptionIntent),
         )
     }
+
+    @Test
+    fun transferNotificationManager_syncsAndClearsTextNotificationsCleanly() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = com.droidbridge.android.notifications.TransferNotificationManager(context)
+        val msg = com.droidbridge.android.data.textbridge.ReceivedTextRecord(
+            messageId = "44444444-4444-4444-8444-444444444444",
+            pairId = "pair-1",
+            senderName = "Test MacBook",
+            text = "Hello  नमस्ते 🙏",
+            createdAtEpochMs = 1765800000000L,
+            receivedAtEpochMs = 1765800001000L,
+        )
+        manager.syncReceivedTexts(listOf(msg), isTextBridgeVisible = false)
+        manager.syncReceivedTexts(listOf(msg), isTextBridgeVisible = true)
+        manager.cancelTextNotification(msg.pairId, msg.messageId)
+        manager.syncReceivedTexts(emptyList(), isTextBridgeVisible = false)
+    }
 }

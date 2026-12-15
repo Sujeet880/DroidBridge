@@ -109,6 +109,7 @@ fun DroidBridgeApp(container: AppContainer) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val pendingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
     val pendingSharedText by container.pendingSharedText.collectAsStateWithLifecycle()
+    val pendingOpenTextBridge by container.pendingOpenTextBridge.collectAsStateWithLifecycle()
 
     LaunchedEffect(pendingShare) {
         if (pendingShare != null) {
@@ -126,14 +127,24 @@ fun DroidBridgeApp(container: AppContainer) {
         }
     }
 
+    LaunchedEffect(pendingOpenTextBridge) {
+        if (pendingOpenTextBridge && container.consumePendingOpenTextBridge()) {
+            navController.navigate(DroidBridgeRoute.TextBridge.route) {
+                launchSingleTop = true
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner, container) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
+                    container.isAppInForeground = true
                     container.wifiDeviceRepository.startDiscovery()
                     container.wifiTransferCoordinator.startForegroundPolling()
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    container.isAppInForeground = false
                     container.wifiTransferCoordinator.stopForegroundPolling()
                     container.wifiDeviceRepository.stopDiscovery()
                 }
@@ -142,6 +153,7 @@ fun DroidBridgeApp(container: AppContainer) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            container.isAppInForeground = false
             lifecycleOwner.lifecycle.removeObserver(observer)
             container.wifiTransferCoordinator.stopForegroundPolling()
             container.wifiDeviceRepository.stopDiscovery()
@@ -155,6 +167,8 @@ fun DroidBridgeApp(container: AppContainer) {
         DroidBridgeRoute.Settings.route -> "Settings"
         DroidBridgeRoute.QrPairing.route -> "Pair Mac"
         DroidBridgeRoute.SendFiles.route -> "Send Files"
+        DroidBridgeRoute.BrowseMac.route -> "Browse Mac"
+        DroidBridgeRoute.PhoneStorageAccess.route -> "Phone Storage Access"
         DroidBridgeRoute.TextBridge.route -> "Text Bridge"
         else -> "DroidBridge"
     }
@@ -392,6 +406,10 @@ fun DroidBridgeApp(container: AppContainer) {
                 val vm: TextBridgeViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 val sharedText by container.pendingSharedText.collectAsStateWithLifecycle()
+                DisposableEffect(container) {
+                    container.setTextBridgeVisible(true)
+                    onDispose { container.setTextBridgeVisible(false) }
+                }
                 LaunchedEffect(sharedText) {
                     if (sharedText != null) {
                         val consumed = container.consumePendingSharedText()

@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Combined Text Bridge (`text_bridge_v1`) & Phase 3 Production File Manager (`0.4.8`, `versionCode = 21` — **Implemented, 53/53 Unit + 19/19 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live `Connected` State**)
+- **Current Milestone:** Combined Core Transfer Fix, Text Notifications, & Phone Storage Access UX (`0.4.9`, `versionCode = 22` — **Implemented, 53/53 Unit + 20/20 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`)**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -18,6 +18,26 @@
 - **Scoped-IPv6 Pairing Fix Checkpoint:** `150f5bc` (`0.4.5`, `versionCode = 18`)
 - **Global Incoming UX & Capability Fix Checkpoint:** `47bb3d9` (`0.4.6`, `versionCode = 19`)
 - **Production File Manager & Phone Storage Access Checkpoint:** `0413340` (`0.4.7`, `versionCode = 20`)
+- **Text Bridge Checkpoint:** `2aedc4b` (`0.4.8`, `versionCode = 21`)
+
+## Core Transfer Fix, Text Notifications, & UX Polish (`0.4.9`)
+
+- **Android-to-Mac File Sending & Status (`DroidBridgeComponents.kt`, `LocalFilePreparer.kt`):** Fixed `ActiveTransferCard` to render `transfer.speedLabel` during `TransferStatus.PREPARING` (showing `"Waiting for Mac approval…"` instead of hardcoded `"Preparing…"`). Added automatic staging of transient non-MediaStore/non-SAF `ACTION_SEND` URIs (`<= 64 MiB`) in `LocalFilePreparer` so short-lived share grants cannot expire before `PUT` upload. Physical reproduction on `Infinix_X6871` confirmed live `248.0 KB` `temp_Screenshot_20261215-215801.jpg` upload completed to `Pritam's MacBook Air` once approved (earlier `21:58`/`22:03` failures were `ConnectException` on unreachable IPv4 `192.168.31.182` before scoped IPv6 fallback).
+- **Text Bridge Notifications (`TransferNotificationManager.kt`, `TransferNotificationActionReceiver.kt`, `AppContainer.kt`, `DroidBridgeNavGraph.kt`):** Added `CHANNEL_TEXT_BRIDGE` (`VISIBILITY_PRIVATE`, `"New text received"`, deduplicated by `(pairId, messageId)`) when `Text Bridge` is not visible, with immutable `Copy Text` (revalidating pair trust & message identity; falls back to opening `Text Bridge` if clipboard write is background-restricted) and `Open` actions, plus automatic cancellation on screen entry, deletion, clear, or pair revocation.
+- **Phone Storage Access UX (`PhoneStorageAccessScreen.kt`, `DroidBridgeNavGraph.kt`):** Set explicit `"Phone Storage Access"` and `"Browse Mac"` top-bar titles, replaced `"Guided Multi-Folder"` with `"Add Multiple Folders"`, simplified non-technical storage privacy copy, and added confirmation dialog before removing individual folder grants.
+
+## Automated & Device Verification (`0.4.9`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`53` unit tests run, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`20` instrumentation tests run, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`20` instrumentation tests run, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`20` instrumentation tests run, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.9` (`versionCode = 22`) in place via `adb install -r` (preserving pairing and data), cold-launched (`1433 ms`), and verified updated `Phone Storage Access` screen via screenshot.
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.9.apk` (`41M`, SHA-256 `ef43ab9d3dd73c5b390bbf98e28214f9bc660e10faacc069ac8ff157b1a4500c`, `versionCode = 22`, `versionName = "0.4.9"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.8.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Text Bridge Implementation (`0.4.8`)
 

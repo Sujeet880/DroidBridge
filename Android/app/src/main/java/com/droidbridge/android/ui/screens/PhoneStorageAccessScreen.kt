@@ -76,6 +76,7 @@ fun PhoneStorageAccessScreen(
     }
     var guidedMultiAuthorize by remember { mutableStateOf(false) }
     var confirmRevokeAllMac by remember { mutableStateOf<MacDevice?>(null) }
+    var confirmRemoveGrant by remember { mutableStateOf<AndroidFolderGrant?>(null) }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -167,9 +168,9 @@ fun PhoneStorageAccessScreen(
                                 )
                                 Text(
                                     text = if (macGrants.isEmpty()) {
-                                        "No access — no Android folders shared"
+                                        "No access — no folders shared"
                                     } else {
-                                        "Selected folders (${macGrants.size} authorized)"
+                                        "Selected folders (${macGrants.size} shared)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (macGrants.isEmpty()) colors.secondaryText else colors.primaryAccent,
@@ -189,7 +190,7 @@ fun PhoneStorageAccessScreen(
                             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
                         ) {
                             SecondaryActionButton(
-                                label = "Guided Multi-Folder",
+                                label = "Add Multiple Folders",
                                 onClick = { guidedMultiAuthorize = true },
                                 modifier = Modifier.weight(1f),
                             )
@@ -224,7 +225,7 @@ fun PhoneStorageAccessScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = "Android restricts unrestricted internal storage access. Each Mac only sees folders you explicitly authorize here (read-only by default).${if (!mutationsEnabled) " Remote edits remain disabled until Phase 3 acceptance." else ""}",
+                            text = "Only folders you choose here are visible to ${mac.name} (read-only by default). Android keeps all other phone folders private.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.secondaryText,
                         )
@@ -247,11 +248,41 @@ fun PhoneStorageAccessScreen(
                         mutationsEnabled = mutationsEnabled,
                         onToggleAccess = { onToggleGrantAccess(grant.grantId) },
                         onToggleDelete = { onToggleGrantAllowDelete(grant.grantId) },
-                        onRemove = { onRevokeFolderGrant(grant.grantId) },
+                        onRemove = { confirmRemoveGrant = grant },
                     )
                 }
             }
         }
+    }
+
+    confirmRemoveGrant?.let { grant ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveGrant = null },
+            containerColor = colors.elevatedSurface,
+            title = { Text("Remove \"${grant.name}\"?", color = colors.primaryText) },
+            text = {
+                Text(
+                    text = "This folder will no longer be visible to ${activeMac?.name ?: "this MacBook"}. No files on your phone will be deleted.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondaryText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRevokeFolderGrant(grant.grantId)
+                        confirmRemoveGrant = null
+                    },
+                ) {
+                    Text("Remove", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveGrant = null }) {
+                    Text("Cancel", color = colors.secondaryText)
+                }
+            },
+        )
     }
 
     if (guidedMultiAuthorize && activeMac != null) {
