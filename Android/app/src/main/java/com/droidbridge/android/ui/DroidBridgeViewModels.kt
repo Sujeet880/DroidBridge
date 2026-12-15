@@ -17,6 +17,7 @@ import com.droidbridge.android.data.WifiDeviceRepository
 import com.droidbridge.android.data.WifiTransferCoordinator
 import com.droidbridge.android.data.remotefs.AndroidFolderGrant
 import com.droidbridge.android.data.remotefs.AndroidFolderGrantStore
+import com.droidbridge.android.data.remotefs.AndroidRemoteFsRelay
 import com.droidbridge.android.ui.screens.ReceivingDestinationMode
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.MacDevice
@@ -383,6 +384,7 @@ class SettingsViewModel(
     private val folderGrantStore: AndroidFolderGrantStore,
     private val wifiDeviceRepository: WifiDeviceRepository?,
     private val wifiTransferCoordinator: WifiTransferCoordinator?,
+    private val androidRemoteFsRelay: AndroidRemoteFsRelay? = null,
 ) : ViewModel() {
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -443,6 +445,7 @@ class SettingsViewModel(
     }
 
     fun revokeFolderGrant(grantId: String) {
+        androidRemoteFsRelay?.cancelOperationsForGrant(grantId)
         val removed = folderGrantStore.revokeGrant(grantId) ?: return
         wifiTransferCoordinator?.syncRemoteGrantsNow(removed.pairId)
     }
@@ -480,6 +483,7 @@ class DroidBridgeViewModelFactory(
                     container.androidFolderGrantStore,
                     container.wifiDeviceRepository,
                     container.wifiTransferCoordinator,
+                    container.androidRemoteFsRelay,
                 ) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

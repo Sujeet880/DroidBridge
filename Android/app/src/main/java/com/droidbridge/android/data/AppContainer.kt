@@ -47,6 +47,9 @@ class AppContainer(context: Context) {
         contentResolver = appContext.contentResolver,
     )
 
+    private val pairRevokedLock = Any()
+    private var relayRef: AndroidRemoteFsRelay? = null
+
     val wifiDeviceRepository = WifiDeviceRepository(
         trustedPeerStore = trustedPeerStore,
         identityStore = installationIdentityStore,
@@ -54,7 +57,12 @@ class AppContainer(context: Context) {
         apiClient = apiClient,
         settingsRepository = settingsRepository,
         networkContextProvider = { PeerEndpointResolver.captureLocalNetworkContext(appContext) },
-        onPairRevoked = { pairId -> androidFolderGrantStore.revokeAllForPair(pairId) },
+        onPairRevoked = { pairId ->
+            synchronized(pairRevokedLock) {
+                androidFolderGrantStore.revokeAllForPair(pairId)
+            }
+            relayRef?.cancelOperationsForPair(pairId)
+        },
     )
 
     val localTransferRepository = LocalTransferRepository(transferHistoryStore)
@@ -65,7 +73,7 @@ class AppContainer(context: Context) {
         grantStore = androidFolderGrantStore,
         remoteFsApiClient = remoteFsApiClient,
         stagingDir = File(appContext.cacheDir, "w2_transfer_staging/relay"),
-    )
+    ).also { relayRef = it }
 
     val wifiTransferCoordinator = WifiTransferCoordinator(
         context = appContext,

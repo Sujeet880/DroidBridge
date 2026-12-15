@@ -296,4 +296,59 @@ class Phase3RemoteFsTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun sharedFixtures_remoteV11VectorsValidateCleanly() {
+        val candidates = listOf(
+            File("../../Shared/REMOTE_V1_1_FIXTURES.json"),
+            File("../Shared/REMOTE_V1_1_FIXTURES.json"),
+            File("Shared/REMOTE_V1_1_FIXTURES.json"),
+        )
+        val fixtureFile = candidates.firstOrNull { it.exists() }
+            ?: error("Shared/REMOTE_V1_1_FIXTURES.json not found from ${File(".").absolutePath}")
+        val root = kotlinx.serialization.json.Json.parseToJsonElement(fixtureFile.readText())
+            as kotlinx.serialization.json.JsonObject
+
+        val info = ProtocolJsonParser.parseInfoResponse(root["capabilitiesInfoExample"].toString())
+        assertTrue("remote_fs_v1" in info.capabilities)
+
+        val paths = root["paths"] as kotlinx.serialization.json.JsonObject
+        val unicodeArr = paths["validUnicode"] as kotlinx.serialization.json.JsonArray
+        val unicodeList = unicodeArr.map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+        assertEquals(unicodeList, RemotePathValidator.validateSegments(unicodeList))
+
+        val invalidArr = paths["invalidSegments"] as kotlinx.serialization.json.JsonArray
+        for (item in invalidArr) {
+            val seg = (item as kotlinx.serialization.json.JsonPrimitive).content
+            assertThrows(ProtocolValidationException::class.java) {
+                RemotePathValidator.validateSegments(listOf(seg))
+            }
+        }
+
+        val pagination = root["pagination"] as kotlinx.serialization.json.JsonObject
+        val listResp = RemoteFsJsonParser.parseListResponse(pagination["listResponseExample"].toString())
+        assertTrue(listResp.truncated)
+
+        val relay = root["relay"] as kotlinx.serialization.json.JsonObject
+        val relayArr = relay["commands"] as kotlinx.serialization.json.JsonArray
+        val relayWrap = kotlinx.serialization.json.buildJsonObject {
+            put("v", kotlinx.serialization.json.JsonPrimitive(1))
+            put("requests", relayArr)
+        }
+        val parsedCmds = RemoteFsJsonParser.parseAndroidRequestsResponse(relayWrap.toString())
+        assertEquals(3, parsedCmds.requests.size)
+    }
+
+    @Test
+    fun securityGate_blocksRemoteMutationsByDefault() {
+        assertFalse(com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED)
+        assertFalse(com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled())
+        try {
+            com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.testOverride = true
+            assertTrue(com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled())
+        } finally {
+            com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.testOverride = null
+        }
+        assertFalse(com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled())
+    }
 }

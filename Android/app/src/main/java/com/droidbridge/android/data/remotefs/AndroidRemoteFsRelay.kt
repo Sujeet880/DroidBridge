@@ -18,11 +18,19 @@ import com.droidbridge.android.network.protocol.RemotePathValidator
 import com.droidbridge.android.transfer.SafTreeDestinationPublisher
 import com.droidbridge.android.transfer.StreamingEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.coroutineContext
 
 private data class SafDocNode(
     val docId: String,
@@ -48,6 +56,8 @@ class AndroidRemoteFsRelay(
     private val contentResolver: ContentResolver = context.applicationContext.contentResolver
     private val handledDedupeKeys = LinkedHashMap<String, AndroidRemoteCommandResponseDto>(256, 0.75f, true)
     private val dedupeLock = Any()
+    private val activeRelayJobs = ConcurrentHashMap<String, MutableSet<Job>>()
+    private val pairStreamSemaphores = ConcurrentHashMap<String, Semaphore>()
 
     suspend fun syncGrantsForPeer(peer: AuthenticatedPeerConnection): Boolean {
         if (!peer.supportsRemoteFs) return false
@@ -77,6 +87,19 @@ class AndroidRemoteFsRelay(
         for (cmd in result.data.requests) {
             handleCommand(peer, cmd)
         }
+    }
+
+    fun cancelOperationsForGrant(grantId: String) {
+        activeRelayJobs.entries
+            .filter { it.key.endsWith("|${grantId.lowercase()}") }
+            .forEach { entry -> entry.value.forEach { it.cancel() } }
+    }
+
+    fun cancelOperationsForPair(pairId: String) {
+        val prefix = "${pairId.lowercase()}|"
+        activeRelayJobs.entries
+            .filter { it.key.startsWith(prefix) }
+            .forEach { entry -> entry.value.forEach { it.cancel() } }
     }
 
     internal suspend fun handleCommand(
@@ -120,16 +143,53 @@ class AndroidRemoteFsRelay(
             return
         }
 
+        val jobKey = "${peer.pairId.lowercase()}|${cmd.grantId.lowercase()}"
+        val currentJob = coroutineContext[Job]
+        if (currentJob != null) {
+            activeRelayJobs.computeIfAbsent(jobKey) { ConcurrentHashMap.newKeySet() }.add(currentJob)
+        }
+        try {
         when (cmd.op) {
             "list" -> handleList(peer, cmd, grant, path)
             "stat" -> handleStat(peer, cmd, grant, path)
             "thumbnail" -> handleThumbnail(peer, cmd, grant, path)
-            "download" -> handleDownload(peer, cmd, grant, path)
-            "upload" -> handleUpload(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
-            "mkdir" -> handleMkdir(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
-            "rename" -> handleRename(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
-            "delete" -> handleDelete(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+            "download" -> pairStreamSemaphores.computeIfAbsent(peer.pairId.lowercase()) { Semaphore(2) }
+                .withPermit { handleDownload(peer, cmd, grant, path) }
+            "upload" -> {
+                if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+                    postError(peer, cmd.requestId, "DENIED", "Remote mutations are disabled until Phase 3 acceptance")
+                } else {
+                    pairStreamSemaphores.computeIfAbsent(peer.pairId.lowercase()) { Semaphore(2) }
+                        .withPermit { handleUpload(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey) }
+                }
+            }
+            "mkdir" -> {
+                if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+                    postError(peer, cmd.requestId, "DENIED", "Remote mutations are disabled until Phase 3 acceptance")
+                } else {
+                    handleMkdir(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+                }
+            }
+            "rename" -> {
+                if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+                    postError(peer, cmd.requestId, "DENIED", "Remote mutations are disabled until Phase 3 acceptance")
+                } else {
+                    handleRename(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+                }
+            }
+            "delete" -> {
+                if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+                    postError(peer, cmd.requestId, "DENIED", "Remote mutations are disabled until Phase 3 acceptance")
+                } else {
+                    handleDelete(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+                }
+            }
             else -> postError(peer, cmd.requestId, "INVALID_REQUEST", "Unsupported operation")
+        }
+        } finally {
+            if (currentJob != null) {
+                activeRelayJobs[jobKey]?.remove(currentJob)
+            }
         }
     }
 
@@ -160,9 +220,10 @@ class AndroidRemoteFsRelay(
                 }
             }
             .sortedWith(compareBy<SafDocNode>({ !it.isDirectory }, { it.name.lowercase() }))
-        val offset = parseCursorOffset(cmd.cursor)
+        val scopeTag = cursorScopeTag(peer.pairId, grant.grantId, path, queryFilter)
+        val offset = parseCursorOffset(cmd.cursor, scopeTag)
         if (cmd.cursor != null && offset == null) {
-            postError(peer, cmd.requestId, "EXPIRED", "Listing cursor expired")
+            postError(peer, cmd.requestId, "EXPIRED", "Listing cursor expired or out of scope")
             return@withContext
         }
         val startOffset = (offset ?: 0).coerceAtLeast(0)
@@ -170,7 +231,7 @@ class AndroidRemoteFsRelay(
         val page = allChildren.drop(startOffset).take(limit)
         val nextOffset = startOffset + page.size
         val nextCursor = if (nextOffset < allChildren.size) {
-            "$nextOffset:${System.currentTimeMillis() + 300_000L}"
+            "$nextOffset:${System.currentTimeMillis() + 300_000L}:$scopeTag"
         } else {
             null
         }
@@ -528,6 +589,10 @@ class AndroidRemoteFsRelay(
             postError(peer, cmd.requestId, "CONFLICT", "An item named \"$newName\" already exists")
             return@withContext
         }
+        if (target.flags != 0 && (target.flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME) == 0) {
+            postError(peer, cmd.requestId, "DENIED", "Storage provider does not allow renaming this item")
+            return@withContext
+        }
         val renamedUri = runCatching {
             DocumentsContract.renameDocument(contentResolver, target.uri, newName)
         }.getOrNull()
@@ -577,6 +642,10 @@ class AndroidRemoteFsRelay(
             postError(peer, cmd.requestId, "INVALID_STATE", "Item was modified; refresh and try again")
             return@withContext
         }
+        if (target.flags != 0 && (target.flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) == 0) {
+            postError(peer, cmd.requestId, "DENIED", "Storage provider does not allow deleting this item")
+            return@withContext
+        }
         if (target.isDirectory && listChildren(treeUri, target.docId).isNotEmpty()) {
             postError(peer, cmd.requestId, "CONFLICT", "Directory is not empty")
             return@withContext
@@ -614,14 +683,27 @@ class AndroidRemoteFsRelay(
         }
     }
 
-    private fun parseCursorOffset(cursor: String?): Int? {
+    private fun cursorScopeTag(
+        pairId: String,
+        grantId: String,
+        path: List<String>,
+        query: String?,
+    ): String {
+        val raw = "${pairId.lowercase()}|${grantId.lowercase()}|${path.joinToString("/")}|${query.orEmpty()}"
+        return MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun parseCursorOffset(cursor: String?, expectedScopeTag: String): Int? {
         if (cursor == null) return 0
         val parts = cursor.split(':')
-        val offset = parts.firstOrNull()?.toIntOrNull() ?: return null
-        if (parts.size >= 2) {
-            val expiresAt = parts[1].toLongOrNull() ?: return null
-            if (System.currentTimeMillis() > expiresAt) return null
-        }
+        if (parts.size != 3) return null
+        val offset = parts[0].toIntOrNull() ?: return null
+        val expiresAt = parts[1].toLongOrNull() ?: return null
+        if (System.currentTimeMillis() > expiresAt) return null
+        if (parts[2] != expectedScopeTag) return null
         return offset
     }
 

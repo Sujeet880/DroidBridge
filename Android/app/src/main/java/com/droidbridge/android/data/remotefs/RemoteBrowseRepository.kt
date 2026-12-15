@@ -135,6 +135,9 @@ class RemoteBrowseRepository(
         newName: String,
         expectedModifiedAtEpochMs: Long?,
     ): RemoteFsResult<Unit> {
+        if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+            return RemoteFsResult.Error("Remote rename is disabled until Phase 3 acceptance.")
+        }
         val peer = resolveConnectedPeer(macId)
             ?: return RemoteFsResult.Error("MacBook is not connected.")
         return when (
@@ -164,6 +167,9 @@ class RemoteBrowseRepository(
         path: List<String>,
         expectedModifiedAtEpochMs: Long?,
     ): RemoteFsResult<Unit> {
+        if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+            return RemoteFsResult.Error("Remote delete is disabled until Phase 3 acceptance.")
+        }
         val peer = resolveConnectedPeer(macId)
             ?: return RemoteFsResult.Error("MacBook is not connected.")
         return when (
@@ -282,6 +288,9 @@ class RemoteBrowseRepository(
         grantId: String,
         path: List<String>,
     ): RemoteFsResult<Unit> {
+        if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
+            return RemoteFsResult.Error("Remote folder creation is disabled until Phase 3 acceptance.")
+        }
         val peer = resolveConnectedPeer(macId)
             ?: return RemoteFsResult.Error("MacBook is not connected.")
         return when (
@@ -385,6 +394,7 @@ class RemoteBrowseRepository(
         displayName: String,
         sizeBytes: Long?,
     ): String? {
+        if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) return null
         val peer = resolveConnectedPeer(macId) ?: return null
         val transferId = UUID.randomUUID().toString()
         var stagedFiles: List<com.droidbridge.android.transfer.PreparedLocalFile> = emptyList()

@@ -261,6 +261,7 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    val mutationsEnabled = com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled()
                     uiState.folderGrants.forEach { grant ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
@@ -285,17 +286,19 @@ fun SettingsScreen(
                                         color = colors.secondaryText,
                                     )
                                 }
-                                TextButton(onClick = { onToggleGrantAccess(grant.grantId) }) {
-                                    Text(
-                                        text = if (grant.access == "read_write") "Set Read-only" else "Allow Write",
-                                        color = colors.primaryAccent,
-                                    )
+                                if (mutationsEnabled) {
+                                    TextButton(onClick = { onToggleGrantAccess(grant.grantId) }) {
+                                        Text(
+                                            text = if (grant.access == "read_write") "Set Read-only" else "Allow Write",
+                                            color = colors.primaryAccent,
+                                        )
+                                    }
                                 }
                                 TextButton(onClick = { onRevokeFolderGrant(grant.grantId) }) {
                                     Text("Revoke", color = colors.error)
                                 }
                             }
-                            if (grant.access == "read_write") {
+                            if (mutationsEnabled && grant.access == "read_write") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,

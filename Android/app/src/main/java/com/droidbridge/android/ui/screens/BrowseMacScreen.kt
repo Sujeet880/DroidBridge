@@ -206,7 +206,9 @@ fun BrowseMacScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (uiState.selectedGrant?.access == "read_write") {
+                    if (com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled() &&
+                        uiState.selectedGrant?.access == "read_write"
+                    ) {
                         IconButton(onClick = { showNewFolderDialog = true }) {
                             Icon(
                                 imageVector = Icons.Outlined.CreateNewFolder,
@@ -391,8 +393,9 @@ fun BrowseMacScreen(
                     key = { "${it.kind}:${it.name}" },
                 ) { entry ->
                     val thumbKey = "${uiState.selectedGrant.grantId}|${(uiState.currentPath + entry.name).joinToString("/")}"
-                    val canRename = entry.canWrite && uiState.selectedGrant.access == "read_write"
-                    val canDelete = entry.canDelete && uiState.selectedGrant.allowDelete
+                    val mutationsAllowed = com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled()
+                    val canRename = mutationsAllowed && entry.canWrite && uiState.selectedGrant.access == "read_write"
+                    val canDelete = mutationsAllowed && entry.canDelete && uiState.selectedGrant.allowDelete
                     RemoteEntryRow(
                         entry = entry,
                         thumbnailBytes = uiState.thumbnails[thumbKey],
