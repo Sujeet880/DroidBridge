@@ -205,6 +205,8 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     private let homeDirectory: URL
     private let dropDeduplicator = DropDeduplicator()
     private var activeSession: (any DeviceSession)?
+    private var usbSession: (any DeviceSession)?
+    private var wifiRemoteSession: WiFiRemoteDeviceSession?
     private var activeCancellationToken: TransferCancellationToken?
     private var conflictContinuation: CheckedContinuation<TransferConflictResolution, Never>?
     private var usbMonitor: USBDeviceMonitor?
@@ -321,6 +323,12 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
         self.wifiManager.onTrustOrReachabilityChanged = { [weak self] in
             self?.evaluateAutomaticTransportSelection()
+        }
+
+        self.wifiManager.onAndroidGrantsUpdated = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.syncWiFiRemoteSessionIfNeeded()
+            }
         }
 
         self.appActivationObserver = NotificationCenter.default.addObserver(
@@ -554,6 +562,14 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         return false
     }
 
+    public var isWiFiBrowsingActive: Bool {
+        isUsingWiFiTransport && wifiRemoteSession != nil
+    }
+
+    public var isRemoteBrowserReady: Bool {
+        isUsingWiFiTransport ? (wifiRemoteSession != nil) : connectionStatus.isReady
+    }
+
     public var isUSBConnected: Bool {
         connectionStatus.isReady
     }
@@ -610,11 +626,28 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         switch transport {
         case .usb:
             selectedTransport = .usb
+            activeSession = usbSession
+            if let usbSession {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let list = try? await usbSession.listStorages() {
+                        self.applyConnectedSession(usbSession, storages: list, updateUSBStatus: false)
+                        await self.refreshRemote()
+                    }
+                }
+            } else {
+                storages = []
+                selectedStorageID = nil
+                remoteHistory = nil
+                remoteBreadcrumb = []
+                remoteItems = []
+                remoteSelection.clear()
+            }
         case .wifi(let explicitId):
             let resolved = explicitId ?? wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
             selectedTransport = .wifi(resolved)
-            if byUser && focusedPane == .android {
-                focusedPane = .mac
+            Task { @MainActor [weak self] in
+                await self?.syncWiFiRemoteSessionIfNeeded()
             }
         }
     }
@@ -653,8 +686,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public var canDownload: Bool {
-        !isUsingWiFiTransport &&
-        connectionStatus.isReady &&
+        isRemoteBrowserReady &&
         !needsRecovery &&
         transferPhase != .cancelling &&
         transferPhase != .cancellationRequested &&
@@ -782,7 +814,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public func requestVisibleRemoteThumbnails() {
-        guard connectionStatus.isReady,
+        guard isRemoteBrowserReady,
               !transferPhase.isActive,
               let session = activeSession,
               let token = activeSessionToken else { return }
@@ -819,6 +851,20 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     public func previewRemoteItem(_ item: RemoteItem, allowLargeDownload: Bool = false) {
         focusedPane = .android
+        if isUsingWiFiTransport && !item.isDirectory && item.size > UInt64(RemoteFsProtocol.previewMaxStagedBytes) {
+            quickLook.dismissNotice()
+            let ext = (item.name as NSString).pathExtension.uppercased()
+            let meta = PreviewMetadata(
+                name: item.name,
+                kindDescription: ext.isEmpty ? "File" : "\(ext) File",
+                sizeBytes: item.size,
+                modifiedAt: item.modifiedAt,
+                sourceDescription: "Phone (Wi-Fi)",
+                reason: "Files larger than 128 MB must be downloaded to preview."
+            )
+            activeFileDialog = .fileInfo(metadata: meta)
+            return
+        }
         quickLook.previewRemoteItem(
             item,
             session: activeSession,
@@ -1013,7 +1059,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         case .mac:
             return localErrorMessage == nil
         case .android:
-            return connectionStatus.isReady && !transferPhase.isActive && selectedStorageID != nil
+            return isRemoteBrowserReady && !transferPhase.isActive && selectedStorageID != nil
         }
     }
 
@@ -1022,7 +1068,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         case .mac:
             return selectedLocalItems.count == 1
         case .android:
-            return connectionStatus.isReady && !transferPhase.isActive && selectedRemoteItems.count == 1
+            return isRemoteBrowserReady && !transferPhase.isActive && selectedRemoteItems.count == 1
         }
     }
 
@@ -1031,7 +1077,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         case .mac:
             return !selectedLocalItems.isEmpty
         case .android:
-            return connectionStatus.isReady && !transferPhase.isActive && !selectedRemoteItems.isEmpty
+            return isRemoteBrowserReady && !transferPhase.isActive && !selectedRemoteItems.isEmpty
         }
     }
 
@@ -1040,7 +1086,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         case .mac:
             return !selectedLocalItems.isEmpty
         case .android:
-            return connectionStatus.isReady && !selectedRemoteItems.isEmpty
+            return isRemoteBrowserReady && !selectedRemoteItems.isEmpty
         }
     }
 
@@ -1049,7 +1095,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         case .mac:
             return selectedLocalItems.count == 1
         case .android:
-            return connectionStatus.isReady && selectedRemoteItems.count == 1
+            return isRemoteBrowserReady && selectedRemoteItems.count == 1
         }
     }
 
@@ -1058,7 +1104,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         let content = clipboardManager.currentContent(
             activeSessionToken: activeSessionToken,
             activeDeviceID: activeDeviceID,
-            isSessionReady: connectionStatus.isReady
+            isSessionReady: isRemoteBrowserReady
         )
         switch pane {
         case .mac:
@@ -1066,12 +1112,12 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             case .local:
                 return localErrorMessage == nil
             case .remote:
-                return connectionStatus.isReady && !transferPhase.isActive && localErrorMessage == nil
+                return isRemoteBrowserReady && !transferPhase.isActive && localErrorMessage == nil
             case .empty, .staleRemote:
                 return false
             }
         case .android:
-            if isUsingWiFiTransport {
+            if isUsingWiFiTransport && !isWiFiBrowsingActive {
                 switch content {
                 case .local:
                     return canAcceptWiFiDropOrPaste
@@ -1079,7 +1125,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                     return false
                 }
             }
-            guard connectionStatus.isReady && !transferPhase.isActive && selectedStorageID != nil else {
+            guard isRemoteBrowserReady && !transferPhase.isActive && selectedStorageID != nil else {
                 return false
             }
             switch content {
@@ -1224,9 +1270,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                 return false
             }
         case .android:
-            guard connectionStatus.isReady, !transferPhase.isActive,
+            guard isRemoteBrowserReady, !transferPhase.isActive,
                   let session = activeSession, let storageID = selectedStorageID else {
-                fileDialogError = "Connect your phone in File Transfer mode to create a folder."
+                fileDialogError = "Connect your phone to create a folder."
                 return false
             }
             do {
@@ -1268,8 +1314,8 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     @discardableResult
     public func renameRemoteItem(_ item: RemoteItem, to rawName: String) async -> Bool {
         let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connectionStatus.isReady, !transferPhase.isActive, let session = activeSession else {
-            fileDialogError = "Connect your phone in File Transfer mode to rename this item."
+        guard isRemoteBrowserReady, !transferPhase.isActive, let session = activeSession else {
+            fileDialogError = "Connect your phone to rename this item."
             return false
         }
         do {
@@ -1308,7 +1354,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     @discardableResult
     public func deleteRemoteItems(_ items: [RemoteItem]) async -> Bool {
-        guard connectionStatus.isReady, !transferPhase.isActive,
+        guard isRemoteBrowserReady, !transferPhase.isActive,
               let session = activeSession, !items.isEmpty else {
             return false
         }
@@ -1318,7 +1364,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         var deleted = 0
         for item in items {
             do {
-                if item.isDirectory {
+                if item.isDirectory && !(session is WiFiRemoteDeviceSession) {
                     try await session.deleteRecursively(itemID: item.id)
                 } else {
                     try await session.delete(itemID: item.id)
@@ -1565,10 +1611,12 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                 return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
             remoteSelection.reconcile(with: remoteItems.map(\.id))
-            if case .connected = connectionStatus {
-                // Keep connected status.
-            } else {
-                connectionStatus = .connected(session.deviceInfo)
+            if !isUsingWiFiTransport {
+                if case .connected = connectionStatus {
+                    // Keep connected status.
+                } else {
+                    connectionStatus = .connected(session.deviceInfo)
+                }
             }
             isLoadingRemote = false
         } catch {
@@ -1644,7 +1692,16 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         guard canUpload else { return }
         let urls = selectedLocalItems.map(\.url)
         if case .wifi = selectedTransport, let pairId = resolvedWiFiTargetPairID {
-            await sendSelectedLocalItemsOverWiFi(urls: urls, to: pairId)
+            if isWiFiBrowsingActive, let storageID = selectedStorageID {
+                await uploadLocalURLs(
+                    urls,
+                    toStorageID: storageID,
+                    parentID: remoteBreadcrumb.last?.id,
+                    destinationLabel: remoteBreadcrumb.last?.name ?? currentStorage?.name ?? "Phone"
+                )
+            } else {
+                await sendSelectedLocalItemsOverWiFi(urls: urls, to: pairId)
+            }
             return
         }
         await uploadLocalURLs(
@@ -1706,6 +1763,16 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         }
 
         if case .wifi = selectedTransport {
+            if isWiFiBrowsingActive, let storageID = targetFolder?.storageID ?? selectedStorageID {
+                let destinationParentID = targetFolder?.id ?? remoteBreadcrumb.last?.id
+                let destinationLabel = targetFolder?.name ?? remoteBreadcrumb.last?.name ?? currentStorage?.name ?? "Phone"
+                return await uploadLocalURLs(
+                    accessible,
+                    toStorageID: storageID,
+                    parentID: destinationParentID,
+                    destinationLabel: destinationLabel
+                )
+            }
             guard targetFolder == nil,
                   canAcceptWiFiDropOrPaste,
                   let pairId = resolvedWiFiTargetPairID else {
@@ -2326,7 +2393,38 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     // MARK: - Helpers
 
-    private func applyConnectedSession(_ session: any DeviceSession, storages list: [StorageInfo]) {
+    private func syncWiFiRemoteSessionIfNeeded() async {
+        guard isUsingWiFiTransport, let pairId = resolvedWiFiTargetPairID else { return }
+        let grants = wifiManager.androidGrants(for: pairId)
+        guard !grants.isEmpty else {
+            wifiRemoteSession = nil
+            if isUsingWiFiTransport {
+                activeSession = nil
+                storages = []
+                selectedStorageID = nil
+                remoteHistory = nil
+                remoteBreadcrumb = []
+                remoteItems = []
+                remoteSelection.clear()
+            }
+            return
+        }
+        let peerName = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "Phone"
+        if wifiRemoteSession?.pairId != pairId {
+            wifiRemoteSession = WiFiRemoteDeviceSession(pairId: pairId, peerName: peerName, wifiManager: wifiManager)
+        }
+        guard let wifiSess = wifiRemoteSession else { return }
+        let list = (try? await wifiSess.listStorages()) ?? []
+        applyConnectedSession(wifiSess, storages: list, updateUSBStatus: false)
+        await refreshRemote()
+    }
+
+    private func applyConnectedSession(_ session: any DeviceSession, storages list: [StorageInfo], updateUSBStatus: Bool = true) {
+        if session is WiFiRemoteDeviceSession {
+            wifiRemoteSession = session as? WiFiRemoteDeviceSession
+        } else {
+            usbSession = session
+        }
         activeSession = session
         activeSessionToken = UUID()
         storages = list
@@ -2338,7 +2436,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         }
         syncRemoteBreadcrumbFromHistory()
         remoteSelection.clear()
-        connectionStatus = .connected(session.deviceInfo)
+        if updateUSBStatus {
+            connectionStatus = .connected(session.deviceInfo)
+        }
     }
 
     private func resetRemoteStateForDisconnect() {
@@ -2347,6 +2447,11 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         }
         remoteNavigationGeneration &+= 1
         let oldToken = activeSessionToken
+        if !isUsingWiFiTransport {
+            usbSession = nil
+        } else {
+            wifiRemoteSession = nil
+        }
         activeSession = nil
         activeSessionToken = nil
         clipboardManager.invalidateRemoteClipboardIfPresent()
@@ -2357,7 +2462,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         if let oldToken {
             quickLook.tempStore.cleanupSession(oldToken)
         }
-        connectionStatus = .disconnected
+        if !isUsingWiFiTransport {
+            connectionStatus = .disconnected
+        }
         storages = []
         selectedStorageID = nil
         remoteHistory = nil

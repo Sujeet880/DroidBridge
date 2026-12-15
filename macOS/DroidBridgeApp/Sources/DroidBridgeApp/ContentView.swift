@@ -1108,7 +1108,7 @@ private struct RemoteAndroidPane: View {
 
     private var isDropAllowed: Bool {
         if viewModel.isUsingWiFiTransport {
-            return viewModel.canAcceptWiFiDropOrPaste
+            return viewModel.isWiFiBrowsingActive ? !viewModel.transferPhase.isActive : viewModel.canAcceptWiFiDropOrPaste
         }
         return viewModel.connectionStatus.isReady &&
             !viewModel.transferPhase.isActive &&
@@ -1117,7 +1117,10 @@ private struct RemoteAndroidPane: View {
 
     private var storageCaption: String {
         guard let storage = viewModel.currentStorage else {
-            return "Connect your phone via USB"
+            return viewModel.isUsingWiFiTransport ? "No shared folders on phone" : "Connect your phone via USB"
+        }
+        if viewModel.isUsingWiFiTransport {
+            return "\(storage.name) • Wi-Fi"
         }
         let total = ByteCountFormatter.string(fromByteCount: Int64(clamping: storage.totalBytes), countStyle: .file)
         let free = ByteCountFormatter.string(fromByteCount: Int64(clamping: storage.freeBytes), countStyle: .file)
@@ -1126,7 +1129,7 @@ private struct RemoteAndroidPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !viewModel.isUsingWiFiTransport {
+            if !viewModel.isUsingWiFiTransport || viewModel.isWiFiBrowsingActive {
                 NavigationToolbarHeader(
                     title: "Phone",
                     subtitle: storageCaption,
@@ -1140,7 +1143,7 @@ private struct RemoteAndroidPane: View {
                     canGoForward: viewModel.canGoRemoteForward,
                     canGoUp: viewModel.canGoRemoteUp,
                     canGoHome: viewModel.canGoRemoteHome,
-                    canRefresh: viewModel.connectionStatus.isReady && !viewModel.transferPhase.isActive,
+                    canRefresh: viewModel.isRemoteBrowserReady && !viewModel.transferPhase.isActive,
                     canNewFolder: viewModel.canCreateFolder(in: .android),
                     onBack: { Task { await viewModel.navigateRemoteBack() } },
                     onForward: { Task { await viewModel.navigateRemoteForward() } },
@@ -1155,7 +1158,7 @@ private struct RemoteAndroidPane: View {
                     .fill(palette.border)
                     .frame(height: 1)
 
-                if viewModel.connectionStatus.isReady && !viewModel.remoteBreadcrumbs.isEmpty {
+                if viewModel.isRemoteBrowserReady && !viewModel.remoteBreadcrumbs.isEmpty {
                     RemoteBreadcrumbBar(segments: viewModel.remoteBreadcrumbs) { segment in
                         Task { await viewModel.navigateRemote(toBreadcrumbIndex: segment.index) }
                     }
@@ -1165,7 +1168,7 @@ private struct RemoteAndroidPane: View {
                         .frame(height: 1)
                 }
 
-                if viewModel.connectionStatus.isReady {
+                if viewModel.isRemoteBrowserReady {
                     PaneSearchFilterSortBar(
                         searchQuery: $viewModel.remoteSearchQuery,
                         filter: $viewModel.remoteFilter,
@@ -1227,7 +1230,7 @@ private struct RemoteAndroidPane: View {
     @ViewBuilder
     private var remoteContentBody: some View {
         let items = viewModel.displayedRemoteItems
-        if case .wifi = viewModel.selectedTransport {
+        if case .wifi = viewModel.selectedTransport, !viewModel.isWiFiBrowsingActive {
             wifiTargetPaneView(pairId: viewModel.resolvedWiFiTargetPairID)
         } else if viewModel.needsRecovery {
             PaneNoticeView(
@@ -1443,13 +1446,13 @@ private struct RemoteAndroidPane: View {
                 }
                 Task { await viewModel.downloadSelectedRemoteItems() }
             }
-            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+            .disabled(!viewModel.isRemoteBrowserReady || viewModel.transferPhase.isActive)
 
             Button(effectiveItems.count > 1 ? "Copy \(effectiveItems.count) Items" : "Copy") {
                 viewModel.focusedPane = .android
                 viewModel.copyRemoteItems(effectiveItems)
             }
-            .disabled(!viewModel.connectionStatus.isReady)
+            .disabled(!viewModel.isRemoteBrowserReady)
 
             if item.isDirectory && viewModel.canPaste(into: .android) {
                 Button("Paste into \"\(item.name)\"") {
@@ -1461,7 +1464,7 @@ private struct RemoteAndroidPane: View {
                 Button("Rename…") {
                     viewModel.promptRename(remoteItem: item)
                 }
-                .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+                .disabled(!viewModel.isRemoteBrowserReady || viewModel.transferPhase.isActive)
             }
 
             Button("New Folder…") {
@@ -1473,7 +1476,7 @@ private struct RemoteAndroidPane: View {
                 Button("Get Info") {
                     viewModel.showInfo(forRemote: item)
                 }
-                .disabled(!viewModel.connectionStatus.isReady)
+                .disabled(!viewModel.isRemoteBrowserReady)
             }
 
             Divider()
@@ -1481,7 +1484,7 @@ private struct RemoteAndroidPane: View {
             Button(effectiveItems.count > 1 ? "Delete \(effectiveItems.count) Items…" : "Delete…", role: .destructive) {
                 viewModel.promptDelete(remoteItems: effectiveItems)
             }
-            .disabled(!viewModel.connectionStatus.isReady || viewModel.transferPhase.isActive)
+            .disabled(!viewModel.isRemoteBrowserReady || viewModel.transferPhase.isActive)
         }
         .onDrop(
             of: [.droidBridgeLocalBatch, .fileURL],

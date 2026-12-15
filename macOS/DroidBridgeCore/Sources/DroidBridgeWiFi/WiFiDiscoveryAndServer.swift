@@ -207,6 +207,7 @@ public final class WiFiServerService: @unchecked Sendable {
     public let trustStore: TrustedDeviceStore
     public let pairingCoordinator: PairingCoordinator
     public let transferCoordinator: WiFiTransferCoordinator
+    public let remoteFsCoordinator: RemoteFsCoordinator
     public let allowLoopbackClients: Bool
 
     private let displayNameLock = NSLock()
@@ -237,12 +238,14 @@ public final class WiFiServerService: @unchecked Sendable {
         displayName: String,
         trustStore: TrustedDeviceStore,
         transferCoordinator: WiFiTransferCoordinator = WiFiTransferCoordinator(),
+        remoteFsCoordinator: RemoteFsCoordinator = RemoteFsCoordinator(),
         allowLoopbackClients: Bool = false
     ) {
         self.identity = identity
         self._displayName = displayName
         self.trustStore = trustStore
         self.transferCoordinator = transferCoordinator
+        self.remoteFsCoordinator = remoteFsCoordinator
         self.allowLoopbackClients = allowLoopbackClients
         self.pairingCoordinator = PairingCoordinator(
             macId: identity.macId,
@@ -518,8 +521,9 @@ public final class WiFiServerService: @unchecked Sendable {
         headers: HTTPHeaders,
         body: Data,
         peerAddress: String
-    ) async -> (HTTPResponseStatus, Data) {
+    ) async -> (HTTPResponseStatus, Data, String) {
         let pathOnly = uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
+        let jsonType = "application/json; charset=utf-8"
 
         if method == .POST && pathOnly == "/v1/pair" {
             let solicitedLock = NSLock()
@@ -543,19 +547,19 @@ public final class WiFiServerService: @unchecked Sendable {
                 logger.notice("Pairing completed successfully (pairId=\(dto.pairId, privacy: .public))")
                 stateLock.withLock { trustChangedHandler }?()
                 stateLock.withLock { pairingEventHandler }?(.paired(phoneName: capturedPhoneName ?? "Phone", pairId: dto.pairId))
-                return (.created, encodeJSON(dto))
+                return (.created, encodeJSON(dto), jsonType)
             case .rejected(let status, let code, let message):
                 if capturedPhoneName != nil {
                     logger.notice("Pairing did not complete (status=\(status, privacy: .public), code=\(code.rawValue, privacy: .public))")
                     stateLock.withLock { pairingEventHandler }?(.rejected(code: code, message: message))
                 }
-                return (HTTPResponseStatus(statusCode: status), encodeError(code: code, message: message))
+                return (HTTPResponseStatus(statusCode: status), encodeError(code: code, message: message), jsonType)
             }
         }
 
         // All non-pairing endpoints strictly require a valid Bearer credential.
         guard let peer = authenticateBearer(headers: headers) else {
-            return (.unauthorized, encodeError(code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked."))
+            return (.unauthorized, encodeError(code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked."), jsonType)
         }
 
         if method == .GET && pathOnly == "/v1/info" {
@@ -568,55 +572,157 @@ public final class WiFiServerService: @unchecked Sendable {
                 name: displayName,
                 pairId: pairIdStr
             )
-            return (.ok, encodeJSON(info))
+            return (.ok, encodeJSON(info), jsonType)
         }
 
         if method == .DELETE && pathOnly == "/v1/pairing" {
             _ = try? trustStore.revoke(pairId: peer.pairId)
+            remoteFsCoordinator.revokePair(peer.pairId)
             stateLock.withLock { trustChangedHandler }?()
             let resp = RevokePairingResponseDTO(pairId: peer.pairId.uuidString.lowercased(), revoked: true)
-            return (.ok, encodeJSON(resp))
+            return (.ok, encodeJSON(resp), jsonType)
         }
 
         if method == .POST && pathOnly == "/v1/transfers" {
-            return renderTransferOutcome(transferCoordinator.handleCreateTransfer(pairId: peer.pairId, peerName: peer.name, bodyData: body))
+            let (st, dt) = renderTransferOutcome(transferCoordinator.handleCreateTransfer(pairId: peer.pairId, peerName: peer.name, bodyData: body))
+            return (st, dt, jsonType)
         }
 
         if method == .GET && pathOnly == "/v1/offers" {
             let pairIdStr = peer.pairId.uuidString.lowercased()
             stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/offers", pairIdStr)
             let outcome = transferCoordinator.handleListOffers(pairId: peer.pairId)
-            return renderTransferOutcome(outcome)
+            let (st, dt) = renderTransferOutcome(outcome)
+            return (st, dt, jsonType)
         }
 
         let segments = pathOnly.split(separator: "/").map(String.init)
         if segments.count == 3 && segments[0] == "v1" && segments[1] == "transfers" && method == .GET {
             let pairIdStr = peer.pairId.uuidString.lowercased()
             stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/transfers/{id}", pairIdStr)
-            return renderTransferOutcome(transferCoordinator.handleGetStatus(pairId: peer.pairId, transferId: segments[2]))
+            let (st, dt) = renderTransferOutcome(transferCoordinator.handleGetStatus(pairId: peer.pairId, transferId: segments[2]))
+            return (st, dt, jsonType)
         }
         if segments.count == 4 && segments[0] == "v1" && segments[1] == "transfers" && method == .POST {
             let tid = segments[2]
             switch segments[3] {
             case "decision":
                 logger.notice("Transfer decision received transferId=\(tid, privacy: .public)")
-                return renderTransferOutcome(transferCoordinator.handleDecision(pairId: peer.pairId, transferId: tid, bodyData: body))
+                let (st, dt) = renderTransferOutcome(transferCoordinator.handleDecision(pairId: peer.pairId, transferId: tid, bodyData: body))
+                return (st, dt, jsonType)
             case "complete":
-                return renderTransferOutcome(transferCoordinator.handleComplete(pairId: peer.pairId, transferId: tid))
+                let (st, dt) = renderTransferOutcome(transferCoordinator.handleComplete(pairId: peer.pairId, transferId: tid))
+                return (st, dt, jsonType)
             case "cancel":
-                return renderTransferOutcome(transferCoordinator.handleCancel(pairId: peer.pairId, transferId: tid))
+                let (st, dt) = renderTransferOutcome(transferCoordinator.handleCancel(pairId: peer.pairId, transferId: tid))
+                return (st, dt, jsonType)
             case "fail":
                 logger.notice("Transfer fail received transferId=\(tid, privacy: .public)")
-                return renderTransferOutcome(transferCoordinator.handleFail(pairId: peer.pairId, transferId: tid, bodyData: body))
+                let (st, dt) = renderTransferOutcome(transferCoordinator.handleFail(pairId: peer.pairId, transferId: tid, bodyData: body))
+                return (st, dt, jsonType)
             default:
                 break
             }
         }
         if segments.count == 6 && segments[0] == "v1" && segments[1] == "transfers" && segments[3] == "files" && segments[5] == "receipt" && method == .POST {
-            return renderTransferOutcome(transferCoordinator.handleDownloadReceipt(pairId: peer.pairId, transferId: segments[2], fileId: segments[4], bodyData: body))
+            let (st, dt) = renderTransferOutcome(transferCoordinator.handleDownloadReceipt(pairId: peer.pairId, transferId: segments[2], fileId: segments[4], bodyData: body))
+            return (st, dt, jsonType)
         }
 
-        return (.notFound, encodeError(code: .notFound, message: "Endpoint is unavailable."))
+        // MARK: Phase 3 Remote Filesystem v1.1 JSON Routes
+        if segments.count >= 4 && segments[0] == "v1" && segments[1] == "fs" && segments[2] == "mac" {
+            let queryItems = Self.parseQueryItems(uri: uri)
+            switch (method, segments[3]) {
+            case (.GET, "grants") where segments.count == 4:
+                return (.ok, encodeJSON(remoteFsCoordinator.listMacGrants(pairId: peer.pairId)), jsonType)
+            case (.GET, "list") where segments.count == 4:
+                let grantId = queryItems["grantId"] ?? ""
+                let limitVal = queryItems["limit"].flatMap(Int.init)
+                switch remoteFsCoordinator.listMacDirectory(
+                    pairId: peer.pairId,
+                    grantIdStr: grantId,
+                    rawPath: queryItems["path"],
+                    query: queryItems["query"],
+                    cursor: queryItems["cursor"],
+                    limit: limitVal
+                ) {
+                case .success(let dto): return (.ok, encodeJSON(dto), jsonType)
+                case .failure(let err): return (HTTPResponseStatus(statusCode: err.status), encodeError(code: err.code, message: err.message), jsonType)
+                }
+            case (.GET, "stat") where segments.count == 4:
+                let grantId = queryItems["grantId"] ?? ""
+                switch remoteFsCoordinator.statMacEntry(pairId: peer.pairId, grantIdStr: grantId, rawPath: queryItems["path"]) {
+                case .success(let dto): return (.ok, encodeJSON(dto), jsonType)
+                case .failure(let err): return (HTTPResponseStatus(statusCode: err.status), encodeError(code: err.code, message: err.message), jsonType)
+                }
+            case (.GET, "thumbnail") where segments.count == 4:
+                let grantId = queryItems["grantId"] ?? ""
+                let maxSz = queryItems["maxSize"].flatMap(Int.init)
+                switch remoteFsCoordinator.fetchMacThumbnail(pairId: peer.pairId, grantIdStr: grantId, rawPath: queryItems["path"], maxSize: maxSz) {
+                case .success(let (thumbData, mime)): return (.ok, thumbData, mime)
+                case .failure(let err): return (HTTPResponseStatus(statusCode: err.status), encodeError(code: err.code, message: err.message), jsonType)
+                }
+            case (.POST, "mkdir") where segments.count == 4:
+                guard let req = try? StrictJSONCodec.decodeValidated(RemoteMkdirRequestDTO.self, from: body) else {
+                    return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed mkdir JSON."), jsonType)
+                }
+                let (st, dt) = remoteFsCoordinator.createMacDirectory(pairId: peer.pairId, request: req)
+                return (HTTPResponseStatus(statusCode: st), dt, jsonType)
+            case (.POST, "rename") where segments.count == 4:
+                guard let req = try? StrictJSONCodec.decodeValidated(RemoteRenameRequestDTO.self, from: body) else {
+                    return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed rename JSON."), jsonType)
+                }
+                let (st, dt) = remoteFsCoordinator.renameMacEntry(pairId: peer.pairId, request: req)
+                return (HTTPResponseStatus(statusCode: st), dt, jsonType)
+            case (.POST, "delete") where segments.count == 4:
+                guard let req = try? StrictJSONCodec.decodeValidated(RemoteDeleteRequestDTO.self, from: body) else {
+                    return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed delete JSON."), jsonType)
+                }
+                let (st, dt) = remoteFsCoordinator.deleteMacEntry(pairId: peer.pairId, request: req)
+                return (HTTPResponseStatus(statusCode: st), dt, jsonType)
+            default:
+                break
+            }
+        }
+
+        if segments.count >= 4 && segments[0] == "v1" && segments[1] == "fs" && segments[2] == "android" {
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            let queryItems = Self.parseQueryItems(uri: uri)
+            if method == .PUT && segments.count == 4 && segments[3] == "grants" {
+                guard let req = try? StrictJSONCodec.decodeValidated(AndroidGrantsSyncRequestDTO.self, from: body) else {
+                    return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed Android grants JSON."), jsonType)
+                }
+                stateLock.withLock { authenticatedRequestHandler }?("PUT", "/v1/fs/android/grants", pairIdStr)
+                let (st, dt) = remoteFsCoordinator.syncAndroidGrants(pairId: peer.pairId, request: req)
+                return (HTTPResponseStatus(statusCode: st), dt, jsonType)
+            }
+            if method == .GET && segments.count == 4 && segments[3] == "requests" {
+                stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/fs/android/requests", pairIdStr)
+                let waitMs = queryItems["waitMs"].flatMap(Int.init)
+                let resp = await remoteFsCoordinator.pollRelayRequests(pairId: peer.pairId, waitMs: waitMs)
+                return (.ok, encodeJSON(resp), jsonType)
+            }
+            if method == .POST && segments.count == 6 && segments[3] == "requests" && segments[5] == "response" {
+                guard let req = try? StrictJSONCodec.decodeValidated(AndroidRemoteCommandResponseDTO.self, from: body) else {
+                    return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed relay response JSON."), jsonType)
+                }
+                let (st, dt) = remoteFsCoordinator.submitRelayResponse(pairId: peer.pairId, requestId: segments[4], response: req)
+                return (HTTPResponseStatus(statusCode: st), dt, jsonType)
+            }
+        }
+
+        return (.notFound, encodeError(code: .notFound, message: "Endpoint is unavailable."), jsonType)
+    }
+
+    fileprivate static func parseQueryItems(uri: String) -> [String: String] {
+        guard let comps = URLComponents(string: "https://localhost" + uri), let items = comps.queryItems else {
+            return [:]
+        }
+        var dict: [String: String] = [:]
+        for item in items {
+            dict[item.name] = item.value ?? ""
+        }
+        return dict
     }
 
     fileprivate func authenticateBearer(headers: HTTPHeaders) -> TrustedDeviceSummary? {
@@ -663,9 +769,81 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
     private var bodyBuffer = Data()
     private var rejectedTooLarge = false
     private var closed = false
-    private var activeUploadSession: WiFiUploadStreamSession?
+    private enum StreamUploadAdapter {
+        case w2(WiFiUploadStreamSession)
+        case macFs(RemoteFsUploadSession)
+        case relay(RelayStreamUploadSession)
+
+        func appendChunk(_ data: Data) -> WiFiTransferHTTPOutcomeError? {
+            switch self {
+            case .w2(let s):
+                if let code = s.appendChunk(data) {
+                    return WiFiTransferHTTPOutcomeError(status: code.defaultHTTPStatus, code: code, message: code == .insufficientStorage ? "Insufficient storage space on Mac." : "Uploaded stream size mismatch.")
+                }
+                return nil
+            case .macFs(let s):
+                if let e = s.appendChunk(data) {
+                    return WiFiTransferHTTPOutcomeError(status: e.status, code: e.code, message: e.message)
+                }
+                return nil
+            case .relay(let s):
+                if let e = s.appendChunk(data) {
+                    return WiFiTransferHTTPOutcomeError(status: e.status, code: e.code, message: e.message)
+                }
+                return nil
+            }
+        }
+
+        func abort() {
+            switch self {
+            case .w2(let s): s.abort()
+            case .macFs(let s): s.abort()
+            case .relay(let s): s.abort()
+            }
+        }
+    }
+
+    private enum StreamDownloadAdapter {
+        case w2(WiFiDownloadStreamSession)
+        case fs(RemoteFsDownloadSession)
+
+        var totalBytes: Int64 {
+            switch self {
+            case .w2(let s): return s.totalBytes
+            case .fs(let s): return s.totalBytes
+            }
+        }
+
+        var sha256Hex: String? {
+            switch self {
+            case .w2: return nil
+            case .fs(let s): return s.sha256Hex
+            }
+        }
+
+        func readNextChunk(coordinator: WiFiTransferCoordinator) -> Result<Data, Error> {
+            switch self {
+            case .w2(let s):
+                if coordinator.isTransferCancelled(s.transferId) {
+                    return .failure(WiFiTransferHTTPOutcomeError(status: 409, code: .invalidState, message: "Cancelled"))
+                }
+                return s.readNextChunk().mapError { $0 as Error }
+            case .fs(let s):
+                return s.readNextChunk().mapError { $0 as Error }
+            }
+        }
+
+        func finish() {
+            switch self {
+            case .w2(let s): s.finish()
+            case .fs(let s): s.finish()
+            }
+        }
+    }
+
+    private var activeUploadSession: StreamUploadAdapter?
     private var activeUploadEarlyError: WiFiTransferHTTPOutcomeError?
-    private var activeDownloadSession: WiFiDownloadStreamSession?
+    private var activeDownloadSession: StreamDownloadAdapter?
     private var streamIdleWorkItem: DispatchWorkItem?
 
     init(
@@ -772,13 +950,7 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                             activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: 401, code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked.")
                             continue
                         }
-                        let contentLength: Int64?
-                        if let rawLen = head.headers.first(name: "Content-Length"),
-                           let parsedLen = Int64(rawLen) {
-                            contentLength = parsedLen
-                        } else {
-                            contentLength = nil
-                        }
+                        let contentLength: Int64? = head.headers.first(name: "Content-Length").flatMap(Int64.init)
                         switch server.transferCoordinator.beginUploadStream(
                             pairId: peer.pairId,
                             transferId: route.transferId,
@@ -786,10 +958,52 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                             declaredContentLength: contentLength
                         ) {
                         case .success(let uploadSession):
-                            activeUploadSession = uploadSession
+                            activeUploadSession = .w2(uploadSession)
                             resetStreamIdleWatchdog()
                         case .failure(let err):
                             activeUploadEarlyError = err
+                        }
+                    } else if head.method == .PUT, let fsKind = parsePhase3PutRoute(head.uri) {
+                        guard let server else {
+                            activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: 500, code: .internal, message: "Server unavailable.")
+                            continue
+                        }
+                        guard let peer = server.authenticateBearer(headers: head.headers) else {
+                            activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: 401, code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked.")
+                            continue
+                        }
+                        let contentLength: Int64? = head.headers.first(name: "Content-Length").flatMap(Int64.init)
+                        let expectedSHA = head.headers.first(name: "X-DroidBridge-Sha256")
+                        switch fsKind {
+                        case .macUpload(let query):
+                            switch server.remoteFsCoordinator.beginMacUploadStream(
+                                pairId: peer.pairId,
+                                grantIdStr: query["grantId"] ?? "",
+                                rawPath: query["path"],
+                                overwrite: query["overwrite"],
+                                declaredContentLength: contentLength,
+                                expectedSHA256: expectedSHA,
+                                idempotencyKey: head.headers.first(name: "X-DroidBridge-Idempotency-Key")
+                            ) {
+                            case .success(let uploadSession):
+                                activeUploadSession = .macFs(uploadSession)
+                                resetStreamIdleWatchdog()
+                            case .failure(let err):
+                                activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: err.status, code: err.code, message: err.message)
+                            }
+                        case .relayStream(let reqId):
+                            switch server.remoteFsCoordinator.beginRelayStreamUpload(
+                                pairId: peer.pairId,
+                                requestId: reqId,
+                                declaredContentLength: contentLength,
+                                expectedSHA256: expectedSHA
+                            ) {
+                            case .success(let uploadSession):
+                                activeUploadSession = .relay(uploadSession)
+                                resetStreamIdleWatchdog()
+                            case .failure(let err):
+                                activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: err.status, code: err.code, message: err.message)
+                            }
                         }
                     } else if let contentLenStr = head.headers.first(name: "Content-Length"),
                               let contentLen = Int(contentLenStr),
@@ -806,12 +1020,8 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                             let chunkData = Data(bytes)
                             resetStreamIdleWatchdog()
                             deferredUploadWork.append { [weak self] in
-                                if let writeErr = uploadSession.appendChunk(chunkData), let self {
-                                    self.activeUploadEarlyError = WiFiTransferHTTPOutcomeError(
-                                        status: writeErr.defaultHTTPStatus,
-                                        code: writeErr,
-                                        message: writeErr == .insufficientStorage ? "Insufficient storage space on Mac." : "Uploaded stream size mismatch."
-                                    )
+                                if let err = uploadSession.appendChunk(chunkData), let self {
+                                    self.activeUploadEarlyError = err
                                 }
                             }
                         }
@@ -837,7 +1047,7 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                     activeUploadSession = nil
                     activeUploadEarlyError = nil
 
-                    if head.method == .PUT, parseTransferFileRoute(head.uri) != nil {
+                    if head.method == .PUT, (parseTransferFileRoute(head.uri) != nil || parsePhase3PutRoute(head.uri) != nil) {
                         finalizeUploadWork = { [weak self] in
                             guard let self else { return }
                             self.cancelStreamIdleWatchdog()
@@ -849,15 +1059,38 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                                 return
                             }
                             if let uploadSession {
-                                let outcome = uploadSession.finalize()
-                                NIOFramingThread.shared.perform {
-                                    guard let server = self.server else {
-                                        self.finish()
-                                        return
+                                let shouldClose = head.headers["Connection"].contains { $0.lowercased() == "close" }
+                                switch uploadSession {
+                                case .w2(let s):
+                                    let outcome = s.finalize()
+                                    NIOFramingThread.shared.perform {
+                                        guard let server = self.server else { self.finish(); return }
+                                        let (status, respBody) = server.renderTransferOutcome(outcome)
+                                        self.sendResponse(status: status, body: respBody, closeAfter: shouldClose)
                                     }
-                                    let (status, respBody) = server.renderTransferOutcome(outcome)
-                                    let shouldClose = head.headers["Connection"].contains { $0.lowercased() == "close" }
-                                    self.sendResponse(status: status, body: respBody, closeAfter: shouldClose)
+                                case .macFs(let s):
+                                    let outcome = s.finalize()
+                                    NIOFramingThread.shared.perform {
+                                        guard let server = self.server else { self.finish(); return }
+                                        switch outcome {
+                                        case .success(let dto):
+                                            let data = (try? JSONEncoder().encode(dto)) ?? Data("{\"v\":1}".utf8)
+                                            self.sendResponse(status: .ok, body: data, closeAfter: shouldClose)
+                                        case .failure(let err):
+                                            self.sendResponse(status: HTTPResponseStatus(statusCode: err.status), body: server.encodeError(code: err.code, message: err.message), closeAfter: shouldClose)
+                                        }
+                                    }
+                                case .relay(let s):
+                                    let outcome = s.finalize()
+                                    NIOFramingThread.shared.perform {
+                                        guard let server = self.server else { self.finish(); return }
+                                        switch outcome {
+                                        case .success:
+                                            self.sendResponse(status: .ok, body: Data("{\"v\":1}".utf8), closeAfter: shouldClose)
+                                        case .failure(let err):
+                                            self.sendResponse(status: HTTPResponseStatus(statusCode: err.status), body: server.encodeError(code: err.code, message: err.message), closeAfter: shouldClose)
+                                        }
+                                    }
                                 }
                             } else {
                                 NIOFramingThread.shared.perform {
@@ -914,8 +1147,31 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
             case .failure(let err):
                 sendErrorAndClose(status: HTTPResponseStatus(statusCode: err.status), code: err.code, message: err.message)
             case .success(let downloadSession):
-                activeDownloadSession = downloadSession
-                startStreamingDownloadResponse(downloadSession)
+                let adapter = StreamDownloadAdapter.w2(downloadSession)
+                activeDownloadSession = adapter
+                startStreamingDownloadResponse(adapter)
+            }
+            return
+        }
+        if head.method == .GET, let fsGet = parsePhase3GetStreamRoute(head.uri) {
+            guard let peer = server.authenticateBearer(headers: head.headers) else {
+                sendErrorAndClose(status: .unauthorized, code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked.")
+                return
+            }
+            let res: Result<RemoteFsDownloadSession, RemoteFsHTTPError>
+            switch fsGet {
+            case .macDownload(let query):
+                res = server.remoteFsCoordinator.beginMacDownloadStream(pairId: peer.pairId, grantIdStr: query["grantId"] ?? "", rawPath: query["path"])
+            case .relayStream(let reqId):
+                res = server.remoteFsCoordinator.beginRelayStreamDownload(pairId: peer.pairId, requestId: reqId)
+            }
+            switch res {
+            case .failure(let err):
+                sendErrorAndClose(status: HTTPResponseStatus(statusCode: err.status), code: err.code, message: err.message)
+            case .success(let fsSession):
+                let adapter = StreamDownloadAdapter.fs(fsSession)
+                activeDownloadSession = adapter
+                startStreamingDownloadResponse(adapter)
             }
             return
         }
@@ -927,7 +1183,7 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         let shouldClose = head.headers["Connection"].contains { $0.lowercased() == "close" }
         Task { [weak self] in
             guard let self else { return }
-            let (status, respBody) = await server.routeHTTPRequest(
+            let (status, respBody, contentType) = await server.routeHTTPRequest(
                 method: head.method,
                 uri: head.uri,
                 headers: head.headers,
@@ -935,12 +1191,12 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                 peerAddress: peerAddress
             )
             NIOFramingThread.shared.perform {
-                self.sendResponse(status: status, body: respBody, closeAfter: shouldClose)
+                self.sendResponse(status: status, body: respBody, contentType: contentType, closeAfter: shouldClose)
             }
         }
     }
 
-    private func startStreamingDownloadResponse(_ session: WiFiDownloadStreamSession) {
+    private func startStreamingDownloadResponse(_ session: StreamDownloadAdapter) {
         guard !closed, let ch = channel else {
             session.finish()
             finish()
@@ -949,6 +1205,9 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         var headers = HTTPHeaders()
         headers.add(name: "Content-Type", value: "application/octet-stream")
         headers.add(name: "Content-Length", value: "\(session.totalBytes)")
+        if let sha = session.sha256Hex {
+            headers.add(name: "X-DroidBridge-Sha256", value: sha)
+        }
         headers.add(name: "Cache-Control", value: "no-store")
         headers.add(name: "Connection", value: "close")
         let respHead = HTTPResponseHead(version: .http1_1, status: .ok, headers: headers)
@@ -987,19 +1246,13 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         }
     }
 
-    private func pumpNextDownloadChunk(_ session: WiFiDownloadStreamSession) {
-        guard !closed else {
+    private func pumpNextDownloadChunk(_ session: StreamDownloadAdapter) {
+        guard !closed, let server else {
             cancelStreamIdleWatchdog()
             session.finish()
             return
         }
-        if server?.transferCoordinator.isTransferCancelled(session.transferId) == true {
-            cancelStreamIdleWatchdog()
-            session.finish()
-            finish()
-            return
-        }
-        switch session.readNextChunk() {
+        switch session.readNextChunk(coordinator: server.transferCoordinator) {
         case .failure:
             cancelStreamIdleWatchdog()
             session.finish()
@@ -1048,7 +1301,41 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         sendResponse(status: status, body: payload, closeAfter: true)
     }
 
-    private func sendResponse(status: HTTPResponseStatus, body: Data, closeAfter: Bool) {
+    private enum Phase3PutRoute {
+        case macUpload([String: String])
+        case relayStream(String)
+    }
+
+    private enum Phase3GetStreamRoute {
+        case macDownload([String: String])
+        case relayStream(String)
+    }
+
+    private func parsePhase3PutRoute(_ uri: String) -> Phase3PutRoute? {
+        let pathOnly = uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
+        if pathOnly == "/v1/fs/mac/upload" {
+            return .macUpload(WiFiServerService.parseQueryItems(uri: uri))
+        }
+        let segs = pathOnly.split(separator: "/").map(String.init)
+        if segs.count == 6 && segs[0] == "v1" && segs[1] == "fs" && segs[2] == "android" && segs[3] == "requests" && segs[5] == "stream" {
+            return .relayStream(segs[4])
+        }
+        return nil
+    }
+
+    private func parsePhase3GetStreamRoute(_ uri: String) -> Phase3GetStreamRoute? {
+        let pathOnly = uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
+        if pathOnly == "/v1/fs/mac/download" {
+            return .macDownload(WiFiServerService.parseQueryItems(uri: uri))
+        }
+        let segs = pathOnly.split(separator: "/").map(String.init)
+        if segs.count == 6 && segs[0] == "v1" && segs[1] == "fs" && segs[2] == "android" && segs[3] == "requests" && segs[5] == "stream" {
+            return .relayStream(segs[4])
+        }
+        return nil
+    }
+
+    private func sendResponse(status: HTTPResponseStatus, body: Data, contentType: String = "application/json; charset=utf-8", closeAfter: Bool) {
         guard !closed else { return }
         if channel == nil {
             let ch = EmbeddedChannel()
@@ -1060,7 +1347,7 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         }
         guard let ch = channel else { return }
         var headers = HTTPHeaders()
-        headers.add(name: "Content-Type", value: "application/json; charset=utf-8")
+        headers.add(name: "Content-Type", value: contentType)
         headers.add(name: "Content-Length", value: "\(body.count)")
         headers.add(name: "Cache-Control", value: "no-store")
         if closeAfter {

@@ -69,9 +69,12 @@ public final class WiFiManager: ObservableObject {
     @Published public private(set) var recentWiFiOutcome: WiFiTransferOutcomeNotice?
     @Published public var pendingIncomingOffer: IncomingWiFiTransferOffer?
     @Published public private(set) var isPreparingOutgoingOffer: Bool = false
+    @Published public private(set) var macGrantsByPairId: [UUID: [LocalFolderGrantRecord]] = [:]
+    @Published public private(set) var androidGrantsByPairId: [UUID: [RemoteGrantDTO]] = [:]
 
     public var onTransferTerminal: ((_ entry: TransferHistoryEntry, _ isFailure: Bool, _ summaryMessage: String, _ refreshDirectory: URL?) -> Void)?
     public var onTrustOrReachabilityChanged: (() -> Void)?
+    public var onAndroidGrantsUpdated: ((_ pairId: UUID) -> Void)?
 
     private struct SpeedSample {
         let timestamp: Date
@@ -82,6 +85,7 @@ public final class WiFiManager: ObservableObject {
     private let userDefaults: UserDefaults
     private let identityStore: WiFiIdentityStoring
     private let trustStore: TrustedDeviceStore
+    private let localGrantStore: LocalFolderGrantStore
     private let allowLoopbackClients: Bool
     private let autoDismissDelayNanoseconds: UInt64
     private var serverService: WiFiServerService?
@@ -108,6 +112,7 @@ public final class WiFiManager: ObservableObject {
         userDefaults: UserDefaults = .standard,
         identityStore: WiFiIdentityStoring = KeychainWiFiIdentityStore(),
         trustStore: TrustedDeviceStore = TrustedDeviceStore(),
+        localGrantStore: LocalFolderGrantStore = LocalFolderGrantStore(),
         allowLoopbackClients: Bool = false,
         autoStart: Bool = false,
         autoDismissDelayNanoseconds: UInt64 = 1_500_000_000
@@ -115,6 +120,7 @@ public final class WiFiManager: ObservableObject {
         self.userDefaults = userDefaults
         self.identityStore = identityStore
         self.trustStore = trustStore
+        self.localGrantStore = localGrantStore
         self.allowLoopbackClients = allowLoopbackClients
         self.autoDismissDelayNanoseconds = autoDismissDelayNanoseconds
         if userDefaults.object(forKey: WiFiPreferencesKeys.wifiEnabled) == nil {
@@ -169,12 +175,21 @@ public final class WiFiManager: ObservableObject {
         do {
             if serverService == nil {
                 let identity = try identityStore.loadOrCreateIdentity(displayName: hostDisplayName)
+                let remoteFs = RemoteFsCoordinator(grantStore: localGrantStore)
                 let service = WiFiServerService(
                     identity: identity,
                     displayName: hostDisplayName,
                     trustStore: trustStore,
+                    remoteFsCoordinator: remoteFs,
                     allowLoopbackClients: allowLoopbackClients
                 )
+                service.remoteFsCoordinator.onAndroidGrantsChanged = { [weak self] pairId, grants in
+                    Task { @MainActor [weak self] in
+                        self?.androidGrantsByPairId[pairId] = grants
+                        self?.onAndroidGrantsUpdated?(pairId)
+                        self?.onTrustOrReachabilityChanged?()
+                    }
+                }
                 service.transferCoordinator.onIncomingOffer = { [weak self] offer in
                     Task { @MainActor [weak self] in
                         self?.enqueueIncomingOffer(offer)
@@ -252,6 +267,7 @@ public final class WiFiManager: ObservableObject {
         serverState = .stopped
         lastAuthenticatedDateByPairId.removeAll()
         lastOfferPollDateByPairId.removeAll()
+        androidGrantsByPairId.removeAll()
         activeWiFiTransfers.removeAll()
         pendingIncomingOffer = nil
         queuedIncomingOffers.removeAll()
@@ -665,16 +681,103 @@ public final class WiFiManager: ObservableObject {
         let validIDs = Set(trustedDevices.map(\.pairId))
         lastAuthenticatedDateByPairId = lastAuthenticatedDateByPairId.filter { validIDs.contains($0.key) }
         lastOfferPollDateByPairId = lastOfferPollDateByPairId.filter { validIDs.contains($0.key) }
+        androidGrantsByPairId = androidGrantsByPairId.filter { validIDs.contains($0.key) }
+        var nextMacGrants: [UUID: [LocalFolderGrantRecord]] = [:]
+        for peer in trustedDevices {
+            nextMacGrants[peer.pairId] = localGrantStore.listGrants(for: peer.pairId)
+        }
+        macGrantsByPairId = nextMacGrants
     }
 
     public func revokeDevice(_ device: TrustedDeviceSummary) {
         _ = try? trustStore.revoke(pairId: device.pairId)
+        serverService?.remoteFsCoordinator.revokePair(device.pairId)
+        try? localGrantStore.revokeAllGrants(for: device.pairId)
+        androidGrantsByPairId.removeValue(forKey: device.pairId)
         refreshTrustedDevices()
     }
 
     public func revokeAllDevices() {
+        for peer in trustedDevices {
+            serverService?.remoteFsCoordinator.revokePair(peer.pairId)
+            try? localGrantStore.revokeAllGrants(for: peer.pairId)
+        }
         try? trustStore.revokeAll()
+        androidGrantsByPairId.removeAll()
         refreshTrustedDevices()
+    }
+
+    // MARK: - Phase 3 Folder Grants & Android Relay
+
+    public func macGrants(for pairId: UUID) -> [LocalFolderGrantRecord] {
+        macGrantsByPairId[pairId] ?? localGrantStore.listGrants(for: pairId)
+    }
+
+    @discardableResult
+    public func authorizeMacFolder(pairId: UUID, folderURL: URL, access: FolderGrantAccessLevel = .readOnly) throws -> LocalFolderGrantRecord {
+        let record = try localGrantStore.addGrant(pairId: pairId, folderURL: folderURL, access: access, allowDelete: false)
+        refreshTrustedDevices()
+        return record
+    }
+
+    public func setMacGrantAccess(grantId: UUID, pairId: UUID, access: FolderGrantAccessLevel) {
+        _ = try? localGrantStore.setAccessLevel(grantId: grantId, pairId: pairId, access: access)
+        refreshTrustedDevices()
+    }
+
+    public func setMacGrantAllowDelete(grantId: UUID, pairId: UUID, allowDelete: Bool) {
+        _ = try? localGrantStore.setAllowDelete(grantId: grantId, pairId: pairId, allowDelete: allowDelete)
+        refreshTrustedDevices()
+    }
+
+    public func revokeMacGrant(grantId: UUID, pairId: UUID) {
+        if let service = serverService {
+            _ = try? service.remoteFsCoordinator.revokeMacGrant(grantId: grantId, pairId: pairId)
+        } else {
+            _ = try? localGrantStore.revokeGrant(grantId: grantId, pairId: pairId)
+        }
+        refreshTrustedDevices()
+    }
+
+    public func androidGrants(for pairId: UUID) -> [RemoteGrantDTO] {
+        androidGrantsByPairId[pairId] ?? serverService?.remoteFsCoordinator.listAndroidGrants(pairId: pairId) ?? []
+    }
+
+    public func dispatchAndroidRelay(
+        pairId: UUID,
+        op: AndroidRemoteOp,
+        grantId: UUID,
+        path: [String] = [],
+        query: String? = nil,
+        cursor: String? = nil,
+        limit: Int? = nil,
+        maxSize: Int? = nil,
+        overwrite: String? = nil,
+        newName: String? = nil,
+        expectedModifiedAtEpochMs: Int64? = nil,
+        idempotencyKey: String? = nil,
+        localUploadURL: URL? = nil,
+        maxStreamBytes: Int64? = nil
+    ) async -> Result<RelayWaitResult, RemoteFsHTTPError> {
+        guard let coordinator = serverService?.remoteFsCoordinator else {
+            return .failure(RemoteFsHTTPError(code: .unavailable, message: "Wi-Fi service is not running."))
+        }
+        return await coordinator.dispatchRelayCommand(
+            pairId: pairId,
+            op: op,
+            grantId: grantId,
+            path: path,
+            query: query,
+            cursor: cursor,
+            limit: limit,
+            maxSize: maxSize,
+            overwrite: overwrite,
+            newName: newName,
+            expectedModifiedAtEpochMs: expectedModifiedAtEpochMs,
+            idempotencyKey: idempotencyKey,
+            localUploadURL: localUploadURL,
+            maxStreamBytes: maxStreamBytes
+        )
     }
 
     public func copyPairingPayloadJSONToPasteboard() -> Bool {

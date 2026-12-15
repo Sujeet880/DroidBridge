@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 2 (W1–W3): W1 COMPLETE (`f2f181c`); W2 + Wireless UX PARTIAL (consolidated physical W2/W4 acceptance pending); Phase 3 Local Grant Preparation Complete (`LocalFolderGrantStore`) — Network Routes Stopped at `origin/main` Specification Merge Boundary**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`23/23` Core + `33/33` App = `56/56` tests **PASS**; `1.2.0-w2-dev` `PID 83569` preserved running).
+- **Current Phase & Milestone:** **Phase 3 R1–R3 Implemented & Automated Tests PASS (`1.3.0-phase3-dev` `PID 97037`); Consolidated Phase 2 & Phase 3 Physical Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`25/25` Core + `34/34` App = `59/59` tests **PASS**).
 - **Active Branch:** `dev/macos`
-- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 on `origin/main`; `origin/docs/phase3-protocol` `6bef54a` holds `PHASE_3_PROTOCOL.md` v1.1 + `PHASE_3_ROADMAP.md` still awaiting merge into `origin/main`, with no Phase 3 `Shared/` fixtures).
-- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`4c6c255` — Android `0.4.0`, `versionCode = 13` implements R1–R3 against `6bef54a` with `61/61` automated tests passing; physical `Infinix X6871` install of `v0.4.0`, physical R4/W4 two-MacBook runs, and macOS Phase 3 counterpart await finalized protocol merge to `main`).
+- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`)
+- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`c5fef95` — Android `0.4.1`, `versionCode = 14` installed on `Infinix X6871`, implementing finalized v1.1 R1–R3 with `61/61` automated tests passing).
 
 ---
 
@@ -71,15 +71,14 @@
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`23/23` tests in `4` suites in `1.095 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`33/33` tests in `2` suites in `1.999 s`, including Prompt 15B drop/clipboard/indicators, Prompt 16 `incomingOfferValidationAndImmediateActiveProgressTransition`, and stabilized async thumbnail staging poll in `BrowserFeaturesTests.swift`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`25/25` tests in `5` suites in `1.406 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `2/2` `RemoteFsPhase3Tests`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `2.156 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
 
 ---
 
 ## Known Limitations & Pending Tests
 
-1. **Physical Phase 2 / W4 Acceptance Partially Verified:** User confirmed physical **PASS** for W1 pairing/reconnect, Mac-to-Android transfer, Android-to-Mac transfer, incoming approval (`Accept & Save`), wireless drag-and-drop, and Android Gallery Share Menu → Mac. Remaining hardware/multi-device cases (`0`-byte + nested folder + `>4 GiB` SHA-256, clipboard `⌘C`/`⌘V`, Files-app/multi-file Share Menu, Decline, duplicate `Keep Both`, cancel, Wi-Fi interrupt, `507` + staging cleanup, dual USB+Wi-Fi dots, USB regression, offline LAN, and two-MacBook simultaneous W4 sessions) remain **NOT TESTED** interactively (`phase2_test_fixture` prepared in `macOS/DroidBridgeApp/build/`).
-2. **Phase 3 Network Routes Gated on `origin/main` Merge:** `origin/main` remains at `9a1a93d` (`Docs/PROTOCOL.md` v1.0) while `origin/docs/phase3-protocol` (`6bef54a`) is unmerged and lacks `Shared/` Phase 3 fixtures. Purely local `LocalFolderGrantStore` (`macOS/DroidBridgeCore/Sources/DroidBridgeWiFi/LocalFolderGrantStore.swift`, `read_only` default, `read_write` opt-in, pair isolation, depth `<= 32`, symlink-escape containment, and revocation) is prepared and unit-tested off-wire; `/v1/fs/mac/*` and `/v1/fs/android/*` network endpoints are intentionally withheld until `6bef54a` merges into `origin/main`. Note `PHASE_3_PROTOCOL.md` v1.1 specifies `list`, `stat`, `thumbnail`, `download`, `upload`, and `mkdir` (not `rename`/`delete`).
+1. **Consolidated Physical Phase 2 & Phase 3 Hardware Acceptance Pending:** Automated Phase 3 suites (`59/59` Core + App) and earlier physical W1/W2/Share Menu baselines pass; full physical Phase 2 + R4 verification (bidirectional SHA-256, `0`-byte + `>4 GiB`, remote browsing both ways, grant isolation/permissions/revocation, thumbnails/Quick Look/pagination, `mkdir`/`rename`/non-recursive `delete`, conflicts/cancel/interruption, simultaneous Air/Pro LAN, and USB/MTP regression with debugging OFF) remains **NOT TESTED** against `1.3.0-phase3-dev` (`PID 97037`) and Android `0.4.1` (`c5fef95`). See [Phase 3 Validation Report](Docs/Phase3-Remote-Fs-Validation.md).
 3. **Keychain Signing Prompts on Ad-Hoc Rebuilds vs Same Binary:** Dev builds use ad-hoc signing (`0` Apple Development identities), changing `cdhash` on rebuild so Login Keychain defers ACL authorization until the first TLS `CertificateVerify` during active Wi-Fi traffic/transfers; clicking **Always Allow** once per rebuilt binary grants persistent signing for that `cdhash` (zero prompts across same-binary restarts/transfers). Production Developer ID signing removes rebuild ACL prompts.
 4. **Installed `1.0.2` USB Interactive Spot-Check & Clean-Mac Verification:** Interactive GUI spot-check inside `/Applications/DroidBridge.app` `1.0.2` Build `3` and clean-Mac testing remain **NOT TESTED** (all core USB + Wi-Fi W1 checks pass on this MacBook Air).
 5. **Launch Separation:** Spotlight indexes `/Applications/DroidBridge.app` (`1.0.2` USB); reopen W2 dev builds via `./macOS/DroidBridgeApp/open_w1_dev.sh` until W2+ releases to `/Applications`.
@@ -103,6 +102,6 @@
 ## Wi-Fi W1 Status & Next Authorized Tasks
 
 - **W1 Implementation Status:** **COMPLETE** (`f2f181c` — `OSLog` `GET /v1/info 200 OK`, port `64290 → 64291`, and 0-prompt same-binary relaunch **PASS**).
-- **Phase 2 (W1–W3) Status:** **W1 COMPLETE (`f2f181c`); W2 + Wireless UX PARTIAL** (complete macOS W1/W2 server & client UX, `56/56` automated Core/App tests **PASS**, and physical W1, Mac↔Android, Accept & Save, drag-and-drop, and Gallery Share Menu **PASS**; remaining interactive single/multi-device Phase 2 & W4 hardware checks pending against `1.2.0-w2-dev` `PID 83569` + Android `0.4.0` + second MacBook).
-- **Phase 3 Readiness Status:** Local non-network grant/containment store prepared (`LocalFolderGrantStore`); network-facing `/v1/fs/mac/*` and `/v1/fs/android/*` endpoints stopped at the `origin/main` specification-merge boundary (`6bef54a` not yet merged into `origin/main` `9a1a93d`).
-- **Immediate Next Step:** Merge `docs/phase3-protocol` (`6bef54a`) into `origin/main` and run the consolidated Phase 2 / W4 hardware checklist, then wire R1–R3 `/v1/fs/mac/*` and `/v1/fs/android/*` endpoints cleanly onto `LocalFolderGrantStore`.
+- **Phase 2 (W1–W3) Status:** **W1 COMPLETE (`f2f181c`); W2 + Wireless UX PARTIAL** (remaining physical W2/W4 edge-case & two-MacBook checks grouped with R4).
+- **Phase 3 Implementation Status:** **R1–R3 COMPLETE & `59/59` Automated Tests PASS** (`1.3.0-phase3-dev` `PID 97037` running); **R4 Physical Acceptance Pending**.
+- **Immediate Next Step:** Complete consolidated Phase 2 + Phase 3 physical acceptance against `Infinix X6871` (`0.4.1` `c5fef95`) and both MacBooks before packaging the combined USB + Wi-Fi DMG.

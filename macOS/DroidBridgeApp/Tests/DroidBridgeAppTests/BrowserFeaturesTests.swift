@@ -1815,6 +1815,123 @@ struct BrowserFeaturesTests {
         #expect(wifiManager.activeWiFiTransfers.first?.state == .accepted)
         #expect(wifiManager.activeWiFiTransfers.first?.totalBytes == Int64(payload1.count + payload2.count))
     }
+
+    @Test("Prompt 19 Phase 3 WiFiRemoteDeviceSession integrates Android grants, relay browsing, non-recursive delete, and >128 MiB preview guard")
+    @MainActor
+    func phase3AppViewModelRemoteBrowsingIntegration() async throws {
+        let suiteName = "com.droidbridge.macos.p3app.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.p3app.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let bearerToken = try SecureTokenGenerator.randomToken()
+        let trusted = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Infinix P3", rawBearerToken: bearerToken)
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridgeAppP3-\(UUID().uuidString)", isDirectory: true)
+        let localDir = tmpRoot.appendingPathComponent("MacLocal", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let grantStore = LocalFolderGrantStore(storageURL: tmpRoot.appendingPathComponent("mac_grants.json"))
+        let wifiManager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            localGrantStore: grantStore,
+            allowLoopbackClients: true,
+            autoStart: false
+        )
+        let vm = AppViewModel(
+            engine: USBMTPTransferEngine(),
+            initialLocalDirectory: localDir,
+            startUSBMonitor: false,
+            userDefaults: defaults,
+            wifiManager: wifiManager,
+            startWiFiService: false
+        )
+        defer { wifiManager.stopServices() }
+
+        await wifiManager.startServicesIfEnabled()
+        await wifiManager.beginPairingWindow()
+        let qrPayload = try #require(wifiManager.activePairingPayload)
+        wifiManager.stopPairingWindow()
+
+        // Mac grant authorization & permission toggles
+        let macGrant = try wifiManager.authorizeMacFolder(pairId: trusted.pairId, folderURL: localDir, access: .readOnly)
+        #expect(wifiManager.macGrants(for: trusted.pairId).count == 1)
+        wifiManager.setMacGrantAccess(grantId: macGrant.grantId, pairId: trusted.pairId, access: .readWrite)
+        wifiManager.setMacGrantAllowDelete(grantId: macGrant.grantId, pairId: trusted.pairId, allowDelete: true)
+        #expect(wifiManager.macGrants(for: trusted.pairId).first?.allowDelete == true)
+        wifiManager.revokeMacGrant(grantId: macGrant.grantId, pairId: trusted.pairId)
+        #expect(wifiManager.macGrants(for: trusted.pairId).isEmpty)
+
+        // Select Wi-Fi -> initially no Android grants -> W2 drop zone mode
+        vm.selectTransport(.wifi(trusted.pairId), byUser: true)
+        #expect(vm.isWiFiBrowsingActive == false)
+
+        // Android publishes DCIM grant -> syncs WiFiRemoteDeviceSession -> answers list relay command
+        let androidGrantId = UUID().uuidString.lowercased()
+        let syncBody = try JSONEncoder().encode(AndroidGrantsSyncRequestDTO(grants: [
+            RemoteGrantDTO(grantId: androidGrantId, name: "DCIM", access: "read_write", allowDelete: true, createdAtEpochMs: 1_765_800_000_000)
+        ]))
+        let responderTask = Task {
+            let (pollStatus, pollBody) = try await sendAppPinnedHTTPS(
+                port: UInt16(qrPayload.port),
+                method: "GET",
+                path: "/v1/fs/android/requests?waitMs=2000",
+                bearerToken: bearerToken,
+                expectedSPKI: qrPayload.spki
+            )
+            if pollStatus == 200,
+               let pollDTO = try? StrictJSONCodec.decodeValidated(AndroidRemoteRequestsResponseDTO.self, from: pollBody),
+               let cmd = pollDTO.requests.first {
+                let resp = AndroidRemoteCommandResponseDTO(
+                    requestId: cmd.requestId,
+                    ok: true,
+                    entries: [
+                        RemoteEntryDTO(name: "huge.bin", kind: "file", sizeBytes: RemoteFsProtocol.previewMaxStagedBytes + 1, modifiedAtEpochMs: 1_765_800_001_000),
+                        RemoteEntryDTO(name: "Albums", kind: "directory", sizeBytes: 0, modifiedAtEpochMs: 1_765_800_000_500)
+                    ]
+                )
+                _ = try? await sendAppPinnedHTTPS(
+                    port: UInt16(qrPayload.port),
+                    method: "POST",
+                    path: "/v1/fs/android/requests/\(cmd.requestId)/response",
+                    bearerToken: bearerToken,
+                    jsonBody: try JSONEncoder().encode(resp),
+                    expectedSPKI: qrPayload.spki
+                )
+            }
+        }
+        let (syncStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "PUT",
+            path: "/v1/fs/android/grants",
+            bearerToken: bearerToken,
+            jsonBody: syncBody,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(syncStatus == 200)
+        _ = try await responderTask.value
+
+        for _ in 0..<60 {
+            if vm.isWiFiBrowsingActive && vm.remoteItems.count == 2 { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(vm.isWiFiBrowsingActive == true)
+        #expect(vm.remoteItems.count == 2)
+
+        // > 128 MiB file opens info notice instead of downloading preview
+        let huge = try #require(vm.remoteItems.first(where: { $0.name == "huge.bin" }))
+        vm.previewRemoteItem(huge, allowLargeDownload: true)
+        if case .fileInfo(let meta) = vm.activeFileDialog {
+            #expect(meta.name == "huge.bin")
+        } else {
+            Issue.record("Expected >128 MiB preview guard modal")
+        }
+    }
 }
 
 private func sendAppPinnedHTTPSBinary(

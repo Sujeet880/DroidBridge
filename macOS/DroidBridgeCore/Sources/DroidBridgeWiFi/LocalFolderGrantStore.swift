@@ -11,6 +11,7 @@ public struct LocalFolderGrantRecord: Codable, Equatable, Sendable, Identifiable
     public let pairId: UUID
     public let name: String
     public var access: FolderGrantAccessLevel
+    public var allowDelete: Bool
     public let createdAtEpochMs: Int64
     public let bookmarkData: Data?
     public let fallbackRootPath: String
@@ -20,6 +21,7 @@ public struct LocalFolderGrantRecord: Codable, Equatable, Sendable, Identifiable
         pairId: UUID,
         name: String,
         access: FolderGrantAccessLevel = .readOnly,
+        allowDelete: Bool = false,
         createdAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
         bookmarkData: Data? = nil,
         fallbackRootPath: String
@@ -28,6 +30,7 @@ public struct LocalFolderGrantRecord: Codable, Equatable, Sendable, Identifiable
         self.pairId = pairId
         self.name = name
         self.access = access
+        self.allowDelete = allowDelete
         self.createdAtEpochMs = createdAtEpochMs
         self.bookmarkData = bookmarkData
         self.fallbackRootPath = fallbackRootPath
@@ -38,6 +41,7 @@ public enum LocalGrantPathError: Error, Equatable, Sendable {
     case grantNotFound
     case crossPairDenied
     case readOnlyDenied
+    case deleteDenied
     case notADirectory
     case invalidRelativePath
     case depthExceeded
@@ -98,6 +102,7 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
         pairId: UUID,
         folderURL: URL,
         access: FolderGrantAccessLevel = .readOnly,
+        allowDelete: Bool = false,
         createSecurityScopedBookmark: Bool = true
     ) throws -> LocalFolderGrantRecord {
         let canonical = folderURL.standardizedFileURL.resolvingSymlinksInPath()
@@ -116,6 +121,7 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
         return try lock.withLock {
             if let existingIdx = grants.firstIndex(where: { $0.pairId == pairId && $0.fallbackRootPath == canonical.path }) {
                 grants[existingIdx].access = access
+                grants[existingIdx].allowDelete = allowDelete
                 try persistLocked()
                 return grants[existingIdx]
             }
@@ -123,6 +129,7 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
                 pairId: pairId,
                 name: name,
                 access: access,
+                allowDelete: allowDelete,
                 bookmarkData: bookmark,
                 fallbackRootPath: canonical.path
             )
@@ -148,6 +155,27 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
                 throw LocalGrantPathError.crossPairDenied
             }
             grants[idx].access = access
+            if access == .readOnly {
+                grants[idx].allowDelete = false
+            }
+            try persistLocked()
+            return grants[idx]
+        }
+    }
+
+    @discardableResult
+    public func setAllowDelete(grantId: UUID, pairId: UUID, allowDelete: Bool) throws -> LocalFolderGrantRecord {
+        try lock.withLock {
+            guard let idx = grants.firstIndex(where: { $0.grantId == grantId }) else {
+                throw LocalGrantPathError.grantNotFound
+            }
+            guard grants[idx].pairId == pairId else {
+                throw LocalGrantPathError.crossPairDenied
+            }
+            if allowDelete && grants[idx].access != .readWrite {
+                throw LocalGrantPathError.readOnlyDenied
+            }
+            grants[idx].allowDelete = allowDelete
             try persistLocked()
             return grants[idx]
         }
@@ -182,7 +210,8 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
         _ segments: [String],
         inGrant grantId: UUID,
         pairId: UUID,
-        requireWrite: Bool = false
+        requireWrite: Bool = false,
+        requireDelete: Bool = false
     ) throws -> URL {
         try Self.validateRelativeSegments(segments)
 
@@ -193,13 +222,19 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
             guard found.pairId == pairId else {
                 throw LocalGrantPathError.crossPairDenied
             }
-            if requireWrite && found.access != .readWrite {
+            if (requireWrite || requireDelete) && found.access != .readWrite {
                 throw LocalGrantPathError.readOnlyDenied
+            }
+            if requireDelete && !found.allowDelete {
+                throw LocalGrantPathError.deleteDenied
             }
             return found
         }
 
-        let rootURL = resolveRootURL(for: record).standardizedFileURL.resolvingSymlinksInPath()
+        let resolvedRoot = resolveRootURL(for: record)
+        let didAccess = resolvedRoot.startAccessingSecurityScopedResource()
+        let rootURL = resolvedRoot.standardizedFileURL.resolvingSymlinksInPath()
+        defer { if didAccess { resolvedRoot.stopAccessingSecurityScopedResource() } }
         var isDir: ObjCBool = false
         guard fileManager.fileExists(atPath: rootURL.path, isDirectory: &isDir), isDir.boolValue else {
             throw LocalGrantPathError.notADirectory
@@ -220,6 +255,39 @@ public final class LocalFolderGrantStore: @unchecked Sendable {
             throw LocalGrantPathError.symlinkEscape
         }
         return current
+    }
+
+    public func withAccessibleGrantRoot<T>(
+        grantId: UUID,
+        pairId: UUID,
+        requireWrite: Bool = false,
+        requireDelete: Bool = false,
+        _ body: (_ record: LocalFolderGrantRecord, _ rootURL: URL) throws -> T
+    ) throws -> T {
+        let record: LocalFolderGrantRecord = try lock.withLock {
+            guard let found = grants.first(where: { $0.grantId == grantId }) else {
+                throw LocalGrantPathError.grantNotFound
+            }
+            guard found.pairId == pairId else {
+                throw LocalGrantPathError.crossPairDenied
+            }
+            if (requireWrite || requireDelete) && found.access != .readWrite {
+                throw LocalGrantPathError.readOnlyDenied
+            }
+            if requireDelete && !found.allowDelete {
+                throw LocalGrantPathError.deleteDenied
+            }
+            return found
+        }
+        let scopedURL = resolveRootURL(for: record)
+        let started = scopedURL.startAccessingSecurityScopedResource()
+        defer { if started { scopedURL.stopAccessingSecurityScopedResource() } }
+        let canonical = scopedURL.standardizedFileURL.resolvingSymlinksInPath()
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: canonical.path, isDirectory: &isDir), isDir.boolValue else {
+            throw LocalGrantPathError.notADirectory
+        }
+        return try body(record, canonical)
     }
 
     private func resolveRootURL(for record: LocalFolderGrantRecord) -> URL {

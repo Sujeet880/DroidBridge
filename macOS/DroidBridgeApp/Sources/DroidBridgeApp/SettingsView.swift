@@ -216,16 +216,62 @@ public struct SettingsView: View {
                     Divider()
                         .overlay(palette.border)
                     ForEach(wifiManager.trustedDevices) { device in
-                        HStack {
-                            Text(device.name)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.primaryText)
-                            Spacer()
-                            Button("Revoke") {
-                                wifiManager.revokeDevice(device)
+                        VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
+                            HStack {
+                                Text(device.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                Spacer()
+                                Button("Share Mac Folder…") {
+                                    pickAndAuthorizeMacFolder(for: device.pairId)
+                                }
+                                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                                Button("Revoke") {
+                                    wifiManager.revokeDevice(device)
+                                }
+                                .buttonStyle(DroidBridgeSecondaryButtonStyle())
                             }
-                            .buttonStyle(DroidBridgeSecondaryButtonStyle())
+
+                            let grants = wifiManager.macGrants(for: device.pairId)
+                            if grants.isEmpty {
+                                Text("No Mac folders shared with \(device.name).")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.tertiaryText)
+                            } else {
+                                ForEach(grants) { grant in
+                                    HStack(spacing: DroidBridgeSpacing.xs) {
+                                        Image(systemName: "folder")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.primaryAccent)
+                                        Text(grant.name)
+                                            .font(.caption)
+                                            .foregroundStyle(palette.primaryText)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Toggle("Write", isOn: Binding(
+                                            get: { grant.access == .readWrite },
+                                            set: { wifiManager.setMacGrantAccess(grantId: grant.grantId, pairId: device.pairId, access: $0 ? .readWrite : .readOnly) }
+                                        ))
+                                        .toggleStyle(.checkbox)
+                                        .font(.caption2)
+
+                                        Toggle("Delete", isOn: Binding(
+                                            get: { grant.allowDelete },
+                                            set: { wifiManager.setMacGrantAllowDelete(grantId: grant.grantId, pairId: device.pairId, allowDelete: $0) }
+                                        ))
+                                        .toggleStyle(.checkbox)
+                                        .font(.caption2)
+                                        .disabled(grant.access != .readWrite)
+
+                                        Button("Remove") {
+                                            wifiManager.revokeMacGrant(grantId: grant.grantId, pairId: device.pairId)
+                                        }
+                                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                                    }
+                                }
+                            }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -297,6 +343,17 @@ public struct SettingsView: View {
         panel.prompt = "Set Default"
         if panel.runModal() == .OK, let url = panel.url {
             viewModel.setDefaultLocalDirectory(url)
+        }
+    }
+
+    private func pickAndAuthorizeMacFolder(for pairId: UUID) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Share Folder"
+        if panel.runModal() == .OK, let url = panel.url {
+            _ = try? wifiManager.authorizeMacFolder(pairId: pairId, folderURL: url, access: .readOnly)
         }
     }
 

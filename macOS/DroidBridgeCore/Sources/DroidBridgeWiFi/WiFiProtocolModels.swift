@@ -138,12 +138,20 @@ public struct AuthenticatedInfoDTO: Codable, Equatable, Sendable {
     public let macId: String
     public let name: String
     public let pairId: String
+    public let capabilities: [String]
 
-    public init(v: Int = WiFiProtocol.version, macId: String, name: String, pairId: String) {
+    public init(
+        v: Int = WiFiProtocol.version,
+        macId: String,
+        name: String,
+        pairId: String,
+        capabilities: [String] = ["transfer_v1", "remote_fs_v1"]
+    ) {
         self.v = v
         self.macId = macId
         self.name = name
         self.pairId = pairId
+        self.capabilities = capabilities
     }
 }
 
