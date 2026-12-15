@@ -583,23 +583,30 @@ public final class WiFiServerService: @unchecked Sendable {
         }
 
         if method == .GET && pathOnly == "/v1/offers" {
-            return renderTransferOutcome(transferCoordinator.handleListOffers(pairId: peer.pairId))
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/offers", pairIdStr)
+            let outcome = transferCoordinator.handleListOffers(pairId: peer.pairId)
+            return renderTransferOutcome(outcome)
         }
 
         let segments = pathOnly.split(separator: "/").map(String.init)
         if segments.count == 3 && segments[0] == "v1" && segments[1] == "transfers" && method == .GET {
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/transfers/{id}", pairIdStr)
             return renderTransferOutcome(transferCoordinator.handleGetStatus(pairId: peer.pairId, transferId: segments[2]))
         }
         if segments.count == 4 && segments[0] == "v1" && segments[1] == "transfers" && method == .POST {
             let tid = segments[2]
             switch segments[3] {
             case "decision":
+                logger.notice("Transfer decision received transferId=\(tid, privacy: .public)")
                 return renderTransferOutcome(transferCoordinator.handleDecision(pairId: peer.pairId, transferId: tid, bodyData: body))
             case "complete":
                 return renderTransferOutcome(transferCoordinator.handleComplete(pairId: peer.pairId, transferId: tid))
             case "cancel":
                 return renderTransferOutcome(transferCoordinator.handleCancel(pairId: peer.pairId, transferId: tid))
             case "fail":
+                logger.notice("Transfer fail received transferId=\(tid, privacy: .public)")
                 return renderTransferOutcome(transferCoordinator.handleFail(pairId: peer.pairId, transferId: tid, bodyData: body))
             default:
                 break

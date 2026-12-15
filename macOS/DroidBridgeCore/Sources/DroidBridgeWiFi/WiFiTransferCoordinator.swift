@@ -1345,6 +1345,13 @@ public final class WiFiTransferCoordinator: @unchecked Sendable {
         }
     }
 
+    public func expireIdleBatchesIfNeeded() {
+        let now = nowProvider()
+        lock.withLock {
+            pruneExpiredLocked(now: now)
+        }
+    }
+
     public func cancelAllActiveTransfers() {
         let activeKeys: [String] = lock.withLock {
             batches.values

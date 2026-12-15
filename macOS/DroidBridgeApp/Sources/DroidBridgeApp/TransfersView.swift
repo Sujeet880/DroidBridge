@@ -337,34 +337,49 @@ public struct TransfersPanelSheet: View {
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
             }
 
-            DroidBridgeLinearProgressView(fractionCompleted: item.fractionCompleted)
+            if item.state == .pending {
+                HStack(spacing: DroidBridgeSpacing.xs) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Waiting for \(item.peerName) to respond")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .monospacedDigit()
+                }
+            } else {
+                DroidBridgeLinearProgressView(fractionCompleted: item.fractionCompleted)
 
-            HStack {
-                let doneStr = ByteCountFormatter.string(fromByteCount: item.bytesTransferred, countStyle: .file)
-                let totStr = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
-                Text("\(doneStr) / \(totStr)")
-                    .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
-                    .monospacedDigit()
-                if item.totalFileCount > 1 {
-                    Text("• \(item.completedFileCount)/\(item.totalFileCount) files")
+                HStack {
+                    let doneStr = ByteCountFormatter.string(fromByteCount: item.bytesTransferred, countStyle: .file)
+                    let totStr = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
+                    Text("\(doneStr) / \(totStr)")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                         .monospacedDigit()
+                    if item.totalFileCount > 1 {
+                        Text("• \(item.completedFileCount)/\(item.totalFileCount) files")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    if item.mebibytesPerSecond > 0.01 {
+                        Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    if let eta = item.estimatedSecondsRemaining, eta >= 1 {
+                        Text("• \(formatETA(eta)) left")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    Spacer()
                 }
-                if item.mebibytesPerSecond > 0.01 {
-                    Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                        .monospacedDigit()
-                }
-                if let eta = item.estimatedSecondsRemaining, eta >= 1 {
-                    Text("• \(formatETA(eta)) left")
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                        .monospacedDigit()
-                }
-                Spacer()
             }
         }
         .padding(DroidBridgeSpacing.sm)

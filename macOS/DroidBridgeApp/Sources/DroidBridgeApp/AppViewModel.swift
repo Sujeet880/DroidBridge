@@ -6,7 +6,7 @@ import SwiftUI
 
 public enum ActiveTransferTransport: Equatable, Sendable {
     case usb
-    case wifi(UUID)
+    case wifi(UUID?)
 }
 
 public enum ConnectionStatus: Equatable, Sendable {
@@ -134,7 +134,11 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     @Published public var isLoadingLocal = false
 
     // MARK: - Remote Android Pane
-    @Published public var connectionStatus: ConnectionStatus = .disconnected
+    @Published public var connectionStatus: ConnectionStatus = .disconnected {
+        didSet {
+            evaluateAutomaticTransportSelection()
+        }
+    }
     @Published public var storages: [StorageInfo] = []
     @Published public var selectedStorageID: StorageID?
     @Published public private(set) var remoteHistory: NavigationHistory<RemoteLocation>?
@@ -207,6 +211,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     private var isConnectingOrRecovering = false
     private var localNavigationGeneration: UInt64 = 0
     private var remoteNavigationGeneration: UInt64 = 0
+    @Published public private(set) var userManuallySelectedTransport = false
 
     public init(
         engine: any TransferEngine = USBMTPTransferEngine(),
@@ -313,6 +318,10 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             }
         }
 
+        self.wifiManager.onTrustOrReachabilityChanged = { [weak self] in
+            self?.evaluateAutomaticTransportSelection()
+        }
+
         if startUSBMonitor {
             let monitor = USBDeviceMonitor { [weak self] event in
                 Task { @MainActor [weak self] in
@@ -322,6 +331,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             self.usbMonitor = monitor
             monitor.start()
         }
+        evaluateAutomaticTransportSelection()
     }
 
     deinit {
@@ -530,16 +540,71 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         return false
     }
 
-    public func selectTransport(_ transport: ActiveTransferTransport) {
-        selectedTransport = transport
+    public var resolvedWiFiTargetPairID: UUID? {
+        guard case .wifi(let explicitId) = selectedTransport else { return nil }
+        if let explicitId, wifiManager.trustedDevices.contains(where: { $0.pairId == explicitId }) {
+            return explicitId
+        }
+        return wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+    }
+
+    public var isAnyTransferActive: Bool {
+        transferPhase.isActive ||
+        transferQueue.isTransferringOrQueued ||
+        !wifiManager.activeWiFiTransfers.isEmpty
+    }
+
+    public func selectTransport(_ transport: ActiveTransferTransport, byUser: Bool = true) {
+        if byUser {
+            userManuallySelectedTransport = true
+        }
+        switch transport {
+        case .usb:
+            selectedTransport = .usb
+        case .wifi(let explicitId):
+            let resolved = explicitId ?? wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+            selectedTransport = .wifi(resolved)
+            if byUser && focusedPane == .android {
+                focusedPane = .mac
+            }
+        }
+    }
+
+    public func evaluateAutomaticTransportSelection() {
+        // Never disrupt an ongoing USB or Wi-Fi transfer.
+        guard !isAnyTransferActive else { return }
+
+        // If a selected Wi-Fi peer was revoked, refresh selection safely.
+        if case .wifi(let explicitId) = selectedTransport,
+           let explicitId,
+           !wifiManager.trustedDevices.contains(where: { $0.pairId == explicitId }) {
+            let fallback = wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+            selectedTransport = .wifi(fallback)
+        }
+
+        if userManuallySelectedTransport {
+            return
+        }
+
+        if connectionStatus.isReady {
+            if selectedTransport != .usb {
+                selectedTransport = .usb
+            }
+        } else if let reachable = wifiManager.preferredReachablePeer() {
+            if selectedTransport != .wifi(reachable.pairId) {
+                selectedTransport = .wifi(reachable.pairId)
+            }
+        } else if selectedTransport != .usb {
+            selectedTransport = .usb
+        }
     }
 
     public var canUpload: Bool {
-        if case .wifi(let pairId) = selectedTransport {
+        if case .wifi = selectedTransport {
             return wifiManager.isEnabled &&
                 !wifiManager.isPreparingOutgoingOffer &&
                 !selectedLocalItems.isEmpty &&
-                wifiManager.trustedDevices.contains(where: { $0.pairId == pairId })
+                resolvedWiFiTargetPairID != nil
         }
         return connectionStatus.isReady &&
         !needsRecovery &&
@@ -551,6 +616,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public var canDownload: Bool {
+        !isUsingWiFiTransport &&
         connectionStatus.isReady &&
         !needsRecovery &&
         transferPhase != .cancelling &&
@@ -1532,7 +1598,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     public func uploadSelectedLocalItems() async {
         guard canUpload else { return }
         let urls = selectedLocalItems.map(\.url)
-        if case .wifi(let pairId) = selectedTransport {
+        if case .wifi = selectedTransport, let pairId = resolvedWiFiTargetPairID {
             await sendSelectedLocalItemsOverWiFi(urls: urls, to: pairId)
             return
         }

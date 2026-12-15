@@ -1489,6 +1489,114 @@ struct BrowserFeaturesTests {
         #expect(queue.history.first?.outcome == .completed)
         #expect(queue.history.first?.directionLabel == "Phone → Mac (Wi-Fi)")
     }
+
+    @Test("W2 Connection UX prefers USB initially, auto-selects reachable Wi-Fi when USB offline, respects manual choice, never switches mid-transfer, and surfaces Declined state")
+    @MainActor
+    func transportAutoSelectionManualLockAndOutcomeStates() async throws {
+        let suiteName = "com.droidbridge.macos.w2ux.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.w2ux.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let bearerToken = try SecureTokenGenerator.randomToken()
+        let trusted = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Infinix UX", rawBearerToken: bearerToken)
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridgeAppW2UX-\(UUID().uuidString)", isDirectory: true)
+        let macFolder = tmpRoot.appendingPathComponent("Mac", isDirectory: true)
+        try FileManager.default.createDirectory(at: macFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+        let fileURL = macFolder.appendingPathComponent("clip.txt")
+        try Data("W2-UX".utf8).write(to: fileURL)
+
+        let wifiManager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            allowLoopbackClients: true,
+            autoStart: false
+        )
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: tmpRoot.appendingPathComponent("hist.json")))
+        let vm = AppViewModel(
+            engine: USBMTPTransferEngine(),
+            initialLocalDirectory: macFolder,
+            startUSBMonitor: false,
+            userDefaults: defaults,
+            transferQueue: queue,
+            wifiManager: wifiManager,
+            startWiFiService: false
+        )
+        defer { wifiManager.stopServices() }
+
+        await wifiManager.startServicesIfEnabled()
+        await wifiManager.beginPairingWindow()
+        let qrPayload = try #require(wifiManager.activePairingPayload)
+        wifiManager.stopPairingWindow()
+
+        // 1. Reachable Wi-Fi device while USB is disconnected auto-selects Wi-Fi
+        let (infoStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "GET",
+            path: "/v1/info",
+            bearerToken: bearerToken,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(infoStatus == 200)
+        for _ in 0..<40 {
+            if vm.isUsingWiFiTransport { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(vm.selectedTransport == .wifi(trusted.pairId))
+
+        // 2. USB becoming ready switches back to USB when not manually overridden and no transfer active
+        let fakeUSB = DeviceInfo(
+            id: DeviceID("usb-1"),
+            manufacturer: "Infinix",
+            model: "Infinix GT 20 Pro",
+            friendlyName: "Infinix GT 20 Pro",
+            transport: .usbMTP
+        )
+        vm.connectionStatus = .connected(fakeUSB)
+        #expect(vm.selectedTransport == .usb)
+
+        // 3. Manual Wi-Fi selection stays locked even across USB disconnect/reconnect
+        vm.selectTransport(.wifi(trusted.pairId), byUser: true)
+        #expect(vm.userManuallySelectedTransport == true)
+        vm.connectionStatus = .disconnected
+        #expect(vm.isUsingWiFiTransport == true)
+        vm.connectionStatus = .connected(fakeUSB)
+        #expect(vm.isUsingWiFiTransport == true)
+
+        // 4. Active pending offer triggers clear Declined outcome when rejected cleanly
+        await vm.refreshLocal()
+        vm.selectedLocalItemID = fileURL
+        await vm.uploadSelectedLocalItems()
+        for _ in 0..<40 {
+            if !wifiManager.activeWiFiTransfers.isEmpty { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let activeOffer = try #require(wifiManager.activeWiFiTransfers.first)
+        #expect(activeOffer.state == .pending)
+        #expect(vm.isAnyTransferActive == true)
+
+        let rejectBody = try JSONEncoder().encode(WiFiTransferDecisionRequestDTO(accept: false))
+        let (decStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "POST",
+            path: "/v1/transfers/\(activeOffer.transferId.uuidString.lowercased())/decision",
+            bearerToken: bearerToken,
+            jsonBody: rejectBody,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(decStatus == 200)
+        for _ in 0..<40 {
+            if wifiManager.recentWiFiOutcome?.state == .rejected { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(wifiManager.recentWiFiOutcome?.title == "Transfer Declined")
+        #expect(wifiManager.activeWiFiTransfers.isEmpty)
+    }
 }
 
 private func sendAppPinnedHTTPSBinary(

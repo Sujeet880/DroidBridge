@@ -324,9 +324,10 @@ private struct TopActionHeader: View {
     }
 
     private var selectedDeviceMenuLabel: String {
-        if case .wifi(let pairId) = viewModel.selectedTransport,
-           let peer = wifiManager.trustedDevices.first(where: { $0.pairId == pairId }) {
-            return "Wi-Fi: \(peer.name)"
+        if case .wifi = viewModel.selectedTransport,
+           let pid = viewModel.resolvedWiFiTargetPairID,
+           let peer = wifiManager.trustedDevices.first(where: { $0.pairId == pid }) {
+            return peer.name
         }
         return "USB"
     }
@@ -342,67 +343,33 @@ private struct TopActionHeader: View {
             .help(showingSidebar ? "Hide Mac Locations sidebar" : "Show Mac Locations sidebar")
             .accessibilityLabel(showingSidebar ? "Hide Mac sidebar" : "Show Mac sidebar")
 
-            let selectedWiFiPeer: TrustedDeviceSummary? = {
-                if case .wifi(let pairId) = viewModel.selectedTransport {
-                    return wifiManager.trustedDevices.first(where: { $0.pairId == pairId })
-                }
-                return nil
+            let resolvedPeer = viewModel.resolvedWiFiTargetPairID.flatMap { pid in
+                wifiManager.trustedDevices.first(where: { $0.pairId == pid })
+            }
+            let serverListening: Bool = {
+                if case .listening = wifiManager.serverState { return true }
+                return false
             }()
-            DeviceConnectionHeaderBadge(
-                status: viewModel.connectionStatus,
-                wifiPeerName: selectedWiFiPeer?.name,
-                wifiServerReady: wifiManager.isEnabled && { if case .listening = wifiManager.serverState { return true }; return false }()
+            let usbAvailable = viewModel.connectionStatus.isReady
+            let wifiReachable = resolvedPeer.map { wifiManager.isPeerRecentlyReachable($0.pairId) } ?? false
+
+            TransportSegmentedControl(
+                isWiFiSelected: viewModel.isUsingWiFiTransport,
+                usbDotColor: usbStatusDotColor(viewModel.connectionStatus),
+                wifiDotColor: resolvedPeer == nil ? palette.tertiaryText : ((serverListening && wifiReachable) ? palette.success : (wifiManager.isEnabled ? palette.warning : palette.tertiaryText)),
+                isLockedDuringTransfer: viewModel.isAnyTransferActive,
+                onSelectUSB: { viewModel.selectTransport(.usb, byUser: true) },
+                onSelectWiFi: { viewModel.selectTransport(.wifi(viewModel.resolvedWiFiTargetPairID), byUser: true) }
             )
 
-            if !wifiManager.trustedDevices.isEmpty {
-                Menu {
-                    Button {
-                        viewModel.selectTransport(.usb)
-                    } label: {
-                        HStack {
-                            Text("USB Cable (MTP)")
-                            if case .usb = viewModel.selectedTransport {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    ForEach(wifiManager.trustedDevices) { peer in
-                        Button {
-                            viewModel.selectTransport(.wifi(peer.pairId))
-                        } label: {
-                            HStack {
-                                Text("\(peer.name) (Wi-Fi)")
-                                if case .wifi(peer.pairId) = viewModel.selectedTransport {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: viewModel.isUsingWiFiTransport ? "wifi" : "cable.connector")
-                        Text(selectedDeviceMenuLabel)
-                            .lineLimit(1)
-                    }
-                }
-                .menuStyle(.borderlessButton)
-                .padding(.horizontal, DroidBridgeSpacing.xs)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
-                        .fill(viewModel.isUsingWiFiTransport ? palette.selectedSurface : palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
-                                .stroke(viewModel.isUsingWiFiTransport ? palette.primaryAccent : palette.border, lineWidth: 1)
-                        )
-                )
-                .foregroundStyle(palette.primaryText)
-                .help("Choose USB or paired Wi-Fi transfer target")
-                .accessibilityLabel("Transfer Target")
-            }
+            DeviceConnectionHeaderBadge(
+                status: viewModel.connectionStatus,
+                isWiFiMode: viewModel.isUsingWiFiTransport,
+                wifiPeerName: resolvedPeer?.name,
+                wifiAvailableLabel: !wifiManager.isEnabled ? "Wi-Fi Off" : (resolvedPeer == nil ? "Not Paired" : (wifiReachable ? "Connected (Wi-Fi)" : (serverListening ? "Paired • Ready" : "Starting…"))),
+                wifiIndicatorColor: !wifiManager.isEnabled || resolvedPeer == nil ? palette.tertiaryText : (wifiReachable ? palette.success : (serverListening ? palette.primaryAccent : palette.warning)),
+                usbReady: usbAvailable
+            )
 
             Spacer(minLength: DroidBridgeSpacing.md)
 
@@ -532,17 +499,102 @@ private struct TopActionHeader: View {
         .padding(.vertical, DroidBridgeSpacing.sm)
         .background(palette.navigationSurface)
     }
+    private func usbStatusDotColor(_ status: ConnectionStatus) -> Color {
+        switch status {
+        case .connected: return palette.success
+        case .searching: return palette.primaryAccent
+        case .lockedOrStorageUnavailable, .recoveryRequired: return palette.warning
+        case .disconnected: return palette.tertiaryText
+        case .error: return palette.error
+        }
+    }
+}
+
+private struct TransportSegmentedControl: View {
+    let isWiFiSelected: Bool
+    let usbDotColor: Color
+    let wifiDotColor: Color
+    let isLockedDuringTransfer: Bool
+    let onSelectUSB: () -> Void
+    let onSelectWiFi: () -> Void
+    @Environment(\.dbPalette) private var palette
+
+    var body: some View {
+        HStack(spacing: 2) {
+            segmentButton(
+                title: "USB",
+                systemImage: "cable.connector",
+                dotColor: usbDotColor,
+                selected: !isWiFiSelected,
+                action: onSelectUSB
+            )
+            segmentButton(
+                title: "Wi-Fi",
+                systemImage: "wifi",
+                dotColor: wifiDotColor,
+                selected: isWiFiSelected,
+                action: onSelectWiFi
+            )
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                .fill(palette.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                        .stroke(palette.border, lineWidth: 1)
+                )
+        )
+        .disabled(isLockedDuringTransfer)
+        .opacity(isLockedDuringTransfer ? 0.65 : 1.0)
+        .help(isLockedDuringTransfer ? "Finish or cancel the active transfer before switching connection mode" : "Switch between USB and Wi-Fi transfer")
+    }
+
+    private func segmentButton(
+        title: String,
+        systemImage: String,
+        dotColor: Color,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(selected ? (dotColor == palette.tertiaryText ? palette.onPrimary.opacity(0.6) : palette.onPrimary) : dotColor)
+                    .frame(width: 6, height: 6)
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.callout.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, DroidBridgeSpacing.sm)
+            .padding(.vertical, 4)
+            .foregroundStyle(selected ? palette.onPrimary : palette.primaryText)
+            .background(
+                RoundedRectangle(cornerRadius: DroidBridgeRadius.control - 2, style: .continuous)
+                    .fill(selected ? palette.primaryAccent : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title) mode")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 }
 
 private struct DeviceConnectionHeaderBadge: View {
     let status: ConnectionStatus
+    var isWiFiMode: Bool = false
     var wifiPeerName: String? = nil
-    var wifiServerReady: Bool = false
+    var wifiAvailableLabel: String = ""
+    var wifiIndicatorColor: Color = .gray
+    var usbReady: Bool = false
     @Environment(\.dbPalette) private var palette
 
     private var indicatorColor: Color {
-        if wifiPeerName != nil {
-            return wifiServerReady ? palette.success : palette.warning
+        if isWiFiMode {
+            return wifiIndicatorColor
         }
         switch status {
         case .connected:
@@ -559,14 +611,14 @@ private struct DeviceConnectionHeaderBadge: View {
     }
 
     var body: some View {
-        let displayTitle = wifiPeerName ?? status.deviceDisplayName
-        let displaySubtitle = wifiPeerName != nil ? (wifiServerReady ? "Wi-Fi Ready" : "Wi-Fi Unavailable") : status.label
-        let iconName = wifiPeerName != nil ? "iphone.radiowaves.left.and.right" : "iphone"
-        let activeIcon = (wifiPeerName != nil && wifiServerReady) || status.isReady
+        let displayTitle = isWiFiMode ? (wifiPeerName ?? "No Paired Phone") : status.deviceDisplayName
+        let displaySubtitle = isWiFiMode ? wifiAvailableLabel : status.label
+        let iconName = isWiFiMode ? "iphone.radiowaves.left.and.right" : "iphone"
+        let activeIcon = (isWiFiMode && wifiPeerName != nil) || (!isWiFiMode && usbReady)
 
         HStack(spacing: DroidBridgeSpacing.xs) {
             Image(systemName: iconName)
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(activeIcon ? palette.primaryAccent : palette.secondaryText)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -1053,6 +1105,7 @@ private struct RemoteAndroidPane: View {
     @Environment(\.dbPalette) private var palette
     @State private var isPaneDropTargeted = false
     @State private var targetedFolderID: RemoteItemID?
+    @State private var showingPairingFromPane = false
 
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -1068,10 +1121,6 @@ private struct RemoteAndroidPane: View {
     }
 
     private var storageCaption: String {
-        if case .wifi(let pairId) = viewModel.selectedTransport {
-            let name = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "Paired Phone"
-            return "Wireless Transfer • \(name)"
-        }
         guard let storage = viewModel.currentStorage else {
             return "Connect your phone via USB"
         }
@@ -1082,61 +1131,63 @@ private struct RemoteAndroidPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            NavigationToolbarHeader(
-                title: "Phone",
-                subtitle: storageCaption,
-                isFocused: viewModel.focusedPane == .android,
-                selectionCount: viewModel.remoteSelection.count,
-                viewMode: Binding(
-                    get: { viewModel.remoteViewMode },
-                    set: { viewModel.setRemoteViewMode($0) }
-                ),
-                canGoBack: viewModel.canGoRemoteBack,
-                canGoForward: viewModel.canGoRemoteForward,
-                canGoUp: viewModel.canGoRemoteUp,
-                canGoHome: viewModel.canGoRemoteHome,
-                canRefresh: viewModel.connectionStatus.isReady && !viewModel.transferPhase.isActive,
-                canNewFolder: viewModel.canCreateFolder(in: .android),
-                onBack: { Task { await viewModel.navigateRemoteBack() } },
-                onForward: { Task { await viewModel.navigateRemoteForward() } },
-                onUp: { Task { await viewModel.navigateRemoteUp() } },
-                onHome: { Task { await viewModel.navigateRemoteToRoot() } },
-                onRefresh: { Task { await viewModel.refreshRemote() } },
-                onNewFolder: { viewModel.promptNewFolder(in: .android) },
-                extraControl: storageMenu
-            )
-
-            Rectangle()
-                .fill(palette.border)
-                .frame(height: 1)
-
-            if viewModel.connectionStatus.isReady && !viewModel.remoteBreadcrumbs.isEmpty {
-                RemoteBreadcrumbBar(segments: viewModel.remoteBreadcrumbs) { segment in
-                    Task { await viewModel.navigateRemote(toBreadcrumbIndex: segment.index) }
-                }
-
-                Rectangle()
-                    .fill(palette.border)
-                    .frame(height: 1)
-            }
-
-            if viewModel.connectionStatus.isReady {
-                PaneSearchFilterSortBar(
-                    searchQuery: $viewModel.remoteSearchQuery,
-                    filter: $viewModel.remoteFilter,
-                    sort: $viewModel.remoteSort,
-                    viewMode: viewModel.remoteViewMode,
-                    gridTileSize: Binding(
-                        get: { viewModel.gridTileSize },
-                        set: { viewModel.setGridTileSize($0) }
+            if !viewModel.isUsingWiFiTransport {
+                NavigationToolbarHeader(
+                    title: "Phone",
+                    subtitle: storageCaption,
+                    isFocused: viewModel.focusedPane == .android,
+                    selectionCount: viewModel.remoteSelection.count,
+                    viewMode: Binding(
+                        get: { viewModel.remoteViewMode },
+                        set: { viewModel.setRemoteViewMode($0) }
                     ),
-                    displayedCount: viewModel.displayedRemoteItems.count,
-                    totalCount: viewModel.remoteItems.count
+                    canGoBack: viewModel.canGoRemoteBack,
+                    canGoForward: viewModel.canGoRemoteForward,
+                    canGoUp: viewModel.canGoRemoteUp,
+                    canGoHome: viewModel.canGoRemoteHome,
+                    canRefresh: viewModel.connectionStatus.isReady && !viewModel.transferPhase.isActive,
+                    canNewFolder: viewModel.canCreateFolder(in: .android),
+                    onBack: { Task { await viewModel.navigateRemoteBack() } },
+                    onForward: { Task { await viewModel.navigateRemoteForward() } },
+                    onUp: { Task { await viewModel.navigateRemoteUp() } },
+                    onHome: { Task { await viewModel.navigateRemoteToRoot() } },
+                    onRefresh: { Task { await viewModel.refreshRemote() } },
+                    onNewFolder: { viewModel.promptNewFolder(in: .android) },
+                    extraControl: storageMenu
                 )
 
                 Rectangle()
                     .fill(palette.border)
                     .frame(height: 1)
+
+                if viewModel.connectionStatus.isReady && !viewModel.remoteBreadcrumbs.isEmpty {
+                    RemoteBreadcrumbBar(segments: viewModel.remoteBreadcrumbs) { segment in
+                        Task { await viewModel.navigateRemote(toBreadcrumbIndex: segment.index) }
+                    }
+
+                    Rectangle()
+                        .fill(palette.border)
+                        .frame(height: 1)
+                }
+
+                if viewModel.connectionStatus.isReady {
+                    PaneSearchFilterSortBar(
+                        searchQuery: $viewModel.remoteSearchQuery,
+                        filter: $viewModel.remoteFilter,
+                        sort: $viewModel.remoteSort,
+                        viewMode: viewModel.remoteViewMode,
+                        gridTileSize: Binding(
+                            get: { viewModel.gridTileSize },
+                            set: { viewModel.setGridTileSize($0) }
+                        ),
+                        displayedCount: viewModel.displayedRemoteItems.count,
+                        totalCount: viewModel.remoteItems.count
+                    )
+
+                    Rectangle()
+                        .fill(palette.border)
+                        .frame(height: 1)
+                }
             }
 
             remoteContentBody
@@ -1165,6 +1216,11 @@ private struct RemoteAndroidPane: View {
                 )
         }
         .background(palette.surface)
+        .sheet(isPresented: $showingPairingFromPane) {
+            WiFiPairingSheet(wifiManager: wifiManager)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
         .onChange(of: viewModel.gridTileSize) { _, _ in
             viewModel.requestVisibleRemoteThumbnails()
         }
@@ -1176,8 +1232,8 @@ private struct RemoteAndroidPane: View {
     @ViewBuilder
     private var remoteContentBody: some View {
         let items = viewModel.displayedRemoteItems
-        if case .wifi(let pairId) = viewModel.selectedTransport {
-            wifiTargetPaneView(pairId: pairId)
+        if case .wifi = viewModel.selectedTransport {
+            wifiTargetPaneView(pairId: viewModel.resolvedWiFiTargetPairID)
         } else if viewModel.needsRecovery {
             PaneNoticeView(
                 icon: "arrow.triangle.2.circlepath",
@@ -1188,36 +1244,14 @@ private struct RemoteAndroidPane: View {
                 action: { Task { await viewModel.recoverSession() } }
             )
         } else if case .disconnected = viewModel.connectionStatus {
-            VStack(spacing: DroidBridgeSpacing.sm) {
-                Image(systemName: "cable.connector.slash")
-                    .font(.system(size: 32, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                Text("Phone Not Connected")
-                    .font(.headline)
-                    .foregroundStyle(palette.primaryText)
-                Text("Connect your Android phone with a USB cable, unlock it, and choose File Transfer.")
-                    .font(.callout)
-                    .foregroundStyle(palette.secondaryText)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
-
-                HStack(spacing: DroidBridgeSpacing.xs) {
-                    Button("Check Again") {
-                        Task { await viewModel.connectToDeviceIfAvailable() }
-                    }
-                    .buttonStyle(DroidBridgePrimaryButtonStyle())
-
-                    if let peer = wifiManager.trustedDevices.first, wifiManager.isEnabled {
-                        Button("Use Wi-Fi (\(peer.name))") {
-                            viewModel.selectTransport(.wifi(peer.pairId))
-                        }
-                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(DroidBridgeSpacing.lg)
-            .background(palette.surface)
+            PaneNoticeView(
+                icon: "cable.connector.slash",
+                tone: .neutral,
+                title: "Phone Not Connected",
+                message: "Connect your Android phone with a USB cable, unlock it, and choose File Transfer.",
+                actionTitle: "Check Again",
+                action: { Task { await viewModel.connectToDeviceIfAvailable() } }
+            )
         } else if case .lockedOrStorageUnavailable(let msg) = viewModel.connectionStatus {
             PaneNoticeView(
                 icon: "lock.iphone",
@@ -1491,31 +1525,71 @@ private struct RemoteAndroidPane: View {
     }
 
     @ViewBuilder
-    private func wifiTargetPaneView(pairId: UUID) -> some View {
-        let trustedPeer = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })
+    private func wifiTargetPaneView(pairId: UUID?) -> some View {
+        let trustedPeer = pairId.flatMap { pid in wifiManager.trustedDevices.first(where: { $0.pairId == pid }) }
+        let isServerListening: Bool = {
+            if case .listening = wifiManager.serverState { return true }
+            return false
+        }()
+        let peerReachable = trustedPeer.map { wifiManager.isPeerRecentlyReachable($0.pairId) } ?? false
+
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
             HStack(spacing: DroidBridgeSpacing.sm) {
                 Image(systemName: "wifi")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(palette.primaryAccent)
+                    .foregroundStyle(trustedPeer != nil && isServerListening ? palette.primaryAccent : palette.secondaryText)
                     .frame(width: 36, height: 36)
                     .background(
                         RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
-                            .fill(palette.selectedSurface)
+                            .fill(trustedPeer != nil ? palette.selectedSurface : palette.surface)
                     )
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(trustedPeer?.name ?? "Paired Phone")
-                        .font(.headline)
-                        .foregroundStyle(palette.primaryText)
-                    Text(trustedPeer == nil ? "Phone trust revoked — pair again or switch to USB" : "Ready for encrypted Wi-Fi file transfers")
-                        .font(.callout)
-                        .foregroundStyle(trustedPeer == nil ? palette.warning : palette.secondaryText)
+                    if wifiManager.trustedDevices.count > 1 {
+                        Menu {
+                            ForEach(wifiManager.trustedDevices) { peer in
+                                Button {
+                                    viewModel.selectTransport(.wifi(peer.pairId), byUser: true)
+                                } label: {
+                                    HStack {
+                                        Text(peer.name)
+                                        if peer.pairId == trustedPeer?.pairId {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(trustedPeer?.name ?? "Choose Phone")
+                                    .font(.headline)
+                                    .foregroundStyle(palette.primaryText)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                        }
+                        .menuStyle(.borderlessButton)
+                    } else {
+                        Text(trustedPeer?.name ?? "Wi-Fi Transfer")
+                            .font(.headline)
+                            .foregroundStyle(palette.primaryText)
+                    }
+
+                    Text(
+                        !wifiManager.isEnabled
+                            ? "Wi-Fi transfers are turned off in Settings"
+                            : trustedPeer == nil
+                                ? "Pair a phone to send and receive files wirelessly"
+                                : peerReachable
+                                    ? "Connected on local Wi-Fi"
+                                    : isServerListening
+                                        ? "Ready on Wi-Fi — open DroidBridge on your phone"
+                                        : "Starting Wi-Fi service…"
+                    )
+                    .font(.callout)
+                    .foregroundStyle(trustedPeer == nil || !wifiManager.isEnabled ? palette.warning : palette.secondaryText)
                 }
                 Spacer()
-                Button("Switch to USB") {
-                    viewModel.selectTransport(.usb)
-                }
-                .buttonStyle(DroidBridgeSecondaryButtonStyle())
             }
             .padding(DroidBridgeSpacing.md)
             .background(
@@ -1523,7 +1597,49 @@ private struct RemoteAndroidPane: View {
                     .fill(palette.elevatedSurface)
             )
 
-            if !wifiManager.activeWiFiTransfers.isEmpty {
+            if let outcome = wifiManager.recentWiFiOutcome, wifiManager.activeWiFiTransfers.isEmpty {
+                HStack(alignment: .top, spacing: DroidBridgeSpacing.sm) {
+                    Image(systemName: outcome.isError ? "exclamationmark.triangle.fill" : (outcome.state == .completed ? "checkmark.circle.fill" : "info.circle.fill"))
+                        .foregroundStyle(outcome.isError ? palette.error : (outcome.state == .completed ? palette.success : palette.warning))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(outcome.title)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(palette.primaryText)
+                        Text(outcome.message)
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button {
+                        wifiManager.dismissRecentWiFiOutcome()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .accessibilityLabel("Dismiss transfer notice")
+                }
+                .padding(DroidBridgeSpacing.sm)
+                .background(
+                    RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                        .fill(palette.elevatedSurface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                                .stroke(outcome.isError ? palette.error.opacity(0.5) : palette.border, lineWidth: 1)
+                        )
+                )
+            }
+
+            if trustedPeer == nil {
+                PaneNoticeView(
+                    icon: "qrcode.viewfinder",
+                    tone: .neutral,
+                    title: "No Phone Paired for Wi-Fi",
+                    message: "Pair your Android phone once over Wi-Fi to send and receive files without a cable.",
+                    actionTitle: "Pair Phone…",
+                    action: { showingPairingFromPane = true }
+                )
+            } else if !wifiManager.activeWiFiTransfers.isEmpty {
                 VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
                     Text("ACTIVE WI-FI TRANSFERS")
                         .font(.caption2.weight(.semibold))
@@ -1531,7 +1647,7 @@ private struct RemoteAndroidPane: View {
                     ForEach(wifiManager.activeWiFiTransfers) { item in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("\(item.direction == .macToPhone ? "Sending" : "Receiving"): \(item.currentFileName)")
+                                Text("\(item.direction == .macToPhone ? "Send" : "Receive"): \(item.currentFileName)")
                                     .font(.callout.weight(.medium))
                                     .foregroundStyle(palette.primaryText)
                                     .lineLimit(1)
@@ -1542,28 +1658,50 @@ private struct RemoteAndroidPane: View {
                                 }
                                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
                             }
-                            DroidBridgeLinearProgressView(fractionCompleted: item.fractionCompleted)
-                            HStack {
-                                let done = ByteCountFormatter.string(fromByteCount: item.bytesTransferred, countStyle: .file)
-                                let total = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
-                                Text("\(done) / \(total)")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.secondaryText)
-                                    .monospacedDigit()
-                                if item.totalFileCount > 1 {
-                                    Text("• \(item.completedFileCount)/\(item.totalFileCount) files")
+
+                            if item.state == .pending {
+                                HStack(spacing: DroidBridgeSpacing.xs) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Waiting for \(item.peerName) to accept…")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(palette.warning)
+                                    Spacer()
+                                    Text(ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))
                                         .font(.caption)
                                         .foregroundStyle(palette.secondaryText)
+                                        .monospacedDigit()
                                 }
-                                if item.mebibytesPerSecond > 0.01 {
-                                    Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
+                                if wifiManager.isWaitingForPhoneToCheckOffers(for: item) {
+                                    Text("Keep DroidBridge open on \(item.peerName) on the same Wi-Fi network. If your phone app does not yet support wireless file transfers, check for an update or switch to USB.")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.tertiaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            } else {
+                                DroidBridgeLinearProgressView(fractionCompleted: item.fractionCompleted)
+                                HStack {
+                                    let done = ByteCountFormatter.string(fromByteCount: item.bytesTransferred, countStyle: .file)
+                                    let total = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
+                                    Text("\(done) / \(total)")
                                         .font(.caption)
                                         .foregroundStyle(palette.secondaryText)
+                                        .monospacedDigit()
+                                    if item.totalFileCount > 1 {
+                                        Text("• \(item.completedFileCount)/\(item.totalFileCount) files")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                    if item.mebibytesPerSecond > 0.01 {
+                                        Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
+                                            .font(.caption)
+                                            .foregroundStyle(palette.secondaryText)
+                                    }
+                                    Spacer()
+                                    Text("Transferring")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.primaryAccent)
                                 }
-                                Spacer()
-                                Text(item.state == .pending ? "Waiting on phone…" : "Transferring")
-                                    .font(.caption)
-                                    .foregroundStyle(item.state == .pending ? palette.warning : palette.primaryAccent)
                             }
                         }
                         .padding(DroidBridgeSpacing.sm)
@@ -1581,11 +1719,11 @@ private struct RemoteAndroidPane: View {
                     Text("Send Mac Files Over Wi-Fi")
                         .font(.headline)
                         .foregroundStyle(palette.primaryText)
-                    Text("Select one or more files or folders on your Mac and click Send Files. Files sent from your phone will prompt for a Mac folder automatically.")
+                    Text("Select files or folders on the Mac side and click Send Files. When \(trustedPeer?.name ?? "your phone") sends files to this Mac, you will be asked where to save them.")
                         .font(.callout)
                         .foregroundStyle(palette.secondaryText)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 340)
+                        .frame(maxWidth: 360)
 
                     if viewModel.canUpload {
                         Button("Send \(viewModel.selectedLocalItems.count == 1 ? "Selected File" : "\(viewModel.selectedLocalItems.count) Items") via Wi-Fi") {
@@ -2679,17 +2817,31 @@ private struct TransferFooterBar: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: DroidBridgeSpacing.xs)
-                        Text(wifiActive.state == .pending ? "Waiting on Phone" : "Transferring")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(wifiActive.state == .pending ? palette.warning : palette.primaryAccent)
-                        let done = ByteCountFormatter.string(fromByteCount: wifiActive.bytesTransferred, countStyle: .file)
-                        let total = ByteCountFormatter.string(fromByteCount: wifiActive.totalBytes, countStyle: .file)
-                        Text(wifiActive.mebibytesPerSecond > 0.01 ? String(format: "%@ / %@ • %.2f MiB/s", done, total, wifiActive.mebibytesPerSecond) : "\(done) / \(total)")
-                            .font(.caption)
-                            .foregroundStyle(palette.secondaryText)
-                            .monospacedDigit()
+                        if wifiActive.state == .pending {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Waiting for phone")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.warning)
+                            Text(ByteCountFormatter.string(fromByteCount: wifiActive.totalBytes, countStyle: .file))
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                                .monospacedDigit()
+                        } else {
+                            Text("Transferring")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.primaryAccent)
+                            let done = ByteCountFormatter.string(fromByteCount: wifiActive.bytesTransferred, countStyle: .file)
+                            let total = ByteCountFormatter.string(fromByteCount: wifiActive.totalBytes, countStyle: .file)
+                            Text(wifiActive.mebibytesPerSecond > 0.01 ? String(format: "%@ / %@ • %.2f MiB/s", done, total, wifiActive.mebibytesPerSecond) : "\(done) / \(total)")
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                                .monospacedDigit()
+                        }
                     }
-                    DroidBridgeLinearProgressView(fractionCompleted: wifiActive.fractionCompleted)
+                    if wifiActive.state != .pending {
+                        DroidBridgeLinearProgressView(fractionCompleted: wifiActive.fractionCompleted)
+                    }
                 }
             } else if let notice = viewModel.lastCompletedNotice {
                 Image(systemName: isFailurePhase ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
