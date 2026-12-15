@@ -558,7 +558,7 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 isRoot: parsedParent == nil,
                 swiftStorageID: storageID
             )
-            if existing.contains(where: { $0.name == name }) {
+            if existing.contains(where: { CollisionResolver.namesEqual($0.name, name) }) {
                 throw TransferError.destinationAlreadyExists(name)
             }
 
@@ -612,7 +612,7 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 isRoot: parentParsed == nil,
                 swiftStorageID: current.storageID
             )
-            if siblings.contains(where: { $0.name == newName && $0.id != itemID }) {
+            if siblings.contains(where: { CollisionResolver.namesEqual($0.name, newName) && $0.id != itemID }) {
                 throw TransferError.destinationAlreadyExists(newName)
             }
 
@@ -910,7 +910,7 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
             )
 
             var finalRemoteName = desiredName
-            if let collision = existing.first(where: { $0.name == desiredName }) {
+            if let collision = existing.first(where: { CollisionResolver.namesEqual($0.name, desiredName) }) {
                 switch collisionPolicy {
                 case .fail:
                     throw TransferError.destinationAlreadyExists(desiredName)
@@ -919,7 +919,8 @@ public final class USBMTPDeviceSession: DeviceSession, @unchecked Sendable {
                 case .rename:
                     finalRemoteName = CollisionResolver.uniqueName(
                         baseName: desiredName,
-                        existingNames: Set(existing.map(\.name))
+                        existingNames: Set(existing.map(\.name)),
+                        isDirectory: false
                     )
                 case .overwrite:
                     if collision.isDirectory {

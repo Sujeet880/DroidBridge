@@ -126,7 +126,10 @@ public final class TempPreviewStore: @unchecked Sendable {
     public func existingPreparedFile(for item: RemoteItem, sessionToken: UUID) -> URL? {
         let url = destinationURL(for: item, sessionToken: sessionToken)
         return lock.withLock {
-            guard fileManager.fileExists(atPath: url.path) else { return nil }
+            guard fileManager.fileExists(atPath: url.path),
+                  fileManager.isReadableFile(atPath: url.path) else {
+                return nil
+            }
             let attrs = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             if let mdate = attrs?.contentModificationDate,
                Date().timeIntervalSince(mdate) > maxAgeSeconds {
@@ -257,6 +260,7 @@ public final class QuickLookCoordinator: ObservableObject {
     private var activeCancellation: TransferCancellationToken?
     private var previewOriginPane: FocusedPane?
     private nonisolated(unsafe) var keyMonitor: Any?
+    private nonisolated(unsafe) var panelCloseObserver: NSObjectProtocol?
 
     public var isPanelVisible: Bool {
         let app: NSApplication? = NSApp
@@ -274,11 +278,27 @@ public final class QuickLookCoordinator: ObservableObject {
                 self?.handlePanelClosed()
             }
         }
+        panelCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let closedWindow = notification.object as? NSWindow else { return }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      QLPreviewPanel.sharedPreviewPanelExists(),
+                      closedWindow === QLPreviewPanel.shared() else { return }
+                self.isQuickLookVisible = false
+            }
+        }
     }
 
     deinit {
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
+        }
+        if let panelCloseObserver {
+            NotificationCenter.default.removeObserver(panelCloseObserver)
         }
         activeTask?.cancel()
         activeCancellation?.cancel()
@@ -443,11 +463,9 @@ public final class QuickLookCoordinator: ObservableObject {
 
         activeTask = Task { [weak self] in
             defer {
-                Task { @MainActor [weak self] in
-                    onTransferStateChange?(false)
-                    self?.activeCancellation = nil
-                    self?.activeTask = nil
-                }
+                onTransferStateChange?(false)
+                self?.activeCancellation = nil
+                self?.activeTask = nil
             }
             guard let self else { return }
 
@@ -498,6 +516,7 @@ public final class QuickLookCoordinator: ObservableObject {
         panel.reloadData()
         panel.currentPreviewItemIndex = min(max(0, initialIndex), urls.count - 1)
         panel.makeKeyAndOrderFront(nil)
+        panel.reloadData()
         isQuickLookVisible = true
     }
 

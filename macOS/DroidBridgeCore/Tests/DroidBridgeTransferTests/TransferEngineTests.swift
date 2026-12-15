@@ -443,4 +443,24 @@ struct TransferEngineTests {
         let decoded = try JSONDecoder().decode(RemoteItem.self, from: encoded)
         #expect(decoded == img)
     }
+
+    @Test("CollisionResolver.uniqueName handles numbered suffixes, Unicode, case-insensitivity, dotfiles, and folders")
+    func uniqueNameGenerationEdgeCases() {
+        // Basic Photo.jpg -> Photo (1).jpg -> Photo (2).jpg
+        #expect(CollisionResolver.uniqueName(baseName: "Photo.jpg", existingNames: ["Photo.jpg"]) == "Photo (1).jpg")
+        #expect(CollisionResolver.uniqueName(baseName: "Photo.jpg", existingNames: ["Photo.jpg", "Photo (1).jpg"]) == "Photo (2).jpg")
+
+        // Pre-existing numbered name increments instead of producing Photo (1) (1).jpg
+        #expect(CollisionResolver.uniqueName(baseName: "Photo (1).jpg", existingNames: ["Photo (1).jpg", "Photo (2).jpg"]) == "Photo (3).jpg")
+
+        // Case-insensitive collision detection while preserving incoming casing & extension
+        #expect(CollisionResolver.uniqueName(baseName: "Photo.JPG", existingNames: ["photo.jpg"]) == "Photo (1).JPG")
+
+        // Unicode filename with extension
+        #expect(CollisionResolver.uniqueName(baseName: "नमस्ते_🚀.png", existingNames: ["नमस्ते_🚀.png"]) == "नमस्ते_🚀 (1).png")
+
+        // Hidden dotfile and dotted directory
+        #expect(CollisionResolver.uniqueName(baseName: ".gitignore", existingNames: [".gitignore"]) == ".gitignore (1)")
+        #expect(CollisionResolver.uniqueName(baseName: "Archive.v1", existingNames: ["archive.v1"], isDirectory: true) == "Archive.v1 (1)")
+    }
 }

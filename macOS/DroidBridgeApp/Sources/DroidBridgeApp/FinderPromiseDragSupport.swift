@@ -322,6 +322,9 @@ public struct RemotePromiseInteractionOverlay: NSViewRepresentable {
         }
 
         public override func mouseDown(with downEvent: NSEvent) {
+            if let win = window, win.firstResponder is NSText {
+                win.makeFirstResponder(nil)
+            }
             let downPoint = convert(downEvent.locationInWindow, from: nil)
             guard let window else {
                 if downEvent.clickCount >= 2 {

@@ -104,11 +104,11 @@ public struct ContentView: View {
         .onAppear {
             quickLook.installKeyboardMonitor(
                 onSpacePressed: {
-                    guard viewModel.activeFileDialog == nil else { return }
+                    guard viewModel.activeFileDialog == nil, viewModel.pendingConflictPrompt == nil else { return }
                     viewModel.previewFocusedSelection()
                 },
                 onReturnPressed: {
-                    guard viewModel.activeFileDialog == nil, !quickLook.isPanelVisible else { return }
+                    guard viewModel.activeFileDialog == nil, viewModel.pendingConflictPrompt == nil, !quickLook.isPanelVisible else { return }
                     viewModel.promptRenameSelected()
                 }
             )
@@ -137,6 +137,13 @@ public struct ContentView: View {
             FileDialogSheetHost(dialog: dialog, viewModel: viewModel)
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .sheet(item: $viewModel.pendingConflictPrompt) { conflict in
+            TransferConflictDialog(conflict: conflict) { action, applyToAll in
+                viewModel.resolveActiveConflict(action: action, applyToAll: applyToAll)
+            }
+            .environment(\.dbPalette, palette)
+            .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
         .alert(
             "Move to Trash?",
@@ -324,25 +331,52 @@ private struct TopActionHeader: View {
                 .help("Quick Look selected file (Space)")
                 .accessibilityLabel("Quick Look Preview")
 
-                Button {
-                    Task { await viewModel.uploadSelectedLocalItems() }
-                } label: {
-                    Label(sendTitle, systemImage: "arrow.right")
-                        .lineLimit(1)
+                let uploadIsPrimary = viewModel.canUpload && (viewModel.focusedPane == .mac || !viewModel.canDownload)
+                let downloadIsPrimary = viewModel.canDownload && (viewModel.focusedPane == .android || !viewModel.canUpload)
+
+                Group {
+                    if uploadIsPrimary {
+                        Button {
+                            Task { await viewModel.uploadSelectedLocalItems() }
+                        } label: {
+                            Label(sendTitle, systemImage: "arrow.right")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(DroidBridgePrimaryButtonStyle())
+                    } else {
+                        Button {
+                            Task { await viewModel.uploadSelectedLocalItems() }
+                        } label: {
+                            Label(sendTitle, systemImage: "arrow.right")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    }
                 }
-                .buttonStyle(DroidBridgePrimaryButtonStyle())
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(!viewModel.canUpload)
                 .help("Copy selected Mac files or folders to your phone")
                 .accessibilityLabel(sendTitle)
 
-                Button {
-                    Task { await viewModel.downloadSelectedRemoteItems() }
-                } label: {
-                    Label(receiveTitle, systemImage: "arrow.left")
-                        .lineLimit(1)
+                Group {
+                    if downloadIsPrimary {
+                        Button {
+                            Task { await viewModel.downloadSelectedRemoteItems() }
+                        } label: {
+                            Label(receiveTitle, systemImage: "arrow.left")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(DroidBridgePrimaryButtonStyle())
+                    } else {
+                        Button {
+                            Task { await viewModel.downloadSelectedRemoteItems() }
+                        } label: {
+                            Label(receiveTitle, systemImage: "arrow.left")
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    }
                 }
-                .buttonStyle(DroidBridgeSecondaryButtonStyle())
                 .fixedSize(horizontal: true, vertical: false)
                 .disabled(!viewModel.canDownload)
                 .help("Copy selected phone files or folders to your Mac")
@@ -1001,6 +1035,9 @@ private struct RemoteAndroidPane: View {
                 )
         }
         .background(palette.surface)
+        .onChange(of: viewModel.gridTileSize) { _, _ in
+            viewModel.requestVisibleRemoteThumbnails()
+        }
         .onTapGesture {
             viewModel.focusedPane = .android
         }
@@ -2437,12 +2474,144 @@ private struct TransferFooterBar: View {
             return palette.success
         case .transferring:
             return palette.primaryAccent
-        case .cancellationRequested, .cancelling, .recoveryRequired:
+        case .awaitingConflictResolution, .cancellationRequested, .cancelling, .recoveryRequired:
             return palette.warning
         case .cancelled, .disconnected:
             return palette.secondaryText
         case .failed:
             return palette.error
+        }
+    }
+}
+
+private struct TransferConflictDialog: View {
+    let conflict: TransferConflictInfo
+    let onResolve: (TransferConflictAction, Bool) -> Void
+    @Environment(\.dbPalette) private var palette
+    @State private var applyToAll = false
+
+    private var itemKindWord: String {
+        conflict.isDirectory ? "folder" : "file"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
+            HStack(spacing: DroidBridgeSpacing.sm) {
+                Image(systemName: conflict.isDirectory ? "folder.badge.questionmark" : "doc.on.doc")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(palette.warning)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Duplicate \(itemKindWord.capitalized) in Destination")
+                        .font(.headline)
+                        .foregroundStyle(palette.primaryText)
+                    Text("\(conflict.directionLabel) • \"\(conflict.destinationFolderName)\"")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+
+            Text("\"\(conflict.incomingName)\" already exists in \"\(conflict.destinationFolderName)\". Choose how to handle this \(itemKindWord) without overwriting the existing copy.")
+                .font(.callout)
+                .foregroundStyle(palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: DroidBridgeSpacing.xs) {
+                conflictDetailRow(
+                    label: "Existing",
+                    name: conflict.existingName,
+                    size: conflict.existingSize,
+                    modifiedAt: conflict.existingModifiedAt
+                )
+                Divider()
+                    .background(palette.border)
+                conflictDetailRow(
+                    label: "Incoming",
+                    name: conflict.incomingName,
+                    size: conflict.incomingSize,
+                    modifiedAt: conflict.incomingModifiedAt
+                )
+            }
+            .padding(DroidBridgeSpacing.sm)
+            .background(
+                RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
+                    .fill(palette.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
+                            .stroke(palette.border, lineWidth: 1)
+                    )
+            )
+
+            if conflict.remainingQueuedCount > 0 {
+                Toggle("Apply to all remaining conflicts in this batch (\(conflict.remainingQueuedCount) remaining)", isOn: $applyToAll)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+                    .foregroundStyle(palette.primaryText)
+            } else {
+                Toggle("Apply to all remaining conflicts in this batch", isOn: $applyToAll)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+                    .foregroundStyle(palette.primaryText)
+            }
+
+            HStack(spacing: DroidBridgeSpacing.xs) {
+                Button("Cancel", role: .cancel) {
+                    onResolve(.cancel, false)
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .keyboardShortcut(.escape, modifiers: [])
+
+                Spacer()
+
+                Button("Skip") {
+                    onResolve(.skip, applyToAll)
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+
+                Button("Keep Both") {
+                    onResolve(.keepBoth, applyToAll)
+                }
+                .buttonStyle(DroidBridgePrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(DroidBridgeSpacing.lg)
+        .frame(width: 450)
+        .background(palette.background)
+        .interactiveDismissDisabled()
+    }
+
+    @ViewBuilder
+    private func conflictDetailRow(label: String, name: String, size: UInt64?, modifiedAt: Date?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: DroidBridgeSpacing.sm) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 58, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                HStack(spacing: 6) {
+                    if let size {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
+                            .monospacedDigit()
+                    } else if conflict.isDirectory {
+                        Text("Folder")
+                    }
+                    if let modifiedAt {
+                        Text("•")
+                        Text(modifiedAt.formatted(date: .abbreviated, time: .shortened))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(palette.secondaryText)
+            }
+            Spacer()
         }
     }
 }

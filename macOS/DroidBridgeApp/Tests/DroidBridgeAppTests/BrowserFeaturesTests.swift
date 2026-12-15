@@ -151,14 +151,30 @@ private final class ThumbnailStubSession: DeviceSession, @unchecked Sendable {
             throw TransferError.ioFailure(code: 5, message: "Partial cable glitch")
         }
         return try lock.withLock {
-            if collisionPolicy == .fail && items.contains(where: { $0.parentID == parent && $0.name == name }) {
-                throw TransferError.destinationAlreadyExists(name)
+            let existingNames = Set(items.filter { $0.parentID == parent }.map(\.name))
+            let finalName: String
+            switch collisionPolicy {
+            case .fail:
+                if existingNames.contains(where: { CollisionResolver.namesEqual($0, name) }) {
+                    throw TransferError.destinationAlreadyExists(name)
+                }
+                finalName = name
+            case .skip:
+                if let existing = items.first(where: { $0.parentID == parent && CollisionResolver.namesEqual($0.name, name) }) {
+                    return existing
+                }
+                finalName = name
+            case .overwrite:
+                items.removeAll { $0.parentID == parent && CollisionResolver.namesEqual($0.name, name) }
+                finalName = name
+            case .rename:
+                finalName = CollisionResolver.uniqueName(baseName: name, existingNames: existingNames, isDirectory: false)
             }
             let created = RemoteItem(
                 id: RemoteItemID("up:\(UUID().uuidString)"),
                 storageID: storageID,
                 parentID: parent,
-                name: name,
+                name: finalName,
                 isDirectory: false,
                 size: UInt64(data.count),
                 mediaKind: .other
@@ -471,8 +487,10 @@ struct BrowserFeaturesTests {
         // Source files preserved (copy, never move)
         #expect(FileManager.default.fileExists(atPath: localA.path))
 
-        // Mac -> Mac collision fails safely without overwriting
+        // Mac -> Mac collision cancels/fails safely without overwriting when user cancels conflict
+        vm.conflictResolutionOverride = { _ in TransferConflictResolution(action: .cancel) }
         #expect(await vm.paste(into: .mac) == false)
+        vm.conflictResolutionOverride = nil
 
         // 2. Paste copied local files -> Android (Mac -> Android)
         #expect(await vm.paste(into: .android) == true)
@@ -525,10 +543,14 @@ struct BrowserFeaturesTests {
 
         // Enqueue Batch 1 (f1) and immediately queue Batch 2 (f2, f3) while Batch 1 runs
         let t1 = Task { await vm.handleLocalDropToRemote(rawURLs: [f1], deduplicate: false) }
-        try await Task.sleep(nanoseconds: 25_000_000)
-        #expect(vm.canUpload || !queue.isTransferringOrQueued == false)
+        for _ in 0..<50 where !queue.isTransferringOrQueued {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(queue.isTransferringOrQueued)
         let t2 = Task { await vm.handleLocalDropToRemote(rawURLs: [f2, f3], deduplicate: false) }
-        try await Task.sleep(nanoseconds: 25_000_000)
+        for _ in 0..<50 where queue.pendingItems.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         #expect(queue.pendingItems.count == 2)
 
         // Cancel only the last queued item (f3) while q1 finishes and q2 still succeeds
@@ -593,11 +615,21 @@ struct BrowserFeaturesTests {
         #expect(partialEntry.canRetrySafely == false)
         #expect(queue.canRetry(historyEntryID: partialEntry.id, activeDeviceID: session.deviceInfo.id, isSessionReady: true) == false)
 
-        // 2. Collision failure on download can retry safely ONLY after existing file is removed (never overwrites)
+        // 2. Collision failure on download (when no interactive conflict prompt overrides) can retry safely ONLY after existing file is removed (never overwrites)
         let collidingTarget = outDir.appendingPathComponent("doc.txt")
         try Data("DO_NOT_OVERWRITE".utf8).write(to: collidingTarget)
-        vm.selectedRemoteItemID = remoteDoc.id
-        await vm.downloadSelectedRemoteItems()
+        _ = await queue.enqueueDownloads(
+            items: [remoteDoc],
+            localDestinationDir: outDir,
+            deviceID: session.deviceInfo.id,
+            deviceName: session.deviceInfo.friendlyName,
+            sessionProvider: { session },
+            onItemProgress: { _, _, _, _ in },
+            onItemCompleted: { _ in },
+            onTransferFailure: { _, _, _, _ in },
+            onQueueIdle: { _ in },
+            onResolveConflict: nil
+        )
         let failDownloadEntry = try #require(queue.history.first)
         #expect(failDownloadEntry.canRetrySafely == true)
         #expect(try Data(contentsOf: collidingTarget) == Data("DO_NOT_OVERWRITE".utf8))
@@ -903,6 +935,153 @@ struct BrowserFeaturesTests {
         #expect(delegate.maxObservedInFlight == 1)
         #expect(try String(contentsOf: url1, encoding: .utf8) == "payload-one.txt")
         #expect(try String(contentsOf: url2, encoding: .utf8) == "payload-two.txt")
+    }
+
+    @Test("M3-A2 Remote thumbnail prefetch uses gridTileSize pixelDimension so remoteThumbnailImage matches Small/Medium/Large cache keys")
+    @MainActor
+    func remotePrefetchMatchesGridTilePixelDimension() async throws {
+        let suiteName = "com.droidbridge.macos.m3a2.thumb.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M3A2_Thumb_\(UUID().uuidString)", isDirectory: true)
+        let cacheDir = rawRoot.appendingPathComponent("Thumbs", isDirectory: true)
+        try FileManager.default.createDirectory(at: rawRoot, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: rawRoot)
+        }
+
+        let session = ThumbnailStubSession()
+        let photo = RemoteItem(id: RemoteItemID("rPhoto"), storageID: StorageID("s1"), parentID: nil, name: "Sunset.png", isDirectory: false, size: 120, mediaKind: .image)
+        session.items = [photo]
+        session.thumbnailPayloadByID[photo.id] = makeSolidPNGData(width: 64, height: 64, color: .systemGreen)
+
+        let thumbSvc = ThumbnailService(cache: BoundedThumbnailCache(diskDirectory: cacheDir), tempDirectory: rawRoot.appendingPathComponent("Tmp"))
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: rawRoot.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            userDefaults: defaults,
+            thumbnailService: thumbSvc
+        )
+        vm.setGridTileSize(100) // Small = 200 px (previously mismatched prefetch's hardcoded 256 px)
+        await vm.startup()
+
+        vm.requestRemoteThumbnail(for: photo, atVisibleIndex: 0)
+        for _ in 0..<50 where vm.remoteThumbnailImage(for: photo) == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let img = try #require(vm.remoteThumbnailImage(for: photo))
+        #expect(img.size.width > 0)
+        #expect(session.thumbnailFetchCount == 1)
+    }
+
+    @Test("M3-A2 Centralized conflict resolution supports Keep Both, Skip, Cancel, Apply-to-all batch scoping, folder Keep Both, Mac->Mac paste, and live cancellation")
+    @MainActor
+    func centralizedConflictResolutionAcrossAllDirections() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M3A2_Conflict_\(UUID().uuidString)", isDirectory: true)
+        let localDir = rawRoot.appendingPathComponent("MacPane", isDirectory: true)
+        let srcDir = rawRoot.appendingPathComponent("Incoming", isDirectory: true)
+        let srcFolder = srcDir.appendingPathComponent("Trip", isDirectory: true)
+        let historyFile = rawRoot.appendingPathComponent("history.json")
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: srcFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let existingLocalPhoto = localDir.appendingPathComponent("Photo.jpg")
+        try Data("existing-local-bytes".utf8).write(to: existingLocalPhoto)
+        let existingLocalFolder = localDir.appendingPathComponent("Trip", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingLocalFolder, withIntermediateDirectories: true)
+        try Data("keep-existing-folder-file".utf8).write(to: existingLocalFolder.appendingPathComponent("old.txt"))
+
+        let incomingFile1 = srcDir.appendingPathComponent("Photo.jpg")
+        let incomingFile2 = srcDir.appendingPathComponent("Notes.txt")
+        try Data("incoming-photo-bytes".utf8).write(to: incomingFile1)
+        try Data("incoming-notes-bytes".utf8).write(to: incomingFile2)
+        try Data("incoming-trip-file".utf8).write(to: srcFolder.appendingPathComponent("day1.txt"))
+
+        let session = ThumbnailStubSession()
+        let rPhoto = RemoteItem(id: RemoteItemID("rPhoto"), storageID: StorageID("s1"), parentID: nil, name: "Photo.jpg", isDirectory: false, size: 19, mediaKind: .image)
+        let rNotes = RemoteItem(id: RemoteItemID("rNotes"), storageID: StorageID("s1"), parentID: nil, name: "Notes.txt", isDirectory: false, size: 19, mediaKind: .document)
+        let rTrip = RemoteItem(id: RemoteItemID("rTrip"), storageID: StorageID("s1"), parentID: nil, name: "Trip", isDirectory: true, size: 0, mediaKind: .folder)
+        let rTripChild = RemoteItem(id: RemoteItemID("rTripChild"), storageID: StorageID("s1"), parentID: rTrip.id, name: "remote_day.txt", isDirectory: false, size: 10, mediaKind: .document)
+        session.items = [rPhoto, rNotes, rTrip, rTripChild]
+        session.downloadPayloadByID[rPhoto.id] = Data("remote-photo-v2".utf8)
+        session.downloadPayloadByID[rNotes.id] = Data("remote-notes-v2".utf8)
+        session.downloadPayloadByID[rTripChild.id] = Data("remote-day-v2".utf8)
+
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: historyFile))
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: localDir.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            transferQueue: queue
+        )
+        await vm.startup()
+
+        // 1) Android -> Mac multi-item Keep Both with Apply-to-all across file + folder
+        try Data("existing-notes".utf8).write(to: localDir.appendingPathComponent("Notes.txt"))
+        var promptCount = 0
+        vm.conflictResolutionOverride = { conflict in
+            promptCount += 1
+            #expect(conflict.existingName == "Photo.jpg")
+            #expect(conflict.existingSize == 20)
+            #expect(conflict.incomingSize == 19)
+            return TransferConflictResolution(action: .keepBoth, applyToRemainingInBatch: true)
+        }
+        await vm.handleRemoteDropToLocal(
+            payload: RemoteDragBatchPayload(sessionToken: try #require(vm.activeSessionToken), deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [rPhoto.id, rNotes.id, rTrip.id]),
+            targetFolderURL: localDir,
+            deduplicate: false
+        )
+        #expect(promptCount == 1)
+        #expect(try Data(contentsOf: existingLocalPhoto) == Data("existing-local-bytes".utf8))
+        #expect(try Data(contentsOf: localDir.appendingPathComponent("Photo (1).jpg")) == Data("remote-photo-v2".utf8))
+        #expect(try Data(contentsOf: localDir.appendingPathComponent("Notes (1).txt")) == Data("remote-notes-v2".utf8))
+        // Folder Keep Both creates Trip (1) without merging into existing Trip
+        #expect(FileManager.default.fileExists(atPath: existingLocalFolder.appendingPathComponent("old.txt").path))
+        #expect(FileManager.default.fileExists(atPath: localDir.appendingPathComponent("Trip (1)/remote_day.txt").path))
+
+        // 2) Next unrelated batch MUST prompt again (Apply-to-all must never leak across batches) -> Skip
+        var secondBatchPrompted = false
+        vm.conflictResolutionOverride = { _ in
+            secondBatchPrompted = true
+            return TransferConflictResolution(action: .skip, applyToRemainingInBatch: false)
+        }
+        await vm.handleRemoteDropToLocal(
+            payload: RemoteDragBatchPayload(sessionToken: try #require(vm.activeSessionToken), deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [rPhoto.id]),
+            targetFolderURL: localDir,
+            deduplicate: false
+        )
+        #expect(secondBatchPrompted == true)
+        #expect(!FileManager.default.fileExists(atPath: localDir.appendingPathComponent("Photo (2).jpg").path))
+        #expect(queue.history.first?.outcome == .skipped)
+
+        // 3) Mac -> Android Keep Both increments cleanly (Photo.jpg -> Photo (1).jpg)
+        vm.conflictResolutionOverride = { _ in TransferConflictResolution(action: .keepBoth) }
+        await vm.handleLocalDropToRemote(rawURLs: [incomingFile1], targetFolder: nil, deduplicate: false)
+        #expect(session.items.contains(where: { $0.name == "Photo (1).jpg" }))
+
+        // 4) Mac -> Mac clipboard Keep Both
+        vm.copyLocalItems([LocalFileItem(url: existingLocalPhoto, name: "Photo.jpg", isDirectory: false, size: 20, modifiedAt: nil, contentType: .jpeg)])
+        #expect(await vm.paste(into: .mac, targetLocalDir: localDir) == true)
+        #expect(try Data(contentsOf: localDir.appendingPathComponent("Photo (2).jpg")) == Data("existing-local-bytes".utf8))
+
+        // 5) Live queue cancellation while waiting on interactive conflict dialog unblocks cleanly
+        vm.conflictResolutionOverride = nil
+        let waitingTask = Task {
+            await vm.handleLocalDropToRemote(rawURLs: [incomingFile2, incomingFile1], targetFolder: nil, deduplicate: false)
+        }
+        for _ in 0..<50 where vm.pendingConflictPrompt == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(vm.pendingConflictPrompt?.incomingName == "Notes.txt")
+        #expect(vm.transferPhase == .awaitingConflictResolution)
+        vm.cancelAllTransfers()
+        _ = await waitingTask.value
+        #expect(vm.pendingConflictPrompt == nil)
+        #expect(vm.transferPhase == .cancelled)
     }
 }
 

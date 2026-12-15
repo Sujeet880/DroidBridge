@@ -1,13 +1,13 @@
 # DroidBridge macOS — M3-B: Standalone USB Application & DMG Release Validation
 
-- **Milestone:** M3-B (Standalone USB Application & DMG Release)
+- **Milestone:** M3-B / Prompt 13A (Standalone USB Application & `1.0.1` Patch Release Validation)
 - **Branch:** `dev/macos`
-- **Base Commit:** `430bae5`
-- **Proposed Application Version:** `1.0.0` (Build `1`, macOS USB Edition)
+- **Base Commit:** `0573ca8` (Prompt 13A continuation on `M3-B`)
+- **Application Version:** `1.0.1` (Build `2`, macOS USB Edition; `1.0.0` DMG retained as fallback)
 - **Bundle Identifier:** `com.droidbridge.macos`
 - **Supported Platform:** Apple silicon (`arm64`), **macOS 26.0+** (`LSMinimumSystemVersion=26.0`, determined from `vtool -show-build` `minos 26.0` on bundled `libmtp 1.1.23` and `libusb 1.0.30`; executable compiled for `14.0`)
 - **Physical Test Device:** Infinix GT 20 Pro (`Infinix X6871`, MTP mode, USB debugging disabled)
-- **Personal USB Release Readiness:** **NOT READY** (All `12/12` dev-build manual GUI checks, `10/10` Core + `24/24` App tests, physical `mtp-probe-cli validate-all` SHA-256 verification, DMG `hdiutil verify` + SHA-256, `/Applications/DroidBridge.app` install, `otool -L` / `LC_RPATH`, strict `codesign --verify`, and live `lsof` runtime library loading passed; interactive GUI spot-check of the installed `/Applications/DroidBridge.app` binary and separate clean-Mac verification remain **NOT TESTED**)
+- **Personal USB Release Readiness:** **NOT READY** (`11/11` Core + `26/26` App automated tests, physical `100/100` MTP thumbnail check, physical `Keep Both` SHA-256 round-trips in both directions, `DroidBridge-1.0.1-arm64-USB.dmg` `hdiutil verify` + SHA-256, `/Applications/DroidBridge.app` user-authorized upgrade, `otool -L` / `LC_RPATH`, strict `codesign --verify`, and live `lsof -p 31346` runtime library loading all **PASS**; user interactive GUI verification of `1.0.1` thumbnails, Quick Look, duplicate conflict dialog in `/Applications/DroidBridge.app` and separate clean-Mac verification remain **NOT TESTED**)
 
 ---
 
@@ -55,30 +55,43 @@
 
 ## 3. DMG Artifact Details (Excluded from Git)
 
-- **Filename:** `DroidBridge-1.0.0-arm64-USB.dmg`
-- **Local Path:** `/Users/dolly/Desktop/Work/DroidBridge/macOS/DroidBridgeApp/build/DroidBridge-1.0.0-arm64-USB.dmg`
-- **Size:** `1,845,617` bytes (`1.8M`)
-- **SHA-256:** `96ece046363f19fe2d8777520fff3bee829816ee7d2e6892fc69cc4068bb1dc8`
-- **DMG Verification (`hdiutil verify`):** `VALID` (`CRC32 $473A9C5F`)
-- **DMG Contents:** `DroidBridge.app`, `Applications -> /Applications`, `Licenses/`, `README_INSTALL.txt`
+- **Filename:** `DroidBridge-1.0.1-arm64-USB.dmg` (fallback `DroidBridge-1.0.0-arm64-USB.dmg` retained)
+- **Local Path:** `/Users/dolly/Desktop/Work/DroidBridge/macOS/DroidBridgeApp/build/DroidBridge-1.0.1-arm64-USB.dmg`
+- **Size:** `2,252,050` bytes (`2.1M`)
+- **SHA-256:** `23189c7ba829a248e2e62c779b2cd854b0ec8888d2bb400845242c6e1aa298c9`
+- **DMG Verification (`hdiutil verify`):** `VALID` (`CRC32 $B9D286BE`)
+- **DMG Contents:** `DroidBridge.app` (`1.0.1` Build `2`), `Applications -> /Applications`, `Licenses/`, `README_INSTALL.txt`
+- **Fallback DMG:** `/Users/dolly/Desktop/Work/DroidBridge/macOS/DroidBridgeApp/build/DroidBridge-1.0.0-arm64-USB.dmg` (`1,845,617` bytes, SHA-256 `96ece046363f19fe2d8777520fff3bee829816ee7d2e6892fc69cc4068bb1dc8`)
 
 ---
 
-## 4. Automated & Installed-App Verification
+## 4. Prompt 13A Installed Regression Fixes & Physical Duplicate SHA-256 Results
+
+- **Confirmed Thumbnail Root Cause & Fix:** `UserDefaults` stored `droidbridge.gridTileSize = 100` (`thumbnailPixelDimension = 200`), whereas `AppViewModel.requestRemoteThumbnail(for:atVisibleIndex:)` omitted `pixelDimension` when calling `ThumbnailService.prefetchWindowRemote(...)`, saving thumbnails under `256` while `remoteThumbnailImage(for:)` queried `200` (`100%` cache miss). Passed `pixelDimension` uniformly, refreshed visible thumbnails on grid tile size changes, and added `NSImage(data:)` fallback.
+- **Quick Look Focus & Presentation Fix:** `OverlayNSView.mouseDown` and `handleLocalRowClick` resign active `NSText` search focus before Spacebar handling; `PreviewService` observes `NSWindow.willCloseNotification`, verifies `isReadableFile`, and reloads `QLPreviewPanel.shared()`.
+- **Centralized Duplicate Filename Conflict Handling:** Added `TransferConflictDialog` (`Keep Both` recommended, `Skip`, `Cancel`, `Apply to all remaining conflicts in this batch`) across Mac↔Android / Mac→Mac queues & clipboard while preserving backend `.fail` overwrite guards and Finder-owned external file promise collision handling.
+- **Physical `Infinix GT 20 Pro` SHA-256 Duplicate Verification (`Keep Both`, isolated temp folder cleaned after check):**
+  - `Mac -> Android`: uploaded two distinct `dup_note.txt` files (`Payload A` SHA-256 `fadad60c247957d3fd258eaea0d36c813fa3788a918268db397e441f9b4abae4`, `Payload B` `1f58fbe3cd284c7390f75be64a64122eaf8aebb1fd298f0e02303f34179593a5`); direct overwrite blocked by `.fail`; resolved `Keep Both` -> `dup_note (1).txt`; re-downloaded both and verified exact SHA-256 match.
+  - `Android -> Mac`: pre-existing `dup_note.txt` (`bccc2e063933a989a233ec5d212e250ae66e20e9dcd7d823e819c3cbf79b6cc8`) preserved untouched; downloaded remote copy saved as `dup_note (1).txt` (`1f58fbe3cd284c7390f75be64a64122eaf8aebb1fd298f0e02303f34179593a5`).
+- **Physical MTP Thumbnails (`mtp-probe-cli test-thumbnails`):** `100/100` hits in `0.672 s`.
+
+---
+
+## 5. Automated & Installed-App Verification (`1.0.1` Build `2`)
 
 | Check | Outcome | Evidence |
 |---|---|---|
-| `DroidBridgeCore` regression suite (`./macOS/DroidBridgeCore/run_tests.sh`) | **PASS** | `10/10` tests in `1` suite (`0.007 s`) |
-| `DroidBridgeApp` regression suite (`./macOS/DroidBridgeApp/run_tests.sh`) | **PASS** | `24/24` tests in `2` suites (`1.258 s`) |
-| Mount DMG & install into `/Applications/DroidBridge.app` | **PASS** | Installed via `ditto`, `Applications` pre-check clean |
-| Installed bundle metadata & icon | **PASS** | `1.0.0` (`1`), `com.droidbridge.macos`, `LSMinimumSystemVersion=26.0`, `32` icon reps |
-| Installed native launch & portable runtime library loading (`lsof -p 24691`) | **PASS** | `/Applications/DroidBridge.app/Contents/MacOS/DroidBridge` (`PID 24691`) loaded `/Applications/DroidBridge.app/Contents/Frameworks/libusb-1.0.0.dylib`, `libmtp.9.dylib`, `AppIcon.icns` (zero Homebrew runtime loads) |
-| Interactive GUI spot-check in installed `/Applications/DroidBridge.app` | **NOT TESTED** | Terminal lacks TCC Screen Recording / Accessibility permissions; awaiting user spot-check in running `/Applications/DroidBridge.app` (`PID 24691`) |
+| `DroidBridgeCore` regression suite (`./macOS/DroidBridgeCore/run_tests.sh`) | **PASS** | `11/11` tests in `1` suite (`0.006 s`) |
+| `DroidBridgeApp` regression suite (`./macOS/DroidBridgeApp/run_tests.sh`) | **PASS** | `26/26` tests in `2` suites (`0.907 s`) |
+| Mount `1.0.1` DMG & upgrade `/Applications/DroidBridge.app` (user authorized) | **PASS** | Upgraded via `ditto`; fallback `1.0.0` DMG retained |
+| Installed bundle metadata, signature & dependencies | **PASS** | `1.0.1` (`2`), `com.droidbridge.macos`, `LSMinimumSystemVersion=26.0`, strict `codesign --verify` valid, `otool -L` clean |
+| Installed native launch & portable runtime library loading (`lsof -p 31346`) | **PASS** | `/Applications/DroidBridge.app/Contents/MacOS/DroidBridge` (`PID 31346`) loaded `/Applications/DroidBridge.app/Contents/Frameworks/libusb-1.0.0.dylib`, `libmtp.9.dylib`, `AppIcon.icns` (zero Homebrew runtime loads) |
+| Interactive GUI verification in installed `/Applications/DroidBridge.app` (`1.0.1`: thumbnails, Quick Look, duplicate dialog) | **NOT TESTED** | Launched `PID 31346` for user verification; awaiting interactive spot-check |
 | Clean-Mac (no Homebrew / no CLT) verification | **NOT TESTED** | Verified via `otool -L` / `otool -l` / `lsof -p` on dev Mac; separate clean-Mac host test not executed |
 
 ---
 
-## 5. Remaining Limitations & Cost
+## 6. Remaining Limitations & Cost
 
 - **Known Functional Limitations Preserved:** `~60 s` MediaTek/libmtp native download cancellation timeout (responsive UI + recovery); external Finder recursive-folder promises remain unsupported (single/multi-file external Finder promises and internal folder drops supported).
 - **Distribution Limitations:** Personal-use ad-hoc signed build (Gatekeeper requires right-click Open / Privacy & Security approval); LGPL-2.1 source-offer compliance required before public distribution; requires macOS `26.0+` on `arm64` due to Homebrew library deployment targets.

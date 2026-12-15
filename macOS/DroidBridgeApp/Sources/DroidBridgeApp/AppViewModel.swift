@@ -49,6 +49,7 @@ public enum ConnectionStatus: Equatable, Sendable {
 
 public enum AppTransferPhase: Equatable, Sendable {
     case ready
+    case awaitingConflictResolution
     case transferring
     case cancellationRequested
     case cancelling
@@ -61,6 +62,8 @@ public enum AppTransferPhase: Equatable, Sendable {
         switch self {
         case .ready:
             return "Completed"
+        case .awaitingConflictResolution:
+            return "Duplicate File"
         case .transferring:
             return "Transferring"
         case .cancellationRequested:
@@ -80,7 +83,7 @@ public enum AppTransferPhase: Equatable, Sendable {
 
     public var isActive: Bool {
         switch self {
-        case .transferring, .cancellationRequested, .cancelling:
+        case .awaitingConflictResolution, .transferring, .cancellationRequested, .cancelling:
             return true
         default:
             return false
@@ -175,6 +178,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     @Published public var activeFileDialog: ActiveFileActionDialog?
     @Published public var fileDialogError: String?
     @Published public private(set) var clipboardRevision: Int = 0
+    @Published public var pendingConflictPrompt: TransferConflictInfo?
 
     public let thumbnailService: ThumbnailService
     public let quickLook: QuickLookCoordinator
@@ -182,6 +186,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     public let transferQueue: TransferQueueCoordinator
     public lazy var finderPromiseCoordinator: RemoteFinderPromiseCoordinator = RemoteFinderPromiseCoordinator(handler: self)
     public private(set) var activeSessionToken: UUID?
+    public var conflictResolutionOverride: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)?
 
     private let engine: any TransferEngine
     private let userDefaults: UserDefaults
@@ -189,6 +194,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     private let dropDeduplicator = DropDeduplicator()
     private var activeSession: (any DeviceSession)?
     private var activeCancellationToken: TransferCancellationToken?
+    private var conflictContinuation: CheckedContinuation<TransferConflictResolution, Never>?
     private var usbMonitor: USBDeviceMonitor?
     private var isConnectingOrRecovering = false
     private var localNavigationGeneration: UInt64 = 0
@@ -544,6 +550,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public func handleLocalRowClick(_ item: LocalFileItem, commandPressed: Bool, shiftPressed: Bool) {
+        if let win = NSApp?.keyWindow, win.firstResponder is NSText {
+            win.makeFirstResponder(nil)
+        }
         focusedPane = .mac
         localSelection.handleClick(
             on: item.id,
@@ -609,11 +618,28 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             thumbnailService.prefetchWindowRemote(
                 around: visibleIndex,
                 in: displayedRemoteItems,
+                pixelDimension: thumbnailPixelDimension,
                 session: session,
                 sessionToken: token,
                 currentSessionTokenProvider: { [weak self] in self?.activeSessionToken }
             )
         } else {
+            thumbnailService.requestRemoteThumbnail(
+                for: item,
+                session: session,
+                sessionToken: token,
+                currentSessionTokenProvider: { [weak self] in self?.activeSessionToken },
+                pixelDimension: thumbnailPixelDimension
+            )
+        }
+    }
+
+    public func requestVisibleRemoteThumbnails() {
+        guard connectionStatus.isReady,
+              !transferPhase.isActive,
+              let session = activeSession,
+              let token = activeSessionToken else { return }
+        for item in displayedRemoteItems.prefix(24) where !item.isDirectory {
             thumbnailService.requestRemoteThumbnail(
                 for: item,
                 session: session,
@@ -1224,22 +1250,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         switch (pane, content) {
         case (.mac, .local(let urls)):
             let destinationDir = (targetLocalDir ?? localDirectory).standardizedFileURL.resolvingSymlinksInPath()
-            do {
-                let copied = try await LocalBrowserService.copyItems(urls, toDirectory: destinationDir, collisionPolicy: .fail)
-                await refreshLocal()
-                if let first = copied.first, destinationDir == localDirectory {
-                    localSelection.selectSingle(first)
-                }
-                lastCompletedNotice = copied.count == 1
-                    ? "Pasted \"\(copied[0].lastPathComponent)\" into \(destinationDir.lastPathComponent)"
-                    : "Pasted \(copied.count) items into \(destinationDir.lastPathComponent)"
-                return true
-            } catch {
-                let friendly = UserFacingErrorMapper.message(for: error)
-                transferPhase = .failed(friendly)
-                lastCompletedNotice = friendly
-                return false
-            }
+            return await pasteLocalItemsWithConflictResolution(urls, toDirectory: destinationDir)
 
         case (.mac, .remote(let payload)):
             return await handleRemoteDropToLocal(
@@ -1642,10 +1653,14 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                     self.transferPhase = .ready
                     self.transferPresentation = nil
                     self.lastCompletedNotice = finalNotice
-                } else if self.transferPhase == .transferring {
+                } else if self.transferPhase == .transferring || self.transferPhase == .awaitingConflictResolution {
                     self.transferPhase = .ready
                     self.transferPresentation = nil
                 }
+            },
+            onResolveConflict: { [weak self] conflict in
+                guard let self else { return TransferConflictResolution(action: .cancel) }
+                return await self.promptConflictResolution(conflict)
             }
         )
     }
@@ -1707,15 +1722,23 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                     self.transferPhase = .ready
                     self.transferPresentation = nil
                     self.lastCompletedNotice = finalNotice
-                } else if self.transferPhase == .transferring {
+                } else if self.transferPhase == .transferring || self.transferPhase == .awaitingConflictResolution {
                     self.transferPhase = .ready
                     self.transferPresentation = nil
                 }
+            },
+            onResolveConflict: { [weak self] conflict in
+                guard let self else { return TransferConflictResolution(action: .cancel) }
+                return await self.promptConflictResolution(conflict)
             }
         )
     }
 
     public func cancelActiveTransfer() {
+        if pendingConflictPrompt != nil {
+            resolveActiveConflict(action: .cancel, applyToAll: false)
+            return
+        }
         guard transferPhase == .transferring else { return }
         transferPhase = .cancellationRequested
         if let current = transferPresentation {
@@ -1748,6 +1771,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public func cancelAllTransfers() {
+        if pendingConflictPrompt != nil {
+            resolveActiveConflict(action: .cancel, applyToAll: false)
+        }
         if transferPhase == .transferring {
             transferPhase = .cancellationRequested
         }
@@ -1796,7 +1822,14 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                     self.transferPhase = .ready
                     self.transferPresentation = nil
                     self.lastCompletedNotice = finalNotice
+                } else if self.transferPhase == .transferring || self.transferPhase == .awaitingConflictResolution {
+                    self.transferPhase = .ready
+                    self.transferPresentation = nil
                 }
+            },
+            onResolveConflict: { [weak self] conflict in
+                guard let self else { return TransferConflictResolution(action: .cancel) }
+                return await self.promptConflictResolution(conflict)
             }
         )
     }
@@ -1934,6 +1967,125 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         }
     }
 
+    public func resolveActiveConflict(action: TransferConflictAction, applyToAll: Bool = false) {
+        pendingConflictPrompt = nil
+        if let continuation = conflictContinuation {
+            conflictContinuation = nil
+            continuation.resume(returning: TransferConflictResolution(action: action, applyToRemainingInBatch: applyToAll))
+        }
+    }
+
+    private func promptConflictResolution(_ conflict: TransferConflictInfo) async -> TransferConflictResolution {
+        if let override = conflictResolutionOverride {
+            return await override(conflict)
+        }
+        let previousPhase = transferPhase
+        transferPhase = .awaitingConflictResolution
+        let result = await withCheckedContinuation { continuation in
+            pendingConflictPrompt = conflict
+            conflictContinuation = continuation
+        }
+        pendingConflictPrompt = nil
+        if transferPhase == .awaitingConflictResolution {
+            transferPhase = previousPhase == .awaitingConflictResolution ? .transferring : previousPhase
+        }
+        return result
+    }
+
+    private func pasteLocalItemsWithConflictResolution(_ urls: [URL], toDirectory destinationDir: URL) async -> Bool {
+        let fm = FileManager.default
+        var copied: [URL] = []
+        var skippedCount = 0
+        var applyAllAction: TransferConflictAction?
+
+        do {
+            for (idx, rawURL) in urls.enumerated() {
+                let source = rawURL.standardizedFileURL.resolvingSymlinksInPath()
+                guard fm.fileExists(atPath: source.path) else {
+                    throw TransferError.invalidLocalFile("Source item no longer exists: \(source.lastPathComponent)")
+                }
+                let srcAttrs = try? source.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+                let srcIsDir = srcAttrs?.isDirectory == true
+                var targetName = source.lastPathComponent
+                let existingNames = (try? fm.contentsOfDirectory(atPath: destinationDir.path)) ?? []
+                if let matchedExisting = existingNames.first(where: { CollisionResolver.namesEqual($0, targetName) }) {
+                    let existingURL = destinationDir.appendingPathComponent(matchedExisting)
+                    let exAttrs = try? existingURL.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+                    let exIsDir = exAttrs?.isDirectory == true
+                    let action: TransferConflictAction
+                    if let saved = applyAllAction {
+                        action = saved
+                    } else {
+                        let conflict = TransferConflictInfo(
+                            existingName: matchedExisting,
+                            incomingName: targetName,
+                            isDirectory: srcIsDir || exIsDir,
+                            directionLabel: "Mac → Mac",
+                            destinationFolderName: destinationDir.lastPathComponent,
+                            existingSize: exIsDir ? nil : UInt64(max(0, exAttrs?.fileSize ?? 0)),
+                            incomingSize: srcIsDir ? nil : UInt64(max(0, srcAttrs?.fileSize ?? 0)),
+                            existingModifiedAt: exAttrs?.contentModificationDate,
+                            incomingModifiedAt: srcAttrs?.contentModificationDate,
+                            remainingQueuedCount: max(0, urls.count - idx - 1)
+                        )
+                        let resolution = await promptConflictResolution(conflict)
+                        if resolution.applyToRemainingInBatch && (resolution.action == .keepBoth || resolution.action == .skip) {
+                            applyAllAction = resolution.action
+                        }
+                        action = resolution.action
+                    }
+
+                    switch action {
+                    case .skip:
+                        skippedCount += 1
+                        continue
+                    case .cancel:
+                        await refreshLocal()
+                        transferPhase = .cancelled
+                        lastCompletedNotice = "Paste cancelled"
+                        return false
+                    case .keepBoth:
+                        let freshNames = (try? fm.contentsOfDirectory(atPath: destinationDir.path)) ?? []
+                        targetName = CollisionResolver.uniqueName(
+                            baseName: targetName,
+                            existingNames: Set(freshNames),
+                            isDirectory: srcIsDir
+                        )
+                    }
+                }
+
+                let destURL = destinationDir.appendingPathComponent(targetName)
+                guard !fm.fileExists(atPath: destURL.path) else {
+                    throw TransferError.destinationAlreadyExists(targetName)
+                }
+                try fm.copyItem(at: source, to: destURL)
+                copied.append(destURL.standardizedFileURL.resolvingSymlinksInPath())
+            }
+
+            await refreshLocal()
+            if let first = copied.first, destinationDir == localDirectory {
+                localSelection.selectSingle(first)
+            }
+            transferPhase = .ready
+            if copied.isEmpty && skippedCount > 0 {
+                lastCompletedNotice = "Skipped \(skippedCount) existing item(s)"
+            } else if skippedCount > 0 {
+                lastCompletedNotice = "Pasted \(copied.count) item(s), skipped \(skippedCount)"
+            } else {
+                lastCompletedNotice = copied.count == 1
+                    ? "Pasted \"\(copied[0].lastPathComponent)\" into \(destinationDir.lastPathComponent)"
+                    : "Pasted \(copied.count) items into \(destinationDir.lastPathComponent)"
+            }
+            return true
+        } catch {
+            await refreshLocal()
+            let friendly = UserFacingErrorMapper.message(for: error)
+            transferPhase = .failed(friendly)
+            lastCompletedNotice = friendly
+            return false
+        }
+    }
+
     // MARK: - Helpers
 
     private func applyConnectedSession(_ session: any DeviceSession, storages list: [StorageInfo]) {
@@ -1952,6 +2104,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     private func resetRemoteStateForDisconnect() {
+        if pendingConflictPrompt != nil {
+            resolveActiveConflict(action: .cancel, applyToAll: false)
+        }
         remoteNavigationGeneration &+= 1
         let oldToken = activeSessionToken
         activeSession = nil

@@ -4,6 +4,7 @@ import Foundation
 
 public enum TransferItemStatus: Equatable, Sendable {
     case pending
+    case waitingForConflictResolution
     case transferring
     case cancelling
     case completed
@@ -14,18 +15,19 @@ public enum TransferItemStatus: Equatable, Sendable {
         switch self {
         case .completed, .failed, .cancelled:
             return true
-        case .pending, .transferring, .cancelling:
+        case .pending, .waitingForConflictResolution, .transferring, .cancelling:
             return false
         }
     }
 
     public var isActive: Bool {
-        self == .transferring || self == .cancelling
+        self == .waitingForConflictResolution || self == .transferring || self == .cancelling
     }
 }
 
 public enum TransferHistoryOutcome: Codable, Equatable, Sendable {
     case completed
+    case skipped
     case failed(String)
     case cancelled
 }
@@ -170,10 +172,12 @@ public final class TransferQueueCoordinator: ObservableObject {
     private var runnerTask: Task<Void, Never>?
     private var batchRemainingCount: [UUID: Int] = [:]
     private var batchHadFailure: Set<UUID> = []
+    private var batchConflictDecisions: [UUID: TransferConflictAction] = [:]
     private var batchContinuations: [UUID: [CheckedContinuation<Bool, Never>]] = [:]
     private var runTotalItems: Int = 0
     private var runCompletedItems: Int = 0
     private var runCompletedBytes: UInt64 = 0
+    private var runSkippedItems: Int = 0
 
     public var isTransferringOrQueued: Bool {
         activeItem != nil || !pendingItems.isEmpty
@@ -234,7 +238,8 @@ public final class TransferQueueCoordinator: ObservableObject {
         onItemProgress: @escaping @MainActor (TransferProgress, String, TransferDirection, String) -> Void,
         onItemCompleted: @escaping @MainActor (TransferDirection) async -> Void,
         onTransferFailure: @escaping @MainActor (Error, String, TransferDirection, String) async -> Void,
-        onQueueIdle: @escaping @MainActor (String?) async -> Void
+        onQueueIdle: @escaping @MainActor (String?) async -> Void,
+        onResolveConflict: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)? = nil
     ) async -> Bool {
         let batchID = UUID()
         var created: [TransferQueueItem] = []
@@ -275,7 +280,8 @@ public final class TransferQueueCoordinator: ObservableObject {
             onItemProgress: onItemProgress,
             onItemCompleted: onItemCompleted,
             onTransferFailure: onTransferFailure,
-            onQueueIdle: onQueueIdle
+            onQueueIdle: onQueueIdle,
+            onResolveConflict: onResolveConflict
         )
     }
 
@@ -289,7 +295,8 @@ public final class TransferQueueCoordinator: ObservableObject {
         onItemProgress: @escaping @MainActor (TransferProgress, String, TransferDirection, String) -> Void,
         onItemCompleted: @escaping @MainActor (TransferDirection) async -> Void,
         onTransferFailure: @escaping @MainActor (Error, String, TransferDirection, String) async -> Void,
-        onQueueIdle: @escaping @MainActor (String?) async -> Void
+        onQueueIdle: @escaping @MainActor (String?) async -> Void,
+        onResolveConflict: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)? = nil
     ) async -> Bool {
         let batchID = UUID()
         let created = items.map { item in
@@ -322,7 +329,8 @@ public final class TransferQueueCoordinator: ObservableObject {
             onItemProgress: onItemProgress,
             onItemCompleted: onItemCompleted,
             onTransferFailure: onTransferFailure,
-            onQueueIdle: onQueueIdle
+            onQueueIdle: onQueueIdle,
+            onResolveConflict: onResolveConflict
         )
     }
 
@@ -356,7 +364,8 @@ public final class TransferQueueCoordinator: ObservableObject {
         onItemProgress: @escaping @MainActor (TransferProgress, String, TransferDirection, String) -> Void,
         onItemCompleted: @escaping @MainActor (TransferDirection) async -> Void,
         onTransferFailure: @escaping @MainActor (Error, String, TransferDirection, String) async -> Void,
-        onQueueIdle: @escaping @MainActor (String?) async -> Void
+        onQueueIdle: @escaping @MainActor (String?) async -> Void,
+        onResolveConflict: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)? = nil
     ) async -> Bool {
         guard canRetry(historyEntryID: historyEntryID, activeDeviceID: activeDeviceID, isSessionReady: isSessionReady),
               let recipe = retryRecipesByHistoryID[historyEntryID],
@@ -411,7 +420,8 @@ public final class TransferQueueCoordinator: ObservableObject {
             onItemProgress: onItemProgress,
             onItemCompleted: onItemCompleted,
             onTransferFailure: onTransferFailure,
-            onQueueIdle: onQueueIdle
+            onQueueIdle: onQueueIdle,
+            onResolveConflict: onResolveConflict
         )
     }
 
@@ -434,12 +444,18 @@ public final class TransferQueueCoordinator: ObservableObject {
     }
 
     public func cancelActive() {
-        if var current = activeItem, current.status == .transferring {
-            current.status = .cancelling
-            activeItem = current
-            current.cancellationToken.cancel()
-            activeCancellationToken?.cancel()
-            return
+        if var current = activeItem {
+            if current.status == .transferring {
+                current.status = .cancelling
+                activeItem = current
+                current.cancellationToken.cancel()
+                activeCancellationToken?.cancel()
+                return
+            } else if current.status == .waitingForConflictResolution {
+                current.cancellationToken.cancel()
+                activeCancellationToken?.cancel()
+                return
+            }
         }
         if let firstPending = pendingItems.first {
             firstPending.cancellationToken.cancel()
@@ -525,13 +541,15 @@ public final class TransferQueueCoordinator: ObservableObject {
         onItemProgress: @escaping @MainActor (TransferProgress, String, TransferDirection, String) -> Void,
         onItemCompleted: @escaping @MainActor (TransferDirection) async -> Void,
         onTransferFailure: @escaping @MainActor (Error, String, TransferDirection, String) async -> Void,
-        onQueueIdle: @escaping @MainActor (String?) async -> Void
+        onQueueIdle: @escaping @MainActor (String?) async -> Void,
+        onResolveConflict: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)? = nil
     ) async -> Bool {
         await withCheckedContinuation { continuation in
             if activeItem == nil && pendingItems.isEmpty {
                 runTotalItems = items.count
                 runCompletedItems = 0
                 runCompletedBytes = 0
+                runSkippedItems = 0
             } else {
                 runTotalItems += items.count
             }
@@ -548,7 +566,8 @@ public final class TransferQueueCoordinator: ObservableObject {
                         onItemProgress: onItemProgress,
                         onItemCompleted: onItemCompleted,
                         onTransferFailure: onTransferFailure,
-                        onQueueIdle: onQueueIdle
+                        onQueueIdle: onQueueIdle,
+                        onResolveConflict: onResolveConflict
                     )
                     self.runnerTask = nil
                 }
@@ -564,6 +583,7 @@ public final class TransferQueueCoordinator: ObservableObject {
         let updated = remaining - 1
         if updated <= 0 {
             batchRemainingCount.removeValue(forKey: batchID)
+            batchConflictDecisions.removeValue(forKey: batchID)
             let ok = !batchHadFailure.contains(batchID)
             batchHadFailure.remove(batchID)
             let waiters = batchContinuations.removeValue(forKey: batchID) ?? []
@@ -575,12 +595,34 @@ public final class TransferQueueCoordinator: ObservableObject {
         }
     }
 
+    private func resolveConflictAction(
+        for conflict: TransferConflictInfo,
+        item: inout TransferQueueItem,
+        onResolveConflict: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)?
+    ) async -> TransferConflictAction? {
+        guard let onResolveConflict else { return nil }
+        if let savedAction = batchConflictDecisions[item.batchID] {
+            return savedAction
+        }
+        item.status = .waitingForConflictResolution
+        activeItem = item
+        let resolution = await onResolveConflict(conflict)
+        if resolution.applyToRemainingInBatch && (resolution.action == .keepBoth || resolution.action == .skip) {
+            batchConflictDecisions[item.batchID] = resolution.action
+        }
+        if item.cancellationToken.isCancelled {
+            return .cancel
+        }
+        return resolution.action
+    }
+
     private func drainQueue(
         sessionProvider: @escaping @MainActor () -> (any DeviceSession)?,
         onItemProgress: @escaping @MainActor (TransferProgress, String, TransferDirection, String) -> Void,
         onItemCompleted: @escaping @MainActor (TransferDirection) async -> Void,
         onTransferFailure: @escaping @MainActor (Error, String, TransferDirection, String) async -> Void,
-        onQueueIdle: @escaping @MainActor (String?) async -> Void
+        onQueueIdle: @escaping @MainActor (String?) async -> Void,
+        onResolveConflict: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)? = nil
     ) async {
         var lastSuccessNotice: String?
 
@@ -602,10 +644,6 @@ public final class TransferQueueCoordinator: ObservableObject {
                     ),
                     recipe: canRetry ? next.recipe : nil
                 )
-                await onTransferFailure(err, next.displayName, next.direction, next.deviceName)
-                await onQueueIdle(nil)
-                markBatchItemFinished(batchID: next.batchID, succeeded: false)
-
                 let orphaned = pendingItems
                 pendingItems.removeAll()
                 for rem in orphaned {
@@ -621,6 +659,11 @@ public final class TransferQueueCoordinator: ObservableObject {
                         ),
                         recipe: nil
                     )
+                }
+                await onTransferFailure(err, next.displayName, next.direction, next.deviceName)
+                await onQueueIdle(nil)
+                markBatchItemFinished(batchID: next.batchID, succeeded: false)
+                for rem in orphaned {
                     markBatchItemFinished(batchID: rem.batchID, succeeded: false)
                 }
                 return
@@ -646,9 +689,7 @@ public final class TransferQueueCoordinator: ObservableObject {
                 markBatchItemFinished(batchID: next.batchID, succeeded: false)
                 continue
             }
-            next.status = .transferring
-            next.startedAt = Date()
-            activeItem = next
+
             let itemID = next.id
             let peerName = next.deviceName
             let labelName = runTotalItems > 1
@@ -658,15 +699,73 @@ public final class TransferQueueCoordinator: ObservableObject {
             do {
                 let savedLocalURL: URL?
                 let transferredBytes: UInt64
+                var recordedName = next.displayName
 
                 switch next.recipe {
                 case .upload(let url, let storageID, let parentID, let destLabel, _):
+                    var targetRemoteName = url.lastPathComponent
+                    if onResolveConflict != nil {
+                        let existing = try await session.listItems(in: storageID, parent: parentID)
+                        if let collision = existing.first(where: { CollisionResolver.namesEqual($0.name, targetRemoteName) }) {
+                            let localAttrs = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                            let conflict = TransferConflictInfo(
+                                existingName: collision.name,
+                                incomingName: targetRemoteName,
+                                isDirectory: next.isDirectory || collision.isDirectory,
+                                directionLabel: TransferDirection.macToAndroid.rawValue,
+                                destinationFolderName: destLabel,
+                                existingSize: collision.isDirectory ? nil : collision.size,
+                                incomingSize: next.isDirectory ? nil : UInt64(max(0, localAttrs?.fileSize ?? Int(clamping: next.bytesTotal))),
+                                existingModifiedAt: collision.modifiedAt,
+                                incomingModifiedAt: localAttrs?.contentModificationDate,
+                                remainingQueuedCount: pendingItems.count
+                            )
+                            let action = await resolveConflictAction(for: conflict, item: &next, onResolveConflict: onResolveConflict)
+                            if action == .skip {
+                                activeCancellationToken = nil
+                                activeItem = nil
+                                runSkippedItems += 1
+                                recordHistory(
+                                    TransferHistoryEntry(
+                                        fileName: next.displayName,
+                                        isDirectory: next.isDirectory,
+                                        directionLabel: next.direction.rawValue,
+                                        deviceName: next.deviceName,
+                                        byteCount: next.bytesTotal,
+                                        outcome: .skipped,
+                                        canRetrySafely: false
+                                    ),
+                                    recipe: nil
+                                )
+                                lastSuccessNotice = runCompletedItems == 0
+                                    ? "Skipped \(runSkippedItems) existing item(s)"
+                                    : "Saved \(runCompletedItems) item(s), skipped \(runSkippedItems)"
+                                markBatchItemFinished(batchID: next.batchID, succeeded: true)
+                                continue
+                            } else if action == .cancel {
+                                throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
+                            } else if action == .keepBoth {
+                                let freshExisting = try await session.listItems(in: storageID, parent: parentID)
+                                targetRemoteName = CollisionResolver.uniqueName(
+                                    baseName: targetRemoteName,
+                                    existingNames: Set(freshExisting.map(\.name)),
+                                    isDirectory: next.isDirectory
+                                )
+                            }
+                        }
+                    }
+                    recordedName = targetRemoteName
+
+                    next.status = .transferring
+                    next.startedAt = Date()
+                    activeItem = next
+
                     if next.isDirectory {
                         let result = try await session.uploadDirectory(
                             from: url,
                             toStorage: storageID,
                             parent: parentID,
-                            remoteFolderName: url.lastPathComponent,
+                            remoteFolderName: targetRemoteName,
                             collisionPolicy: .fail,
                             cancellation: token
                         ) { [weak self] progress in
@@ -681,7 +780,7 @@ public final class TransferQueueCoordinator: ObservableObject {
                             from: url,
                             toStorage: storageID,
                             parent: parentID,
-                            remoteName: url.lastPathComponent,
+                            remoteName: targetRemoteName,
                             collisionPolicy: .fail,
                             cancellation: token
                         ) { [weak self] progress in
@@ -694,14 +793,75 @@ public final class TransferQueueCoordinator: ObservableObject {
                     }
                     savedLocalURL = nil
                     lastSuccessNotice = runTotalItems == 1
-                        ? "Sent \(next.displayName) to \(destLabel)"
+                        ? "Sent \(recordedName) to \(destLabel)"
                         : "Sent \(runCompletedItems + 1) items to \(destLabel)"
 
                 case .download(let remoteItem, let destinationDir, _):
+                    var targetLocalName = remoteItem.name
+                    if onResolveConflict != nil {
+                        let fm = FileManager.default
+                        let existingNames = (try? fm.contentsOfDirectory(atPath: destinationDir.path)) ?? []
+                        if let matchedExisting = existingNames.first(where: { CollisionResolver.namesEqual($0, targetLocalName) }) {
+                            let existingURL = destinationDir.appendingPathComponent(matchedExisting)
+                            let existingAttrs = try? existingURL.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+                            let existingIsDir = existingAttrs?.isDirectory == true
+                            let conflict = TransferConflictInfo(
+                                existingName: matchedExisting,
+                                incomingName: targetLocalName,
+                                isDirectory: remoteItem.isDirectory || existingIsDir,
+                                directionLabel: TransferDirection.androidToMac.rawValue,
+                                destinationFolderName: destinationDir.lastPathComponent,
+                                existingSize: existingIsDir ? nil : UInt64(max(0, existingAttrs?.fileSize ?? 0)),
+                                incomingSize: remoteItem.isDirectory ? nil : remoteItem.size,
+                                existingModifiedAt: existingAttrs?.contentModificationDate,
+                                incomingModifiedAt: remoteItem.modifiedAt,
+                                remainingQueuedCount: pendingItems.count
+                            )
+                            let action = await resolveConflictAction(for: conflict, item: &next, onResolveConflict: onResolveConflict)
+                            if action == .skip {
+                                activeCancellationToken = nil
+                                activeItem = nil
+                                runSkippedItems += 1
+                                recordHistory(
+                                    TransferHistoryEntry(
+                                        fileName: next.displayName,
+                                        isDirectory: next.isDirectory,
+                                        directionLabel: next.direction.rawValue,
+                                        deviceName: next.deviceName,
+                                        byteCount: next.bytesTotal,
+                                        outcome: .skipped,
+                                        canRetrySafely: false
+                                    ),
+                                    recipe: nil
+                                )
+                                lastSuccessNotice = runCompletedItems == 0
+                                    ? "Skipped \(runSkippedItems) existing item(s)"
+                                    : "Saved \(runCompletedItems) item(s), skipped \(runSkippedItems)"
+                                markBatchItemFinished(batchID: next.batchID, succeeded: true)
+                                continue
+                            } else if action == .cancel {
+                                throw TransferError.cancelled(partialRemoteItem: nil, localPartialURL: nil)
+                            } else if action == .keepBoth {
+                                let freshNames = (try? fm.contentsOfDirectory(atPath: destinationDir.path)) ?? []
+                                targetLocalName = CollisionResolver.uniqueName(
+                                    baseName: targetLocalName,
+                                    existingNames: Set(freshNames),
+                                    isDirectory: remoteItem.isDirectory
+                                )
+                            }
+                        }
+                    }
+                    recordedName = targetLocalName
+
+                    next.status = .transferring
+                    next.startedAt = Date()
+                    activeItem = next
+
                     if remoteItem.isDirectory {
                         let result = try await session.downloadDirectory(
                             itemID: remoteItem.id,
                             to: destinationDir,
+                            localFolderName: targetLocalName,
                             collisionPolicy: .fail,
                             cancellation: token
                         ) { [weak self] progress in
@@ -713,7 +873,7 @@ public final class TransferQueueCoordinator: ObservableObject {
                         savedLocalURL = result.localRoot
                         transferredBytes = result.summary.bytesTransferred
                     } else {
-                        let targetURL = destinationDir.appendingPathComponent(remoteItem.name)
+                        let targetURL = destinationDir.appendingPathComponent(targetLocalName)
                         let resultURL = try await session.downloadFile(
                             itemID: remoteItem.id,
                             to: targetURL,
@@ -729,7 +889,7 @@ public final class TransferQueueCoordinator: ObservableObject {
                         transferredBytes = max(next.bytesTotal, activeItem?.bytesTransferred ?? next.bytesTotal)
                     }
                     lastSuccessNotice = runTotalItems == 1
-                        ? "Saved \(next.displayName) to \(destinationDir.lastPathComponent)"
+                        ? "Saved \(recordedName) to \(destinationDir.lastPathComponent)"
                         : "Saved \(runCompletedItems + 1) items to \(destinationDir.lastPathComponent)"
                 }
 
@@ -740,7 +900,7 @@ public final class TransferQueueCoordinator: ObservableObject {
 
                 recordHistory(
                     TransferHistoryEntry(
-                        fileName: next.displayName,
+                        fileName: recordedName,
                         isDirectory: next.isDirectory,
                         directionLabel: next.direction.rawValue,
                         deviceName: next.deviceName,

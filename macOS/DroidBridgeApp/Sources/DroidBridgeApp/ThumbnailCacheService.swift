@@ -461,7 +461,7 @@ public final class ThumbnailService: ObservableObject {
 
             if session.deviceInfo.capabilities.canFetchThumbnails {
                 if let mtpData = try? await session.fetchThumbnailData(for: item.id), !mtpData.isEmpty {
-                    if let downsampled = ImageDownsampler.downsample(data: mtpData, maxPixelSize: pixelDimension) {
+                    if let downsampled = ImageDownsampler.downsample(data: mtpData, maxPixelSize: pixelDimension) ?? NSImage(data: mtpData) {
                         generatedImage = downsampled
                         encodedData = mtpData
                     }
@@ -534,6 +534,7 @@ public final class ThumbnailService: ObservableObject {
         around index: Int,
         in items: [RemoteItem],
         radius: Int = 8,
+        pixelDimension: Int = 256,
         session: any DeviceSession,
         sessionToken: UUID,
         currentSessionTokenProvider: @escaping @MainActor () -> UUID?
@@ -547,7 +548,8 @@ public final class ThumbnailService: ObservableObject {
                 for: items[idx],
                 session: session,
                 sessionToken: sessionToken,
-                currentSessionTokenProvider: currentSessionTokenProvider
+                currentSessionTokenProvider: currentSessionTokenProvider,
+                pixelDimension: pixelDimension
             )
         }
     }

@@ -39,7 +39,7 @@ Installation
    DroidBridge.app in /Applications -> Open, or open System Settings ->
    Privacy & Security and click Open Anyway.
 
-Known Limitations (USB Edition 1.0.0)
+Known Limitations (USB Edition ${APP_VERSION})
 - Download cancellation can incur an approximately 60-second native MediaTek/libmtp
   USB control timeout before session recovery completes (the UI stays responsive).
 - Dragging folders directly from Android to external Finder windows is unsupported;

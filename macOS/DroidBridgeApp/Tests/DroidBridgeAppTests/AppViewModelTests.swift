@@ -551,18 +551,25 @@ struct AppViewModelTests {
         #expect(itemsInTarget.contains(where: { $0.name == "one.txt" && !$0.isDirectory }))
         #expect(itemsInTarget.contains(where: { $0.name == "PackFolder" && $0.isDirectory }))
 
-        // Collision policy fails safely without overwriting
+        // Conflict resolution Cancel aborts upload safely without overwriting
+        vm.conflictResolutionOverride = { _ in TransferConflictResolution(action: .cancel) }
         let collisionUpload = await vm.handleLocalDropToRemote(
             rawURLs: [file1],
             targetFolder: targetPhoneFolder,
             deduplicate: false
         )
         #expect(collisionUpload == false)
-        if case .failed(let msg) = vm.transferPhase {
-            #expect(msg.contains("already exists"))
-        } else {
-            Issue.record("Expected collision failure phase")
-        }
+        #expect(vm.transferPhase == .cancelled)
+
+        // Conflict resolution Keep Both uploads uniquely named file without overwriting existing
+        vm.conflictResolutionOverride = { _ in TransferConflictResolution(action: .keepBoth) }
+        let keepBothUpload = await vm.handleLocalDropToRemote(
+            rawURLs: [file1],
+            targetFolder: targetPhoneFolder,
+            deduplicate: false
+        )
+        #expect(keepBothUpload == true)
+        #expect((session.nestedItems[targetPhoneFolder.id] ?? []).contains(where: { $0.name == "one (1).txt" }))
 
         // Stale remote drag payload rejected after session token mismatch
         let stalePayload = RemoteDragBatchPayload(
@@ -574,17 +581,19 @@ struct AppViewModelTests {
         let staleRejected = await vm.handleRemoteDropToLocal(payload: stalePayload, targetFolderURL: destLocal, deduplicate: false)
         #expect(staleRejected == false)
 
-        // Valid remote drop saves into target Mac folder and respects collision policy
+        // Valid remote drop saves into target Mac folder and respects conflict resolution
         let validPayload = try #require(vm.remoteDragPayload(startingFrom: phoneDownloadFile))
         let saved = await vm.handleRemoteDropToLocal(payload: validPayload, targetFolderURL: destLocal, deduplicate: false)
         #expect(saved == true)
         let downloadedPath = destLocal.appendingPathComponent("existing.txt")
         #expect(FileManager.default.fileExists(atPath: downloadedPath.path))
 
-        // Overwrite protection preserves existing file
+        // Skip preserves existing file cleanly
         try Data("KEEP_ME".utf8).write(to: downloadedPath)
+        vm.conflictResolutionOverride = { _ in TransferConflictResolution(action: .skip) }
         let collisionDownload = await vm.handleRemoteDropToLocal(payload: validPayload, targetFolderURL: destLocal, deduplicate: false)
-        #expect(collisionDownload == false)
+        #expect(collisionDownload == true)
+        #expect(!FileManager.default.fileExists(atPath: destLocal.appendingPathComponent("existing (1).txt").path))
         let preservedContent = try Data(contentsOf: downloadedPath)
         #expect(String(data: preservedContent, encoding: .utf8) == "KEEP_ME")
 

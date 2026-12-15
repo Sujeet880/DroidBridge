@@ -7,17 +7,54 @@ public enum CollisionResolver {
         }
     }
 
-    public static func uniqueName(baseName: String, existingNames: Set<String>) -> String {
-        if !existingNames.contains(baseName) {
+    public static func namesEqual(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.compare(rhs, options: [.caseInsensitive]) == .orderedSame
+    }
+
+    public static func uniqueName(
+        baseName: String,
+        existingNames: Set<String>,
+        isDirectory: Bool = false
+    ) -> String {
+        let existingLower = Set(existingNames.map { $0.lowercased() })
+        if !existingLower.contains(baseName.lowercased()) {
             return baseName
         }
-        let nsName = baseName as NSString
-        let ext = nsName.pathExtension
-        let stem = ext.isEmpty ? baseName : nsName.deletingPathExtension
+
+        let ext: String
+        let rawStem: String
+        if isDirectory {
+            ext = ""
+            rawStem = baseName
+        } else if baseName.hasPrefix("."), !baseName.dropFirst().contains(".") {
+            // Preserve hidden dotfiles such as ".gitignore" as ".gitignore (1)"
+            ext = ""
+            rawStem = baseName
+        } else {
+            let nsName = baseName as NSString
+            ext = nsName.pathExtension
+            rawStem = ext.isEmpty ? baseName : nsName.deletingPathExtension
+        }
+
+        var stem = rawStem
         var index = 1
+        if let openRange = rawStem.range(of: " (", options: .backwards),
+           rawStem.hasSuffix(")") {
+            let numStart = openRange.upperBound
+            let numEnd = rawStem.index(before: rawStem.endIndex)
+            let digits = rawStem[numStart..<numEnd]
+            if !digits.isEmpty, digits.allSatisfy(\.isNumber), let parsed = Int(digits), parsed >= 1 {
+                let candidateStem = String(rawStem[..<openRange.lowerBound])
+                if !candidateStem.isEmpty {
+                    stem = candidateStem
+                    index = parsed + 1
+                }
+            }
+        }
+
         while true {
             let candidate = ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
-            if !existingNames.contains(candidate) {
+            if !existingLower.contains(candidate.lowercased()) {
                 return candidate
             }
             index += 1
@@ -29,9 +66,17 @@ public enum CollisionResolver {
         policy: CollisionPolicy,
         fileManager: FileManager = .default
     ) throws -> (url: URL, shouldTransfer: Bool, replaceExisting: Bool) {
-        guard fileManager.fileExists(atPath: desiredURL.path) else {
+        let parentDir = desiredURL.deletingLastPathComponent()
+        let existing = (try? fileManager.contentsOfDirectory(atPath: parentDir.path)) ?? []
+        let exactExists = fileManager.fileExists(atPath: desiredURL.path)
+        let ciMatch = existing.first(where: { namesEqual($0, desiredURL.lastPathComponent) })
+        guard exactExists || ciMatch != nil else {
             return (desiredURL, true, false)
         }
+
+        let matchedURL = ciMatch.map { parentDir.appendingPathComponent($0) } ?? desiredURL
+        var isDir: ObjCBool = false
+        _ = fileManager.fileExists(atPath: matchedURL.path, isDirectory: &isDir)
 
         switch policy {
         case .fail:
@@ -39,15 +84,16 @@ public enum CollisionResolver {
         case .skip:
             return (desiredURL, false, false)
         case .overwrite:
-            var isDir: ObjCBool = false
-            if fileManager.fileExists(atPath: desiredURL.path, isDirectory: &isDir), isDir.boolValue {
+            if isDir.boolValue {
                 throw TransferError.destinationAlreadyExists(desiredURL.lastPathComponent)
             }
             return (desiredURL, true, true)
         case .rename:
-            let parentDir = desiredURL.deletingLastPathComponent()
-            let existing = (try? fileManager.contentsOfDirectory(atPath: parentDir.path)) ?? []
-            let nextName = uniqueName(baseName: desiredURL.lastPathComponent, existingNames: Set(existing))
+            let nextName = uniqueName(
+                baseName: desiredURL.lastPathComponent,
+                existingNames: Set(existing),
+                isDirectory: isDir.boolValue
+            )
             return (parentDir.appendingPathComponent(nextName), true, false)
         }
     }
@@ -86,7 +132,7 @@ public extension DeviceSession {
 
         func ensureRemoteFolder(name: String, parentID: RemoteItemID?) async throws -> RemoteItem {
             let existing = try await listItems(in: storageID, parent: parentID)
-            if let match = existing.first(where: { $0.name == name }) {
+            if let match = existing.first(where: { CollisionResolver.namesEqual($0.name, name) }) {
                 if !match.isDirectory {
                     throw TransferError.destinationAlreadyExists(name)
                 }
@@ -98,7 +144,8 @@ public extension DeviceSession {
                 case .rename:
                     let unique = CollisionResolver.uniqueName(
                         baseName: name,
-                        existingNames: Set(existing.map(\.name))
+                        existingNames: Set(existing.map(\.name)),
+                        isDirectory: true
                     )
                     foldersCreated += 1
                     return try await createFolder(named: unique, in: storageID, parent: parentID)
@@ -131,7 +178,7 @@ public extension DeviceSession {
                     try await walk(localDir: entry, remoteParent: subFolder.id)
                 } else {
                     let existing = try await listItems(in: storageID, parent: remoteParent)
-                    let alreadyExists = existing.contains { $0.name == entry.lastPathComponent }
+                    let alreadyExists = existing.contains { CollisionResolver.namesEqual($0.name, entry.lastPathComponent) }
                     let uploaded = try await uploadFile(
                         from: entry,
                         toStorage: storageID,
@@ -166,6 +213,7 @@ public extension DeviceSession {
     func downloadDirectory(
         itemID: RemoteItemID,
         to localParentDirectory: URL,
+        localFolderName: String? = nil,
         collisionPolicy: CollisionPolicy = .default,
         cancellation: TransferCancellationToken? = nil,
         progress: (@Sendable (TransferProgress) -> Void)? = nil
@@ -197,7 +245,7 @@ public extension DeviceSession {
                     return candidate
                 case .rename:
                     let existing = (try? fm.contentsOfDirectory(atPath: parentURL.path)) ?? []
-                    let unique = CollisionResolver.uniqueName(baseName: name, existingNames: Set(existing))
+                    let unique = CollisionResolver.uniqueName(baseName: name, existingNames: Set(existing), isDirectory: true)
                     let renamed = parentURL.appendingPathComponent(unique, isDirectory: true)
                     try fm.createDirectory(at: renamed, withIntermediateDirectories: true)
                     foldersCreated += 1
@@ -244,7 +292,9 @@ public extension DeviceSession {
             }
         }
 
-        let localRoot = try resolveFolderURL(named: rootMeta.name, under: localParentDirectory)
+        let targetRootName = localFolderName ?? rootMeta.name
+        try CollisionResolver.validateItemName(targetRootName)
+        let localRoot = try resolveFolderURL(named: targetRootName, under: localParentDirectory)
         try await walk(remoteFolder: rootMeta, localDir: localRoot)
 
         let summary = RecursiveTransferSummary(

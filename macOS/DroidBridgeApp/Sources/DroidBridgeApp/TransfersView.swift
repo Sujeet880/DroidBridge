@@ -131,9 +131,9 @@ public struct TransfersPanelSheet: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                Text(item.status == .cancelling ? "Cancelling…" : "Transferring")
+                Text(statusBadgeTitle(for: item.status))
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(item.status == .cancelling ? palette.warning : palette.primaryAccent)
+                    .foregroundStyle(item.status == .cancelling || item.status == .waitingForConflictResolution ? palette.warning : palette.primaryAccent)
 
                 Button("Cancel") {
                     viewModel.cancelActiveTransfer()
@@ -248,6 +248,10 @@ public struct TransfersPanelSheet: View {
                         .font(.caption)
                         .foregroundStyle(palette.error)
                         .lineLimit(2)
+                } else if entry.outcome == .skipped {
+                    Text("Skipped (kept existing item)")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
                 }
             }
 
@@ -297,12 +301,23 @@ public struct TransfersPanelSheet: View {
         )
     }
 
+    private func statusBadgeTitle(for status: TransferItemStatus) -> String {
+        switch status {
+        case .cancelling: return "Cancelling…"
+        case .waitingForConflictResolution: return "Duplicate Conflict…"
+        default: return "Transferring"
+        }
+    }
+
     @ViewBuilder
     private func outcomeIcon(_ outcome: TransferHistoryOutcome) -> some View {
         switch outcome {
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(palette.success)
+        case .skipped:
+            Image(systemName: "arrow.uturn.forward.circle")
+                .foregroundStyle(palette.secondaryText)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(palette.error)
