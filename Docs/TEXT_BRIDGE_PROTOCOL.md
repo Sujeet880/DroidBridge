@@ -26,8 +26,8 @@
   {
     "v": 1,
     "macId": "<UUIDv4>",
-    "displayName": "MacBook Air",
-    "protocolVersion": "1.0",
+    "name": "MacBook Air",
+    "pairId": "<UUIDv4>",
     "capabilities": ["transfer_v1", "remote_fs_v1", "text_bridge_v1"]
   }
   ```

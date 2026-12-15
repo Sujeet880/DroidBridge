@@ -54,6 +54,7 @@ fun HomeScreen(
     onSendFiles: () -> Unit = {},
     onBrowseMac: () -> Unit = {},
     onSharePhoneStorage: () -> Unit = {},
+    onOpenTextBridge: () -> Unit = {},
     onSafFolderSelected: (Uri) -> Unit = {},
     onAcceptOffer: (IncomingWifiOffer, ReceivingDestinationMode) -> Unit = { _, _ -> },
     onRejectOffer: (IncomingWifiOffer) -> Unit = {},
@@ -132,6 +133,11 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                        SecondaryActionButton(
+                            label = "Text Bridge",
+                            onClick = onOpenTextBridge,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 } else {
                     EmptyStateView(

@@ -67,4 +67,33 @@ class AndroidStorageCompatibilityTest {
         repo2.updateBrowseViewMode("list")
         repo2.updateBrowseSortBy("name")
     }
+
+    @Test
+    fun shareIntentParser_parsesPlainTextAndPreservesStreamPriority() {
+        val textIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, "  नमस्ते https://example.com  ")
+        }
+        assertEquals(
+            "  नमस्ते https://example.com  ",
+            com.droidbridge.android.share.ShareIntentParser.parseIncomingTextIntent(textIntent),
+        )
+
+        val blankTextIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, "   \n\t ")
+        }
+        org.junit.Assert.assertNull(
+            com.droidbridge.android.share.ShareIntentParser.parseIncomingTextIntent(blankTextIntent),
+        )
+
+        val streamWithCaptionIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(android.content.Intent.EXTRA_STREAM, Uri.parse("content://media/external/images/media/1"))
+            putExtra(android.content.Intent.EXTRA_TEXT, "caption")
+        }
+        org.junit.Assert.assertNull(
+            com.droidbridge.android.share.ShareIntentParser.parseIncomingTextIntent(streamWithCaptionIntent),
+        )
+    }
 }

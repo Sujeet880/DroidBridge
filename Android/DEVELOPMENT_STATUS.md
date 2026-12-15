@@ -1,7 +1,7 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Production File Manager & Phone Storage Access UX (`0.4.7`, `versionCode = 20` — **Implemented & 50/50 Unit + 18/18 API 26/29/37 Instrumentation Tests Passing; Physical `adb install -r` Pending Phone Reconnection**)
-- **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN` into `main`)
+- **Current Milestone:** Combined Text Bridge (`text_bridge_v1`) & Phase 3 Production File Manager (`0.4.8`, `versionCode = 21` — **Implemented, 53/53 Unit + 19/19 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live `Connected` State**)
+- **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`330a165`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
 - **Local Transfer Engine Checkpoint:** `f9190812aad51128dadd362068d90e1d6cdd9589`
@@ -17,6 +17,33 @@
 - **API 26–29 TLS Fix Checkpoint:** `c15e43e` (`0.4.4`, `versionCode = 17`)
 - **Scoped-IPv6 Pairing Fix Checkpoint:** `150f5bc` (`0.4.5`, `versionCode = 18`)
 - **Global Incoming UX & Capability Fix Checkpoint:** `47bb3d9` (`0.4.6`, `versionCode = 19`)
+- **Production File Manager & Phone Storage Access Checkpoint:** `0413340` (`0.4.7`, `versionCode = 20`)
+
+## Text Bridge Implementation (`0.4.8`)
+
+- **Shared Contract & Fixtures (`PR #3`, `Docs/TEXT_BRIDGE_PROTOCOL.md`, `Shared/TEXT_BRIDGE_FIXTURES.json`, `Docs/TEXT_BRIDGE_ROADMAP.md`):** Published additive `text_bridge_v1` capability, `POST /v1/text/messages`, `GET /v1/text/inbox`, `POST /v1/text/messages/{messageId}/ack`, 64 KiB UTF-8 limit, 50 pending/pair, 10-minute expiry, ~2s foreground polling, and privacy guarantees.
+- **Android Engine & Foreground Polling (`TextBridgeModels.kt`, `TextBridgeApiClient.kt`, `TextBridgeRepository.kt`, `WifiTransferCoordinator.kt`, `WifiDeviceRepository.kt`):** Added capability parsing (`supportsTextBridge`), pinned-TLS HTTPS client, memory-only recent received store (max `20` entries, deduplicated by `(pairId, messageId)`), ~2s foreground inbox polling + ack, and immediate `clearForPair(pairId)` on pairing revocation.
+- **UI & Share Menu Intake (`TextBridgeScreen.kt`, `TextBridgeViewModel.kt`, `HomeScreen.kt`, `ShareIntentParser.kt`, `AppContainer.kt`, `DroidBridgeNavGraph.kt`):** Added `TextBridge` screen with trusted-Mac selector, multiline editor + UTF-8 byte counter, always-visible `Paste`/`Clear`/`Send Text`, `Sending`/`Delivered`/`Failed` states, received list with `Copy`, expandable previews, delete, `Clear All`, Home shortcut, and `ACTION_SEND` `text/plain` `EXTRA_TEXT` prefill (preserving `EXTRA_STREAM` file-sharing priority).
+
+## Automated & Device Verification (`0.4.8`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`53` unit tests run, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`19` instrumentation tests run, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`19` instrumentation tests run, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`19` instrumentation tests run, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.8` in place via `adb install -r` (preserving app data and pairing), launched (`1618 ms` cold start), and verified `Pritam's MacBook Air` in `Connected` state on `Home`.
+- **Emulator UI & Share Intent Verification (`emulator-5554`):** Verified `ACTION_SEND` `text/plain` `EXTRA_TEXT` prefill on `TextBridgeScreen` via screenshot.
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.8.apk` (`41M`, SHA-256 `0924e1240f278216a393364a914bb64726915663bd82d3fb7d25b78d48e1838a`, `versionCode = 21`, `versionName = "0.4.8"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.7.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
+
+## Remaining Blockers
+
+- **macOS `text_bridge_v1` Server Pending:** `origin/dev/macos` (`321bd4b`) does not yet advertise `text_bridge_v1` or implement `/v1/text/*` endpoints; physical bidirectional Text Bridge interoperability awaits macOS TB-3 server implementation.
+- **Interactive Physical Acceptance Pending:** Interactive physical validation of `Browse Mac`, `Phone Storage Access`, global incoming dialogs, notification actions, and W2/W3/W4/R4 edge cases on `Infinix X6871` remains pending live user/macOS interaction.
+- **PR #2 & PR #3 Merge + Phase 4:** `PR #2` (`f8e846b`) and `PR #3` (`330a165`) remain `OPEN` into `main`; Phase 4 specification is not yet published in `Docs/`.
 
 ## Production File Manager & Phone Storage Access (`0.4.7`)
 

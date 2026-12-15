@@ -54,6 +54,7 @@ class AppContainer(context: Context) {
 
     private val pairRevokedLock = Any()
     private var relayRef: AndroidRemoteFsRelay? = null
+    private var textRepoRef: com.droidbridge.android.data.textbridge.TextBridgeRepository? = null
 
     val wifiDeviceRepository = WifiDeviceRepository(
         trustedPeerStore = trustedPeerStore,
@@ -67,6 +68,7 @@ class AppContainer(context: Context) {
                 androidFolderGrantStore.revokeAllForPair(pairId)
             }
             relayRef?.cancelOperationsForPair(pairId)
+            textRepoRef?.clearForPair(pairId)
         },
     )
 
@@ -82,6 +84,11 @@ class AppContainer(context: Context) {
         sharedStreamBudget = sharedStreamBudget,
     ).also { relayRef = it }
 
+    val textBridgeApiClient = com.droidbridge.android.network.api.TextBridgeApiClient(apiClient)
+    val textBridgeRepository = com.droidbridge.android.data.textbridge.TextBridgeRepository(
+        textBridgeApiClient,
+    ).also { textRepoRef = it }
+
     val wifiTransferCoordinator = WifiTransferCoordinator(
         context = appContext,
         wifiDeviceRepository = wifiDeviceRepository,
@@ -89,6 +96,7 @@ class AppContainer(context: Context) {
         apiClient = apiClient,
         diagnosticLog = w1DiagnosticLog,
         remoteFsRelay = androidRemoteFsRelay,
+        textBridgeRepository = textBridgeRepository,
         sharedStreamBudget = sharedStreamBudget,
     )
 
@@ -122,18 +130,32 @@ class AppContainer(context: Context) {
     private val _pendingShareBatch = MutableStateFlow<ParsedShareResult?>(null)
     val pendingShareBatch: StateFlow<ParsedShareResult?> = _pendingShareBatch.asStateFlow()
 
+    private val _pendingSharedText = MutableStateFlow<String?>(null)
+    val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
+
     fun handleShareIntent(intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val parsed = ShareIntentParser.parseIncomingIntent(intent, appContext.contentResolver)
         if (parsed.items.isNotEmpty() || parsed.rejectedCount > 0) {
             _pendingShareBatch.value = parsed
+            return
+        }
+        val sharedText = ShareIntentParser.parseIncomingTextIntent(intent)
+        if (sharedText != null) {
+            _pendingSharedText.value = sharedText
         }
     }
 
     fun consumePendingShareBatch(): ParsedShareResult? {
         val current = _pendingShareBatch.value
         _pendingShareBatch.value = null
+        return current
+    }
+
+    fun consumePendingSharedText(): String? {
+        val current = _pendingSharedText.value
+        _pendingSharedText.value = null
         return current
     }
 }

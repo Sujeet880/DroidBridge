@@ -486,6 +486,12 @@ class DroidBridgeViewModelFactory(
                     container.remoteBrowseRepository,
                     container.settingsRepository,
                 ) as T
+            modelClass.isAssignableFrom(TextBridgeViewModel::class.java) ->
+                TextBridgeViewModel(
+                    container.deviceRepository,
+                    container.wifiDeviceRepository,
+                    container.textBridgeRepository,
+                ) as T
             modelClass.isAssignableFrom(HistoryViewModel::class.java) ->
                 HistoryViewModel(container.transferRepository) as T
             modelClass.isAssignableFrom(SettingsViewModel::class.java) ->

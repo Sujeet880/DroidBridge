@@ -63,6 +63,8 @@ import com.droidbridge.android.ui.screens.PhoneStorageAccessScreen
 import com.droidbridge.android.ui.screens.QrPairingScreen
 import com.droidbridge.android.ui.screens.SendFilesScreen
 import com.droidbridge.android.ui.screens.SettingsScreen
+import com.droidbridge.android.ui.screens.TextBridgeScreen
+import com.droidbridge.android.ui.TextBridgeViewModel
 import com.droidbridge.android.ui.theme.DroidBridgeTheme
 
 sealed class DroidBridgeRoute(
@@ -78,6 +80,7 @@ sealed class DroidBridgeRoute(
     data object SendFiles : DroidBridgeRoute("send_files", "Send Files")
     data object BrowseMac : DroidBridgeRoute("browse_mac", "Browse Mac")
     data object PhoneStorageAccess : DroidBridgeRoute("phone_storage_access", "Phone Storage Access")
+    data object TextBridge : DroidBridgeRoute("text_bridge", "Text Bridge")
 }
 
 private val bottomDestinations = listOf(
@@ -97,17 +100,27 @@ fun DroidBridgeApp(container: AppContainer) {
     val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route ||
         currentDestination?.route == DroidBridgeRoute.SendFiles.route ||
         currentDestination?.route == DroidBridgeRoute.BrowseMac.route ||
-        currentDestination?.route == DroidBridgeRoute.PhoneStorageAccess.route
+        currentDestination?.route == DroidBridgeRoute.PhoneStorageAccess.route ||
+        currentDestination?.route == DroidBridgeRoute.TextBridge.route
     val colors = DroidBridgeTheme.colors
     val pendingOffers by container.wifiTransferCoordinator.pendingOffers.collectAsStateWithLifecycle()
     val offerError by container.wifiTransferCoordinator.offerErrorMessage.collectAsStateWithLifecycle()
     val safTreeUri by container.settingsRepository.safDestinationTreeUri.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val pendingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
+    val pendingSharedText by container.pendingSharedText.collectAsStateWithLifecycle()
 
     LaunchedEffect(pendingShare) {
         if (pendingShare != null) {
             navController.navigate(DroidBridgeRoute.SendFiles.route) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(pendingSharedText) {
+        if (pendingSharedText != null) {
+            navController.navigate(DroidBridgeRoute.TextBridge.route) {
                 launchSingleTop = true
             }
         }
@@ -142,6 +155,7 @@ fun DroidBridgeApp(container: AppContainer) {
         DroidBridgeRoute.Settings.route -> "Settings"
         DroidBridgeRoute.QrPairing.route -> "Pair Mac"
         DroidBridgeRoute.SendFiles.route -> "Send Files"
+        DroidBridgeRoute.TextBridge.route -> "Text Bridge"
         else -> "DroidBridge"
     }
 
@@ -241,6 +255,11 @@ fun DroidBridgeApp(container: AppContainer) {
                     },
                     onSharePhoneStorage = {
                         navController.navigate(DroidBridgeRoute.PhoneStorageAccess.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenTextBridge = {
+                        navController.navigate(DroidBridgeRoute.TextBridge.route) {
                             launchSingleTop = true
                         }
                     },
@@ -365,6 +384,30 @@ fun DroidBridgeApp(container: AppContainer) {
                     onToggleGrantAllowDelete = vm::toggleGrantAllowDelete,
                     onRevokeFolderGrant = vm::revokeFolderGrant,
                     onRevokeAllForMac = vm::revokeAllGrantsForMac,
+                    onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                )
+            }
+
+            composable(DroidBridgeRoute.TextBridge.route) {
+                val vm: TextBridgeViewModel = viewModel(factory = factory)
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                val sharedText by container.pendingSharedText.collectAsStateWithLifecycle()
+                LaunchedEffect(sharedText) {
+                    if (sharedText != null) {
+                        val consumed = container.consumePendingSharedText()
+                        if (consumed != null) {
+                            vm.prefillSharedText(consumed)
+                        }
+                    }
+                }
+                TextBridgeScreen(
+                    uiState = uiState,
+                    onSelectMac = vm::selectMac,
+                    onDraftChange = vm::updateDraftText,
+                    onClearDraft = vm::clearDraft,
+                    onSendText = vm::sendText,
+                    onDeleteReceived = vm::deleteReceived,
+                    onClearAllReceived = vm::clearAllReceived,
                     onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                 )
             }

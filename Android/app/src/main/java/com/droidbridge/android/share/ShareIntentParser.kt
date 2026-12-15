@@ -18,6 +18,23 @@ data class ParsedShareResult(
  */
 object ShareIntentParser {
 
+    fun parseIncomingTextIntent(intent: Intent?): String? {
+        if (intent == null || intent.action != Intent.ACTION_SEND) return null
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            ?: return null
+        if (sharedText.trim().isEmpty()) return null
+        // Preserve file-sharing priority if a stream URI is also attached.
+        if (extractSingleStream(intent) != null) return null
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                if (clip.getItemAt(i).uri != null) return null
+            }
+        }
+        return sharedText
+    }
+
     fun parseIncomingIntent(
         intent: Intent?,
         contentResolver: ContentResolver,

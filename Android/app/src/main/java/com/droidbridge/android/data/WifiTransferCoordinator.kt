@@ -74,6 +74,7 @@ class WifiTransferCoordinator(
     private val apiClient: DroidBridgeApiClient,
     private val diagnosticLog: W1DiagnosticLog = W1DiagnosticLog(),
     private val remoteFsRelay: AndroidRemoteFsRelay? = null,
+    private val textBridgeRepository: com.droidbridge.android.data.textbridge.TextBridgeRepository? = null,
     private val sharedStreamBudget: SharedStreamBudget = SharedStreamBudget(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
@@ -97,6 +98,7 @@ class WifiTransferCoordinator(
     private val syncedRelayPeers = ConcurrentHashMap.newKeySet<String>()
     private var pollingJob: Job? = null
     private var relayPollingJob: Job? = null
+    private var textPollingJob: Job? = null
 
     private val startupCleanupJob: Job = scope.launch {
         ReceivingStorageManager(
@@ -132,6 +134,18 @@ class WifiTransferCoordinator(
                 }
             }
         }
+        if (textBridgeRepository != null && textPollingJob?.isActive != true) {
+            textPollingJob = scope.launch {
+                while (isActive) {
+                    val peers = wifiDeviceRepository.getAuthenticatedPeers()
+                        .filter { it.supportsTextBridge }
+                    for (peer in peers) {
+                        textBridgeRepository.pollInboxForPeer(peer)
+                    }
+                    delay(OFFER_POLL_INTERVAL_MS)
+                }
+            }
+        }
     }
 
     fun syncRemoteGrantsNow(pairId: String) {
@@ -149,6 +163,8 @@ class WifiTransferCoordinator(
         pollingJob = null
         relayPollingJob?.cancel()
         relayPollingJob = null
+        textPollingJob?.cancel()
+        textPollingJob = null
         syncedRelayPeers.clear()
     }
 
