@@ -118,13 +118,13 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         let macId = try loadOrCreateMacIdLocked()
         let privateKey = try loadOrCreateECDSAKeyLocked()
         let signer = try Certificate.PrivateKey(privateKey)
-        let spkiSHA256 = try computeSPKISHA256(publicKey: signer.publicKey)
+        let spkiSHA256 = try Self.spkiSHA256Hex(for: signer.publicKey)
 
         if !forceRenewCertificate,
            let certDER = loadSavedCertDERLocked(),
            let existingCert = SecCertificateCreateWithData(nil, certDER as CFData),
            try isCertificateValidAndMatchesSPKI(certDER: certDER, expectedSPKI: spkiSHA256),
-           let identity = createSecIdentity(for: existingCert) {
+           let identity = createValidatedSecIdentity(for: existingCert, expectedSPKI: spkiSHA256, expectedDER: certDER) {
             return WiFiDeviceIdentity(
                 macId: macId,
                 spkiSHA256Hex: spkiSHA256,
@@ -153,7 +153,7 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         }
         try saveCertDERLocked(certDER)
 
-        guard let identity = createSecIdentity(for: secCert) else {
+        guard let identity = createValidatedSecIdentity(for: secCert, expectedSPKI: spkiSHA256, expectedDER: certDER) else {
             throw WiFiCryptoError.identityCreationFailed(errSecItemNotFound)
         }
 
@@ -270,23 +270,42 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         }
     }
 
-    private func createSecIdentity(for certificate: SecCertificate) -> SecIdentity? {
-        var identity: SecIdentity?
-        let status = SecIdentityCreateWithCertificate(nil, certificate, &identity)
-        if status == errSecSuccess {
-            return identity
-        }
-        return nil
+    public static func spkiSHA256Hex(for publicKey: Certificate.PublicKey) throws -> String {
+        let rawPoint = Data(publicKey.subjectPublicKeyInfoBytes)
+        let spkiDER = try P256.Signing.PublicKey(x963Representation: rawPoint).derRepresentation
+        return spkiDER.sha256LowercaseHex()
     }
 
-    private func computeSPKISHA256(publicKey: Certificate.PublicKey) throws -> String {
-        let spkiBytes = Array(publicKey.subjectPublicKeyInfoBytes)
-        return Data(spkiBytes).sha256LowercaseHex()
+    public static func spkiSHA256Hex(certificateDER: Data) throws -> String {
+        let cert = try Certificate(derEncoded: Array(certificateDER))
+        return try spkiSHA256Hex(for: cert.publicKey)
+    }
+
+    public static func resolvedCertificateDER(for secIdentity: SecIdentity) throws -> Data {
+        var resolvedCert: SecCertificate?
+        let status = SecIdentityCopyCertificate(secIdentity, &resolvedCert)
+        guard status == errSecSuccess, let resolvedCert else {
+            throw WiFiCryptoError.identityCreationFailed(status)
+        }
+        return SecCertificateCopyData(resolvedCert) as Data
+    }
+
+    private func createValidatedSecIdentity(for certificate: SecCertificate, expectedSPKI: String, expectedDER: Data) -> SecIdentity? {
+        var identity: SecIdentity?
+        let status = SecIdentityCreateWithCertificate(nil, certificate, &identity)
+        guard status == errSecSuccess, let identity else { return nil }
+        guard let resolvedDER = try? Self.resolvedCertificateDER(for: identity),
+              resolvedDER == expectedDER,
+              let resolvedSPKI = try? Self.spkiSHA256Hex(certificateDER: resolvedDER),
+              ConstantTime.equals(resolvedSPKI, expectedSPKI) else {
+            return nil
+        }
+        return identity
     }
 
     private func isCertificateValidAndMatchesSPKI(certDER: Data, expectedSPKI: String) throws -> Bool {
         let cert = try Certificate(derEncoded: Array(certDER))
-        let certSPKI = try computeSPKISHA256(publicKey: cert.publicKey)
+        let certSPKI = try Self.spkiSHA256Hex(for: cert.publicKey)
         guard ConstantTime.equals(certSPKI, expectedSPKI) else {
             return false
         }

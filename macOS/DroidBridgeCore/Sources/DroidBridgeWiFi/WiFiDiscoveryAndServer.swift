@@ -374,13 +374,18 @@ public final class WiFiServerService: @unchecked Sendable {
         guard !host.isEmpty else {
             throw WiFiCryptoError.certificateGenerationFailed("No active local Wi-Fi IP address available.")
         }
+        let resolvedDER = try KeychainWiFiIdentityStore.resolvedCertificateDER(for: identity.secIdentity)
+        let resolvedSPKI = try KeychainWiFiIdentityStore.spkiSHA256Hex(certificateDER: resolvedDER)
+        guard ConstantTime.equals(resolvedSPKI, identity.spkiSHA256Hex) else {
+            throw WiFiCryptoError.certificateGenerationFailed("Resolved TLS certificate SPKI mismatch.")
+        }
         let invite = try pairingCoordinator.generateInvitation()
         return PairingQRPayload(
             macId: identity.macId.uuidString.lowercased(),
             name: displayName,
             host: host,
             port: Int(port),
-            spki: identity.spkiSHA256Hex,
+            spki: resolvedSPKI,
             invite: invite.token
         )
     }

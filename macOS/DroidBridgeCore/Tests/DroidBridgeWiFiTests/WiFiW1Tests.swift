@@ -78,8 +78,7 @@ private func sendPinnedHTTPSRequest(
         }
         let leafDER = SecCertificateCopyData(leaf) as Data
         do {
-            let parsed = try Certificate(derEncoded: Array(leafDER))
-            let spkiHex = Data(parsed.publicKey.subjectPublicKeyInfoBytes).sha256LowercaseHex()
+            let spkiHex = try KeychainWiFiIdentityStore.spkiSHA256Hex(certificateDER: leafDER)
             complete(ConstantTime.equals(spkiHex, expectedSPKI))
         } catch {
             complete(false)
@@ -295,6 +294,14 @@ struct WiFiW1Tests {
         let renewed = try identityStore.renewCertificatePreservingKey(displayName: "Test MacBook")
         #expect(renewed.macId == first.macId)
         #expect(renewed.spkiSHA256Hex == first.spkiSHA256Hex)
+
+        // Verify advertised SPKI matches SecIdentityCopyCertificate full X.509 DER SubjectPublicKeyInfo (91 bytes, NOT raw 65-byte point)
+        let resolvedDER = try KeychainWiFiIdentityStore.resolvedCertificateDER(for: renewed.secIdentity)
+        let resolvedCert = try Certificate(derEncoded: Array(resolvedDER))
+        let fullSPKIDER = try P256.Signing.PublicKey(x963Representation: Data(resolvedCert.publicKey.subjectPublicKeyInfoBytes)).derRepresentation
+        #expect(fullSPKIDER.count == 91)
+        #expect(renewed.spkiSHA256Hex == fullSPKIDER.sha256LowercaseHex())
+        #expect(renewed.spkiSHA256Hex != Data(resolvedCert.publicKey.subjectPublicKeyInfoBytes).sha256LowercaseHex())
 
         // Keychain trust store keeps SHA-256 hash only & authenticates in constant time
         let trustStore = TrustedDeviceStore(backend: trustBackend)
