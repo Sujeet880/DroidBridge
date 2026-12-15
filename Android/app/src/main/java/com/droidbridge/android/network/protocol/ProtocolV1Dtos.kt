@@ -64,3 +64,72 @@ data class ErrorEnvelopeDto(
     val v: Int,
     val error: ErrorBodyDto,
 )
+
+@Serializable
+data class TransferFileDto(
+    val fileId: String,
+    val path: List<String>,
+    val sizeBytes: Long,
+    val sha256: String,
+)
+
+@Serializable
+data class TransferManifestDto(
+    val v: Int,
+    val transferId: String,
+    val direction: String,
+    val files: List<TransferFileDto>,
+)
+
+@Serializable
+data class TransferStateResponseDto(
+    val v: Int,
+    val transferId: String,
+    val state: String,
+)
+
+@Serializable
+data class TransferStatusDto(
+    val v: Int,
+    val manifest: TransferManifestDto,
+    val state: String,
+    val verifiedFileIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class OffersResponseDto(
+    val v: Int,
+    val offers: List<TransferStatusDto> = emptyList(),
+)
+
+@Serializable
+data class TransferDecisionRequestDto(
+    val v: Int,
+    val accept: Boolean,
+)
+
+@Serializable
+data class FileVerifiedResponseDto(
+    val v: Int,
+    val fileId: String,
+    val verified: Boolean,
+)
+
+@Serializable
+data class DownloadReceiptRequestDto(
+    val v: Int,
+    val sizeBytes: Long,
+    val sha256: String,
+)
+
+@Serializable
+data class TransferActionRequestDto(
+    val v: Int,
+)
+
+@Serializable
+data class TransferFailRequestDto(
+    val v: Int,
+    val code: String? = null,
+    val message: String? = null,
+)

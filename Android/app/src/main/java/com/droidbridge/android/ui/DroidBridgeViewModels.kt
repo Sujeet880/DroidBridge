@@ -7,12 +7,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.droidbridge.android.data.AppContainer
 import com.droidbridge.android.data.DeviceRepository
+import com.droidbridge.android.data.IncomingWifiOffer
 import com.droidbridge.android.data.QrPairingOutcome
 import com.droidbridge.android.data.SettingsRepository
 import com.droidbridge.android.data.TransferRepository
 import com.droidbridge.android.data.UnpairOutcome
 import com.droidbridge.android.data.UriFileMetadataReader
 import com.droidbridge.android.data.WifiDeviceRepository
+import com.droidbridge.android.data.WifiTransferCoordinator
+import com.droidbridge.android.ui.screens.ReceivingDestinationMode
 import com.droidbridge.android.model.ActiveTransfer
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.model.PickedFileItem
@@ -31,6 +34,9 @@ import kotlinx.coroutines.launch
 data class HomeUiState(
     val selectedDevice: MacDevice? = null,
     val unpairedDiscovered: List<DiscoveredMacEndpoint> = emptyList(),
+    val incomingOffers: List<IncomingWifiOffer> = emptyList(),
+    val safDestinationTreeUri: String? = null,
+    val offerErrorMessage: String? = null,
     val activeTransfers: List<ActiveTransfer> = emptyList(),
     val isDemoModeEnabled: Boolean = false,
 )
@@ -38,18 +44,33 @@ data class HomeUiState(
 class HomeViewModel(
     private val deviceRepository: DeviceRepository,
     private val transferRepository: TransferRepository,
+    private val transferCoordinator: WifiTransferCoordinator? = null,
+    private val settingsRepository: SettingsRepository? = null,
 ) : ViewModel() {
 
     private val wifiRepo = deviceRepository as? WifiDeviceRepository
+    private val _offerErrorMessage = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<HomeUiState> = combine(
+    private val baseStateFlow = combine(
         deviceRepository.selectedDevice,
         wifiRepo?.unpairedDiscoveredDevices ?: MutableStateFlow(emptyList()),
         transferRepository.activeTransfers,
     ) { device, unpaired, transfers ->
+        Triple(device, unpaired, transfers)
+    }
+
+    val uiState: StateFlow<HomeUiState> = combine(
+        baseStateFlow,
+        transferCoordinator?.pendingOffers ?: MutableStateFlow(emptyList()),
+        settingsRepository?.safDestinationTreeUri ?: MutableStateFlow(null),
+        _offerErrorMessage,
+    ) { (device, unpaired, transfers), offers, safTree, offerError ->
         HomeUiState(
             selectedDevice = device,
             unpairedDiscovered = unpaired,
+            incomingOffers = offers,
+            safDestinationTreeUri = safTree,
+            offerErrorMessage = offerError,
             activeTransfers = transfers,
             isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         )
@@ -59,10 +80,39 @@ class HomeViewModel(
         initialValue = HomeUiState(
             selectedDevice = deviceRepository.selectedDevice.value,
             unpairedDiscovered = wifiRepo?.unpairedDiscoveredDevices?.value ?: emptyList(),
+            incomingOffers = transferCoordinator?.pendingOffers?.value ?: emptyList(),
+            safDestinationTreeUri = settingsRepository?.safDestinationTreeUri?.value,
             activeTransfers = transferRepository.activeTransfers.value,
             isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         ),
     )
+
+    fun onSafFolderSelected(uri: Uri) {
+        settingsRepository?.updateSafDestinationTreeUri(uri.toString())
+        _offerErrorMessage.value = null
+    }
+
+    fun acceptOffer(offer: IncomingWifiOffer, mode: ReceivingDestinationMode) {
+        val coordinator = transferCoordinator ?: return
+        coordinator.acceptOffer(
+            offer = offer,
+            destinationMode = mode,
+            safTreeUri = settingsRepository?.safDestinationTreeUri?.value,
+        ).onFailure { err ->
+            _offerErrorMessage.value = err.message ?: "Unable to accept transfer."
+        }.onSuccess {
+            _offerErrorMessage.value = null
+        }
+    }
+
+    fun rejectOffer(offer: IncomingWifiOffer) {
+        transferCoordinator?.rejectOffer(offer)
+        _offerErrorMessage.value = null
+    }
+
+    fun dismissOfferError() {
+        _offerErrorMessage.value = null
+    }
 
     fun cancelTransfer(transferId: String) = transferRepository.cancelTransfer(transferId)
 
@@ -177,6 +227,7 @@ data class SendFilesUiState(
 
 class SendFilesViewModel(
     private val deviceRepository: DeviceRepository,
+    private val transferCoordinator: WifiTransferCoordinator? = null,
 ) : ViewModel() {
 
     private val _pickedFiles = MutableStateFlow<List<PickedFileItem>>(emptyList())
@@ -243,6 +294,27 @@ class SendFilesViewModel(
 
     fun dismissError() {
         _errorMessage.value = null
+    }
+
+    fun sendSelectedFiles(): Boolean {
+        val coordinator = transferCoordinator ?: return false
+        val device = deviceRepository.selectedDevice.value ?: run {
+            _errorMessage.value = "Select a connected MacBook first."
+            return false
+        }
+        val uris = _pickedFiles.value.map { it.uri }
+        val result = coordinator.sendFiles(device.id, uris)
+        return result.fold(
+            onSuccess = {
+                _pickedFiles.value = emptyList()
+                _errorMessage.value = null
+                true
+            },
+            onFailure = { err ->
+                _errorMessage.value = err.message ?: "Unable to start transfer."
+                false
+            },
+        )
     }
 }
 
@@ -337,11 +409,16 @@ class DroidBridgeViewModelFactory(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         return when {
             modelClass.isAssignableFrom(HomeViewModel::class.java) ->
-                HomeViewModel(container.deviceRepository, container.transferRepository) as T
+                HomeViewModel(
+                    container.deviceRepository,
+                    container.transferRepository,
+                    container.wifiTransferCoordinator,
+                    container.settingsRepository,
+                ) as T
             modelClass.isAssignableFrom(DevicesViewModel::class.java) ->
                 DevicesViewModel(container.deviceRepository) as T
             modelClass.isAssignableFrom(SendFilesViewModel::class.java) ->
-                SendFilesViewModel(container.deviceRepository) as T
+                SendFilesViewModel(container.deviceRepository, container.wifiTransferCoordinator) as T
             modelClass.isAssignableFrom(BrowseMacViewModel::class.java) ->
                 BrowseMacViewModel(container.deviceRepository) as T
             modelClass.isAssignableFrom(HistoryViewModel::class.java) ->

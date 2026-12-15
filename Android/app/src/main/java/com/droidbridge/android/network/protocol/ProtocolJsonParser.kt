@@ -18,11 +18,24 @@ object ProtocolJsonParser {
 
     const val MAX_JSON_BYTES = 256 * 1024 // 256 KiB
     const val SUPPORTED_VERSION = 1
+    const val MAX_FILES_PER_BATCH = 1000
+    const val MAX_RELATIVE_DEPTH = 32
 
     private val UUID_REGEX =
         Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val SPKI_HEX_REGEX = Regex("^[0-9a-f]{64}$")
     private val TOKEN_BASE64URL_REGEX = Regex("^[A-Za-z0-9_-]{43}$")
+    private val ALLOWED_DIRECTIONS = setOf("phone_to_mac", "mac_to_phone")
+    private val ALLOWED_TRANSFER_STATES = setOf(
+        "pending",
+        "accepted",
+        "transferring",
+        "completed",
+        "rejected",
+        "cancelled",
+        "failed",
+        "expired",
+    )
 
     private val strictJson = Json {
         ignoreUnknownKeys = true
@@ -90,6 +103,113 @@ object ProtocolJsonParser {
             requireVersion(dto.v)
             dto
         }.getOrNull()
+    }
+
+    fun encodeTransferManifest(manifest: TransferManifestDto): String {
+        validateTransferManifest(manifest)
+        return strictJson.encodeToString(TransferManifestDto.serializer(), manifest)
+    }
+
+    fun encodeTransferDecision(accept: Boolean): String =
+        strictJson.encodeToString(
+            TransferDecisionRequestDto.serializer(),
+            TransferDecisionRequestDto(v = SUPPORTED_VERSION, accept = accept),
+        )
+
+    fun encodeDownloadReceipt(sizeBytes: Long, sha256Hex: String): String {
+        if (sizeBytes < 0L) throw ProtocolValidationException("Negative receipt sizeBytes")
+        if (!SPKI_HEX_REGEX.matches(sha256Hex)) throw ProtocolValidationException("Invalid receipt sha256")
+        return strictJson.encodeToString(
+            DownloadReceiptRequestDto.serializer(),
+            DownloadReceiptRequestDto(v = SUPPORTED_VERSION, sizeBytes = sizeBytes, sha256 = sha256Hex),
+        )
+    }
+
+    fun encodeTransferAction(): String =
+        strictJson.encodeToString(
+            TransferActionRequestDto.serializer(),
+            TransferActionRequestDto(v = SUPPORTED_VERSION),
+        )
+
+    fun encodeTransferFail(code: String? = null, message: String? = null): String =
+        strictJson.encodeToString(
+            TransferFailRequestDto.serializer(),
+            TransferFailRequestDto(v = SUPPORTED_VERSION, code = code, message = message),
+        )
+
+    fun parseOffersResponse(rawJson: String): OffersResponseDto {
+        val dto: OffersResponseDto = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        dto.offers.forEach { validateTransferStatus(it) }
+        return dto
+    }
+
+    fun parseTransferStateResponse(rawJson: String): TransferStateResponseDto {
+        val dto: TransferStateResponseDto = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        requireUuid(dto.transferId, "transferId")
+        requireTransferState(dto.state)
+        return dto
+    }
+
+    fun parseTransferStatus(rawJson: String): TransferStatusDto {
+        val dto: TransferStatusDto = decodeStrict(rawJson)
+        validateTransferStatus(dto)
+        return dto
+    }
+
+    fun parseFileVerifiedResponse(rawJson: String): FileVerifiedResponseDto {
+        val dto: FileVerifiedResponseDto = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        requireUuid(dto.fileId, "fileId")
+        return dto
+    }
+
+    fun validateTransferStatus(status: TransferStatusDto) {
+        requireVersion(status.v)
+        validateTransferManifest(status.manifest)
+        requireTransferState(status.state)
+        status.verifiedFileIds.forEach { requireUuid(it, "verifiedFileIds") }
+    }
+
+    fun validateTransferManifest(manifest: TransferManifestDto) {
+        requireVersion(manifest.v)
+        requireUuid(manifest.transferId, "transferId")
+        if (manifest.direction !in ALLOWED_DIRECTIONS) {
+            throw ProtocolValidationException("Unsupported transfer direction: ${manifest.direction}")
+        }
+        if (manifest.files.isEmpty() || manifest.files.size > MAX_FILES_PER_BATCH) {
+            throw ProtocolValidationException("Invalid manifest file count: ${manifest.files.size}")
+        }
+        val seenIds = HashSet<String>(manifest.files.size)
+        for (file in manifest.files) {
+            requireUuid(file.fileId, "fileId")
+            if (!seenIds.add(file.fileId.lowercase())) {
+                throw ProtocolValidationException("Duplicate fileId in manifest")
+            }
+            if (file.sizeBytes < 0L) {
+                throw ProtocolValidationException("Negative file sizeBytes")
+            }
+            if (!SPKI_HEX_REGEX.matches(file.sha256)) {
+                throw ProtocolValidationException("Invalid file sha256")
+            }
+            if (file.path.isEmpty() || file.path.size > MAX_RELATIVE_DEPTH) {
+                throw ProtocolValidationException("Invalid file path depth: ${file.path.size}")
+            }
+            for (seg in file.path) {
+                if (seg.isEmpty() || seg == "." || seg == ".." ||
+                    seg.contains('/') || seg.contains('\\') || seg.contains('\u0000')
+                ) {
+                    throw ProtocolValidationException("Unsafe path segment in manifest")
+                }
+            }
+        }
+    }
+
+    private fun requireTransferState(state: String) {
+        if (state !in ALLOWED_TRANSFER_STATES) {
+            throw ProtocolValidationException("Unsupported transfer state: $state")
+        }
     }
 
     fun isValidUuid(value: String): Boolean = UUID_REGEX.matches(value)

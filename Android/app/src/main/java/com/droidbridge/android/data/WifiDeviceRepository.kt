@@ -47,6 +47,19 @@ sealed interface UnpairOutcome {
     data class Removed(val remoteRevoked: Boolean, val note: String) : UnpairOutcome
 }
 
+data class AuthenticatedPeerConnection(
+    val macId: String,
+    val displayName: String,
+    val host: String,
+    val port: Int,
+    val spkiSha256: String,
+    val pairId: String,
+    val bearerToken: String,
+) {
+    override fun toString(): String =
+        "AuthenticatedPeerConnection(macId=$macId, displayName=$displayName, host=$host, port=$port, pairId=$pairId, token=[REDACTED])"
+}
+
 /**
  * Production W1 implementation of [DeviceRepository]:
  * - Persists paired MacBooks in [TrustedPeerStore] (Android Keystore encrypted)
@@ -432,6 +445,39 @@ class WifiDeviceRepository(
                     "MacBook is offline (${revokeResult.message}). Credential removed locally; revoke on MacBook if needed.",
                 )
         }
+    }
+
+    fun getAuthenticatedPeers(): List<AuthenticatedPeerConnection> {
+        return _trustedRecords.value.mapNotNull { record ->
+            val key = record.macId.lowercase()
+            if (_authStatuses.value[key]?.first != PeerAuthStatus.AUTHENTICATED) return@mapNotNull null
+            val host = record.lastKnownHost ?: return@mapNotNull null
+            val port = record.lastKnownPort ?: return@mapNotNull null
+            AuthenticatedPeerConnection(
+                macId = record.macId,
+                displayName = record.displayName,
+                host = host,
+                port = port,
+                spkiSha256 = record.spkiSha256,
+                pairId = record.pairId,
+                bearerToken = record.bearerToken,
+            )
+        }
+    }
+
+    fun getAuthenticatedPeer(macId: String): AuthenticatedPeerConnection? =
+        getAuthenticatedPeers().firstOrNull { it.macId.equals(macId, ignoreCase = true) }
+
+    fun markPeerUnauthorized(macId: String, message: String) {
+        _authStatuses.update { it + (macId.lowercase() to (PeerAuthStatus.AUTH_REJECTED to message)) }
+    }
+
+    fun markPeerCertMismatch(macId: String, message: String) {
+        _authStatuses.update { it + (macId.lowercase() to (PeerAuthStatus.CERT_MISMATCH to message)) }
+    }
+
+    fun markPeerUnavailable(macId: String, message: String) {
+        _authStatuses.update { it + (macId.lowercase() to (PeerAuthStatus.UNAVAILABLE to message)) }
     }
 
     override fun selectDevice(deviceId: String) {

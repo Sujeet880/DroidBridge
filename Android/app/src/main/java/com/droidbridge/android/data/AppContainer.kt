@@ -41,6 +41,16 @@ class AppContainer(context: Context) {
         networkContextProvider = { PeerEndpointResolver.captureLocalNetworkContext(appContext) },
     )
 
+    val localTransferRepository = LocalTransferRepository(transferHistoryStore)
+
+    val wifiTransferCoordinator = WifiTransferCoordinator(
+        context = appContext,
+        wifiDeviceRepository = wifiDeviceRepository,
+        localTransferRepository = localTransferRepository,
+        apiClient = apiClient,
+        diagnosticLog = w1DiagnosticLog,
+    )
+
     val deviceRepository: DeviceRepository = wifiDeviceRepository
-    val transferRepository: TransferRepository = LocalTransferRepository(transferHistoryStore)
+    val transferRepository: TransferRepository = localTransferRepository
 }

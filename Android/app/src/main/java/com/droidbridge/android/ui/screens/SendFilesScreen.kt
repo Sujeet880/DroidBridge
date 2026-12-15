@@ -53,6 +53,7 @@ fun SendFilesScreen(
     onClearFiles: () -> Unit,
     onDismissError: () -> Unit,
     onChangeDevice: () -> Unit,
+    onSendFiles: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
@@ -225,6 +226,16 @@ fun SendFilesScreen(
                 PickedFileRow(
                     item = item,
                     onRemove = { onRemoveFile(item.uri) },
+                )
+            }
+            item {
+                Spacer(modifier = Modifier.height(DroidBridgeSpacing.compact))
+                PrimaryActionButton(
+                    label = "Send Files",
+                    icon = Icons.Outlined.UploadFile,
+                    enabled = uiState.selectedDevice?.connectionState == com.droidbridge.android.model.DeviceConnectionState.CONNECTED,
+                    onClick = onSendFiles,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

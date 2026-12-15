@@ -50,6 +50,8 @@ class LocalTransferRepository(
     private val occupiedSlots = HashSet<String>()
     private val cancelledBeforeStart = HashSet<String>()
     private val cleanupEntries = HashMap<String, Pair<AtomicBoolean, (() -> Unit)?>>()
+    private val destinationUris = HashMap<String, String?>()
+    private val errorDetails = HashMap<String, String?>()
 
     fun startSession(
         fileName: String,
@@ -57,6 +59,8 @@ class LocalTransferRepository(
         deviceName: String,
         direction: TransferDirection,
         totalBytes: Long?,
+        initialStatus: TransferStatus = TransferStatus.IN_PROGRESS,
+        initialSpeedLabel: String = "",
         onCleanup: (() -> Unit)? = null,
         transferId: String = UUID.randomUUID().toString(),
         block: suspend (sessionId: String) -> Unit,
@@ -64,7 +68,13 @@ class LocalTransferRepository(
         val job: Job
         synchronized(sessionLock) {
             if (occupiedSlots.contains(transferId) ||
-                _activeTransfers.value.any { it.id == transferId && it.status == TransferStatus.IN_PROGRESS }
+                _activeTransfers.value.any {
+                    it.id == transferId && (
+                        it.status == TransferStatus.IN_PROGRESS ||
+                            it.status == TransferStatus.PREPARING ||
+                            it.status == TransferStatus.CANCELLING
+                        )
+                }
             ) {
                 throw DuplicateSessionException("Transfer session '$transferId' is already active")
             }
@@ -76,6 +86,8 @@ class LocalTransferRepository(
 
             occupiedSlots.add(transferId)
             cleanupEntries[transferId] = AtomicBoolean(false) to onCleanup
+            destinationUris.remove(transferId)
+            errorDetails.remove(transferId)
 
             val session = ActiveTransfer(
                 id = transferId,
@@ -85,8 +97,8 @@ class LocalTransferRepository(
                 direction = direction,
                 totalBytes = totalBytes,
                 transferredBytes = 0L,
-                speedLabel = "",
-                status = TransferStatus.IN_PROGRESS,
+                speedLabel = initialSpeedLabel,
+                status = initialStatus,
                 isSimulated = false,
             )
             _activeTransfers.update { list -> list.filterNot { it.id == transferId } + session }
@@ -116,6 +128,8 @@ class LocalTransferRepository(
                         activeJobs.remove(transferId)
                         occupiedSlots.remove(transferId)
                         cancelledBeforeStart.remove(transferId)
+                        destinationUris.remove(transferId)
+                        errorDetails.remove(transferId)
                     }
                 }
             }
@@ -157,6 +171,41 @@ class LocalTransferRepository(
         }
     }
 
+    fun updateSessionStage(
+        transferId: String,
+        status: TransferStatus? = null,
+        totalBytes: Long? = null,
+        fileName: String? = null,
+        speedLabel: String? = null,
+        errorDetail: String? = null,
+        destinationUri: String? = null,
+    ) {
+        synchronized(sessionLock) {
+            if (errorDetail != null) errorDetails[transferId] = errorDetail
+            if (destinationUri != null) destinationUris[transferId] = destinationUri
+            _activeTransfers.update { list ->
+                list.map { session ->
+                    if (session.id == transferId && (
+                            session.status == TransferStatus.IN_PROGRESS ||
+                                session.status == TransferStatus.PREPARING ||
+                                session.status == TransferStatus.CANCELLING
+                            )
+                    ) {
+                        session.copy(
+                            status = status ?: session.status,
+                            totalBytes = totalBytes ?: session.totalBytes,
+                            fileName = fileName ?: session.fileName,
+                            speedLabel = speedLabel ?: session.speedLabel,
+                            errorDetail = errorDetail ?: session.errorDetail,
+                        )
+                    } else {
+                        session
+                    }
+                }
+            }
+        }
+    }
+
     override fun updateTransferProgress(
         transferId: String,
         transferredBytes: Long,
@@ -165,7 +214,11 @@ class LocalTransferRepository(
         synchronized(sessionLock) {
             _activeTransfers.update { list ->
                 list.map { session ->
-                    if (session.id == transferId && session.status == TransferStatus.IN_PROGRESS) {
+                    if (session.id == transferId && (
+                            session.status == TransferStatus.IN_PROGRESS ||
+                                session.status == TransferStatus.PREPARING
+                            )
+                    ) {
                         val clamped = when (val total = session.totalBytes) {
                             null -> transferredBytes.coerceAtLeast(0L)
                             else -> transferredBytes.coerceIn(0L, total.coerceAtLeast(0L))
@@ -209,9 +262,16 @@ class LocalTransferRepository(
     ) {
         synchronized(sessionLock) {
             var terminalSession: ActiveTransfer? = null
+            val savedUri = destinationUris.remove(transferId)
+            val savedError = errorDetails.remove(transferId)
             _activeTransfers.update { list ->
                 list.map { session ->
-                    if (session.id == transferId && session.status == TransferStatus.IN_PROGRESS) {
+                    if (session.id == transferId && (
+                            session.status == TransferStatus.IN_PROGRESS ||
+                                session.status == TransferStatus.PREPARING ||
+                                session.status == TransferStatus.CANCELLING
+                            )
+                    ) {
                         val updated = session.copy(
                             transferredBytes = if (status == TransferStatus.COMPLETED) {
                                 session.totalBytes ?: session.transferredBytes
@@ -220,6 +280,7 @@ class LocalTransferRepository(
                             },
                             status = status,
                             speedLabel = speedLabel,
+                            errorDetail = savedError ?: session.errorDetail,
                         )
                         terminalSession = updated
                         updated
@@ -241,6 +302,8 @@ class LocalTransferRepository(
                     timestampLabel = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                         .format(Date()),
                     isSimulated = false,
+                    destinationUri = if (status == TransferStatus.COMPLETED || savedError != null) savedUri else null,
+                    errorDetail = savedError ?: finished.errorDetail,
                 )
                 _history.value = historyStore.appendRecord(record)
             }

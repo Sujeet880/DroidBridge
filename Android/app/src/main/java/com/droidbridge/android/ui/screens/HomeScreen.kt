@@ -1,5 +1,6 @@
 package com.droidbridge.android.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,7 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -31,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.droidbridge.android.data.IncomingWifiOffer
 import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.ui.HomeUiState
 import com.droidbridge.android.ui.components.DeviceCard
@@ -49,6 +51,11 @@ fun HomeScreen(
     onReconnectDevice: (String) -> Unit,
     onCancelTransfer: (String) -> Unit,
     onDismissTransfer: (String) -> Unit,
+    onSendFiles: () -> Unit = {},
+    onSafFolderSelected: (Uri) -> Unit = {},
+    onAcceptOffer: (IncomingWifiOffer, ReceivingDestinationMode) -> Unit = { _, _ -> },
+    onRejectOffer: (IncomingWifiOffer) -> Unit = {},
+    onDismissOfferError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
@@ -102,38 +109,12 @@ fun HomeScreen(
                             )
                         }
                     } else {
-                        Card(
+                        PrimaryActionButton(
+                            label = "Send Files",
+                            icon = Icons.Outlined.UploadFile,
+                            onClick = onSendFiles,
                             modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.cardColors(containerColor = colors.surface),
-                            border = BorderStroke(1.dp, colors.border),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(DroidBridgeSpacing.standard),
-                                horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                androidx.compose.material3.Icon(
-                                    imageVector = Icons.Outlined.SwapHoriz,
-                                    contentDescription = null,
-                                    tint = colors.primaryAccent,
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Ready on local Wi-Fi",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.primaryText,
-                                    )
-                                    Text(
-                                        text = "Your Mac is paired and verified. File transfers will be enabled once transfer support is added.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.secondaryText,
-                                    )
-                                }
-                            }
-                        }
+                        )
                     }
                 } else {
                     EmptyStateView(
@@ -144,6 +125,45 @@ fun HomeScreen(
                         onAction = onAddDevice,
                     )
                 }
+            }
+        }
+
+        uiState.offerErrorMessage?.let { err ->
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.elevatedSurface,
+                    border = BorderStroke(1.dp, colors.error),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onDismissOfferError) {
+                            Text("OK", color = colors.primaryAccent)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.incomingOffers.isNotEmpty()) {
+            items(uiState.incomingOffers, key = { it.offerKey }) { offer ->
+                IncomingTransferOfferCard(
+                    offer = offer.toUi(),
+                    selectedSafTreeUri = uiState.safDestinationTreeUri,
+                    onSafFolderSelected = onSafFolderSelected,
+                    onAccept = { mode -> onAcceptOffer(offer, mode) },
+                    onReject = { onRejectOffer(offer) },
+                )
             }
         }
 

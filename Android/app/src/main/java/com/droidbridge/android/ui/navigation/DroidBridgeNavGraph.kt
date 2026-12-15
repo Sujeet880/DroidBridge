@@ -43,6 +43,7 @@ import com.droidbridge.android.ui.screens.DevicesScreen
 import com.droidbridge.android.ui.screens.HistoryScreen
 import com.droidbridge.android.ui.screens.HomeScreen
 import com.droidbridge.android.ui.screens.QrPairingScreen
+import com.droidbridge.android.ui.screens.SendFilesScreen
 import com.droidbridge.android.ui.screens.SettingsScreen
 import com.droidbridge.android.ui.theme.DroidBridgeTheme
 
@@ -56,6 +57,7 @@ sealed class DroidBridgeRoute(
     data object History : DroidBridgeRoute("history", "History", Icons.Outlined.History)
     data object Settings : DroidBridgeRoute("settings", "Settings", Icons.Outlined.Settings)
     data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair Mac")
+    data object SendFiles : DroidBridgeRoute("send_files", "Send Files")
 }
 
 private val bottomDestinations = listOf(
@@ -72,21 +74,29 @@ fun DroidBridgeApp(container: AppContainer) {
     val factory = DroidBridgeViewModelFactory(container)
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route
+    val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route ||
+        currentDestination?.route == DroidBridgeRoute.SendFiles.route
     val colors = DroidBridgeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, container) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> container.wifiDeviceRepository.startDiscovery()
-                Lifecycle.Event.ON_STOP -> container.wifiDeviceRepository.stopDiscovery()
+                Lifecycle.Event.ON_START -> {
+                    container.wifiDeviceRepository.startDiscovery()
+                    container.wifiTransferCoordinator.startForegroundPolling()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    container.wifiTransferCoordinator.stopForegroundPolling()
+                    container.wifiDeviceRepository.stopDiscovery()
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            container.wifiTransferCoordinator.stopForegroundPolling()
             container.wifiDeviceRepository.stopDiscovery()
         }
     }
@@ -97,6 +107,7 @@ fun DroidBridgeApp(container: AppContainer) {
         DroidBridgeRoute.History.route -> "History"
         DroidBridgeRoute.Settings.route -> "Settings"
         DroidBridgeRoute.QrPairing.route -> "Pair Mac"
+        DroidBridgeRoute.SendFiles.route -> "Send Files"
         else -> "DroidBridge"
     }
 
@@ -184,6 +195,34 @@ fun DroidBridgeApp(container: AppContainer) {
                     onReconnectDevice = { macId -> devicesVm.verifyTrustedDevice(macId) },
                     onCancelTransfer = vm::cancelTransfer,
                     onDismissTransfer = vm::dismissTransfer,
+                    onSendFiles = {
+                        navController.navigate(DroidBridgeRoute.SendFiles.route) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onSafFolderSelected = vm::onSafFolderSelected,
+                    onAcceptOffer = vm::acceptOffer,
+                    onRejectOffer = vm::rejectOffer,
+                    onDismissOfferError = vm::dismissOfferError,
+                )
+            }
+
+            composable(DroidBridgeRoute.SendFiles.route) {
+                val vm: com.droidbridge.android.ui.SendFilesViewModel = viewModel(factory = factory)
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                val context = androidx.compose.ui.platform.LocalContext.current
+                SendFilesScreen(
+                    uiState = uiState,
+                    onUrisSelected = { uris -> vm.onUrisSelected(context.contentResolver, uris) },
+                    onRemoveFile = vm::removeFile,
+                    onClearFiles = vm::clearFiles,
+                    onDismissError = vm::dismissError,
+                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onSendFiles = {
+                        if (vm.sendSelectedFiles()) {
+                            navController.popBackStack()
+                        }
+                    },
                 )
             }
 

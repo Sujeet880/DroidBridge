@@ -4,26 +4,43 @@ import android.util.Log
 import com.droidbridge.android.network.LocalNetworkContext
 import com.droidbridge.android.network.LocalNetworkValidator
 import com.droidbridge.android.network.W1DiagnosticLog
+import com.droidbridge.android.network.protocol.FileVerifiedResponseDto
 import com.droidbridge.android.network.protocol.InfoResponseDto
+import com.droidbridge.android.network.protocol.OffersResponseDto
 import com.droidbridge.android.network.protocol.PairRequestDto
 import com.droidbridge.android.network.protocol.PairResponseDto
 import com.droidbridge.android.network.protocol.ProtocolJsonParser
 import com.droidbridge.android.network.protocol.ProtocolValidationException
 import com.droidbridge.android.network.protocol.QrPairingPayload
+import com.droidbridge.android.network.protocol.TransferManifestDto
+import com.droidbridge.android.network.protocol.TransferStateResponseDto
+import com.droidbridge.android.network.protocol.TransferStatusDto
 import com.droidbridge.android.network.tls.PeerPinnedTls
+import com.droidbridge.android.transfer.SourceChangedException
+import com.droidbridge.android.transfer.StreamingEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.EventListener
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
+import okio.BufferedSink
 import java.io.IOException
+import java.io.InputStream
+import java.security.MessageDigest
 import java.security.cert.CertificateException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlin.coroutines.CoroutineContext
 
 sealed interface PairingApiResult {
     data class Success(val response: PairResponseDto) : PairingApiResult
@@ -47,6 +64,14 @@ sealed interface RevokeApiResult {
     data object RemoteRevoked : RevokeApiResult
     data object UnauthorizedOrAlreadyRevoked : RevokeApiResult
     data class OfflineOrFailed(val message: String) : RevokeApiResult
+}
+
+sealed interface W2ApiResult<out T> {
+    data class Success<T>(val data: T) : W2ApiResult<T>
+    data class Unauthorized(val message: String) : W2ApiResult<Nothing>
+    data class CertificateMismatch(val reason: String) : W2ApiResult<Nothing>
+    data class HttpError(val httpCode: Int, val errorCode: String?, val message: String) : W2ApiResult<Nothing>
+    data class NetworkError(val message: String) : W2ApiResult<Nothing>
 }
 
 /**
@@ -77,6 +102,7 @@ class DroidBridgeApiClient(
     )
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val octetStreamMediaType = "application/octet-stream".toMediaType()
 
     suspend fun pair(
         payload: QrPairingPayload,
@@ -269,6 +295,401 @@ class DroidBridgeApiClient(
 
     private fun safeLog(message: String) {
         diagnosticLog.record("API", message)
+    }
+
+    suspend fun getOffers(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+    ): W2ApiResult<OffersResponseDto> = executeJsonGet(
+        host = host,
+        port = port,
+        path = "/v1/offers",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        parser = ProtocolJsonParser::parseOffersResponse,
+    )
+
+    suspend fun createTransfer(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        manifest: TransferManifestDto,
+    ): W2ApiResult<TransferStateResponseDto> {
+        val body = try {
+            ProtocolJsonParser.encodeTransferManifest(manifest)
+        } catch (e: ProtocolValidationException) {
+            return W2ApiResult.HttpError(400, "INVALID_REQUEST", e.message ?: "Invalid manifest")
+        }
+        return executeJsonPost(
+            host = host,
+            port = port,
+            path = "/v1/transfers",
+            expectedSpki = expectedSpki,
+            bearerToken = bearerToken,
+            bodyJson = body,
+            expectedCodes = setOf(200, 201),
+            parser = ProtocolJsonParser::parseTransferStateResponse,
+        )
+    }
+
+    suspend fun getTransferStatus(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+    ): W2ApiResult<TransferStatusDto> = executeJsonGet(
+        host = host,
+        port = port,
+        path = "/v1/transfers/$transferId",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        parser = ProtocolJsonParser::parseTransferStatus,
+    )
+
+    suspend fun decideOffer(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+        accept: Boolean,
+    ): W2ApiResult<TransferStateResponseDto> = executeJsonPost(
+        host = host,
+        port = port,
+        path = "/v1/transfers/$transferId/decision",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        bodyJson = ProtocolJsonParser.encodeTransferDecision(accept),
+        expectedCodes = setOf(200),
+        parser = ProtocolJsonParser::parseTransferStateResponse,
+    )
+
+    suspend fun sendDownloadReceipt(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+        fileId: String,
+        sizeBytes: Long,
+        sha256Hex: String,
+    ): W2ApiResult<FileVerifiedResponseDto> {
+        val body = try {
+            ProtocolJsonParser.encodeDownloadReceipt(sizeBytes, sha256Hex)
+        } catch (e: ProtocolValidationException) {
+            return W2ApiResult.HttpError(400, "INVALID_REQUEST", e.message ?: "Invalid receipt")
+        }
+        return executeJsonPost(
+            host = host,
+            port = port,
+            path = "/v1/transfers/$transferId/files/$fileId/receipt",
+            expectedSpki = expectedSpki,
+            bearerToken = bearerToken,
+            bodyJson = body,
+            expectedCodes = setOf(200),
+            parser = ProtocolJsonParser::parseFileVerifiedResponse,
+        )
+    }
+
+    suspend fun completeTransfer(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+    ): W2ApiResult<TransferStateResponseDto> = executeJsonPost(
+        host = host,
+        port = port,
+        path = "/v1/transfers/$transferId/complete",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        bodyJson = ProtocolJsonParser.encodeTransferAction(),
+        expectedCodes = setOf(200),
+        parser = ProtocolJsonParser::parseTransferStateResponse,
+    )
+
+    suspend fun cancelTransfer(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+    ): W2ApiResult<TransferStateResponseDto> = executeJsonPost(
+        host = host,
+        port = port,
+        path = "/v1/transfers/$transferId/cancel",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        bodyJson = ProtocolJsonParser.encodeTransferAction(),
+        expectedCodes = setOf(200),
+        parser = ProtocolJsonParser::parseTransferStateResponse,
+    )
+
+    suspend fun failTransfer(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+        code: String? = null,
+        message: String? = null,
+    ): W2ApiResult<TransferStateResponseDto> = executeJsonPost(
+        host = host,
+        port = port,
+        path = "/v1/transfers/$transferId/fail",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        bodyJson = ProtocolJsonParser.encodeTransferFail(code, message),
+        expectedCodes = setOf(200),
+        parser = ProtocolJsonParser::parseTransferStateResponse,
+    )
+
+    suspend fun uploadFile(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+        fileId: String,
+        expectedSizeBytes: Long,
+        expectedSha256Hex: String,
+        openStream: () -> InputStream,
+        onBytesSent: (Long) -> Unit,
+    ): W2ApiResult<FileVerifiedResponseDto> = withContext(Dispatchers.IO) {
+        val callerContext = currentCoroutineContext()
+        val client = streamingClient(host, expectedSpki)
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port/v1/transfers/$transferId/files/$fileId"
+
+        val streamingBody = object : RequestBody() {
+            override fun contentType(): MediaType = octetStreamMediaType
+            override fun contentLength(): Long = expectedSizeBytes
+            override fun isOneShot(): Boolean = true
+
+            override fun writeTo(sink: BufferedSink) {
+                val buffer = ByteArray(StreamingEngine.DEFAULT_BUFFER_SIZE_BYTES)
+                val digest = MessageDigest.getInstance("SHA-256")
+                var sent = 0L
+                openStream().use { input ->
+                    while (true) {
+                        callerContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read > 0) {
+                            sent += read
+                            if (sent > expectedSizeBytes) {
+                                throw SourceChangedException("Source file grew beyond manifest size")
+                            }
+                            digest.update(buffer, 0, read)
+                            sink.write(buffer, 0, read)
+                            onBytesSent(sent)
+                        }
+                    }
+                }
+                if (sent != expectedSizeBytes) {
+                    throw SourceChangedException("Source file size changed ($sent != $expectedSizeBytes)")
+                }
+                val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!actualHex.equals(expectedSha256Hex, ignoreCase = true)) {
+                    throw SourceChangedException("Source file content changed before upload completed")
+                }
+            }
+        }
+
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .put(streamingBody)
+                .build()
+            client.newCall(request).execute().use { response ->
+                val rawBody = readBoundedBody(response.body)
+                parseW2Response(response.code, rawBody, setOf(200), ProtocolJsonParser::parseFileVerifiedResponse)
+            }
+        } catch (t: Throwable) {
+            mapW2Throwable("PUT file", host, port, t)
+        }
+    }
+
+    suspend fun <T> downloadFile(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        transferId: String,
+        fileId: String,
+        expectedSizeBytes: Long,
+        consumeStream: suspend (InputStream) -> T,
+    ): W2ApiResult<T> = withContext(Dispatchers.IO) {
+        val client = streamingClient(host, expectedSpki)
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port/v1/transfers/$transferId/files/$fileId"
+
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) {
+                    return@withContext W2ApiResult.Unauthorized("MacBook rejected the pairing credential.")
+                }
+                if (response.code != 200) {
+                    val rawErr = readBoundedBody(response.body)
+                    val err = ProtocolJsonParser.parseErrorEnvelope(rawErr)
+                    return@withContext W2ApiResult.HttpError(
+                        httpCode = response.code,
+                        errorCode = err?.error?.code,
+                        message = err?.error?.message ?: "HTTP ${response.code}",
+                    )
+                }
+                val body = response.body ?: return@withContext W2ApiResult.NetworkError("Empty response body")
+                val contentLength = body.contentLength()
+                if (contentLength >= 0L && contentLength != expectedSizeBytes) {
+                    return@withContext W2ApiResult.HttpError(
+                        422,
+                        "INTEGRITY_MISMATCH",
+                        "Content-Length mismatch ($contentLength != $expectedSizeBytes)",
+                    )
+                }
+                val result = consumeStream(body.byteStream())
+                W2ApiResult.Success(result)
+            }
+        } catch (t: Throwable) {
+            mapW2Throwable("GET file", host, port, t)
+        }
+    }
+
+    private fun streamingClient(host: String, expectedSpki: String): OkHttpClient {
+        return clientFactory(host, expectedSpki, 60L, networkContextProvider())
+            .newBuilder()
+            .writeTimeout(60L, TimeUnit.SECONDS)
+            .callTimeout(0L, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private suspend fun <T> executeJsonGet(
+        host: String,
+        port: Int,
+        path: String,
+        expectedSpki: String,
+        bearerToken: String,
+        parser: (String) -> T,
+    ): W2ApiResult<T> = withContext(Dispatchers.IO) {
+        val client = clientFactory(host, expectedSpki, 15L, networkContextProvider())
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port$path"
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                val rawBody = readBoundedBody(response.body)
+                parseW2Response(response.code, rawBody, setOf(200), parser)
+            }
+        } catch (t: Throwable) {
+            mapW2Throwable("GET $path", host, port, t)
+        }
+    }
+
+    private suspend fun <T> executeJsonPost(
+        host: String,
+        port: Int,
+        path: String,
+        expectedSpki: String,
+        bearerToken: String,
+        bodyJson: String,
+        expectedCodes: Set<Int>,
+        parser: (String) -> T,
+    ): W2ApiResult<T> = withContext(Dispatchers.IO) {
+        val client = clientFactory(host, expectedSpki, 15L, networkContextProvider())
+        val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port$path"
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $bearerToken")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val rawBody = readBoundedBody(response.body)
+                parseW2Response(response.code, rawBody, expectedCodes, parser)
+            }
+        } catch (t: Throwable) {
+            mapW2Throwable("POST $path", host, port, t)
+        }
+    }
+
+    private fun <T> parseW2Response(
+        code: Int,
+        rawBody: String,
+        expectedCodes: Set<Int>,
+        parser: (String) -> T,
+    ): W2ApiResult<T> {
+        if (code == 401) {
+            return W2ApiResult.Unauthorized("MacBook rejected the pairing credential.")
+        }
+        if (code in expectedCodes) {
+            return try {
+                W2ApiResult.Success(parser(rawBody))
+            } catch (e: ProtocolValidationException) {
+                W2ApiResult.HttpError(502, "INVALID_RESPONSE", e.message ?: "Invalid protocol response")
+            }
+        }
+        val err = ProtocolJsonParser.parseErrorEnvelope(rawBody)
+        return W2ApiResult.HttpError(
+            httpCode = code,
+            errorCode = err?.error?.code,
+            message = err?.error?.message ?: "HTTP $code",
+        )
+    }
+
+    private fun <T> mapW2Throwable(
+        op: String,
+        host: String,
+        port: Int,
+        t: Throwable,
+    ): W2ApiResult<T> {
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        safeLog("$op failed ($host:$port): ${t::class.java.simpleName}: ${t.message}")
+        return when (t) {
+            is CertificateException -> W2ApiResult.CertificateMismatch(t.message ?: "Certificate verification failed")
+            is SSLPeerUnverifiedException -> W2ApiResult.CertificateMismatch("Mac certificate identity mismatch")
+            is SSLHandshakeException -> {
+                if (t.cause is CertificateException) {
+                    W2ApiResult.CertificateMismatch(t.cause?.message ?: "Certificate pin mismatch")
+                } else {
+                    W2ApiResult.NetworkError("TLS handshake failed")
+                }
+            }
+            is SourceChangedException -> W2ApiResult.HttpError(409, "SOURCE_CHANGED", t.message ?: "Source file changed")
+            else -> W2ApiResult.NetworkError(t.message ?: "Network error")
+        }
+    }
+
+    private fun readBoundedBody(body: ResponseBody?): String {
+        if (body == null) return ""
+        val declared = body.contentLength()
+        if (declared > ProtocolJsonParser.MAX_JSON_BYTES) {
+            throw IOException("Response body exceeds 256 KiB limit")
+        }
+        val stream = body.byteStream()
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > ProtocolJsonParser.MAX_JSON_BYTES) {
+                throw IOException("Response body exceeds 256 KiB limit")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray().toString(Charsets.UTF_8)
     }
 
     private fun readBoundedBody(bytes: ByteArray?): String {

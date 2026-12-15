@@ -302,4 +302,25 @@ class AndroidTlsCompatibilityTest {
         val holder = builder.build(signer)
         return JcaX509CertificateConverter().getCertificate(holder)
     }
+
+    @Test
+    fun swiftGeneratedLeafCertificate_passesPeerPinnedTls() {
+        val derBase64 = "MIIB+DCCAZ6gAwIBAgIUO+L9+6nfkGDCMaaxTsne4rxKDHkwCgYIKoZIzj0EAwIw" +
+            "UTE5MDcGA1UEAwwwRHJvaWRCcmlkZ2UgODU2NjAzZDItZTVjZS00NzhlLTljYmIt" +
+            "NzQ3YmZkZTA4ZjcxMRQwEgYDVQQKDAtEcm9pZEJyaWRnZTAeFw0yNjEyMTUwMzQ0" +
+            "MzBaFw0yNzEyMTUwMzQ1MzBaMFExOTA3BgNVBAMMMERyb2lkQnJpZGdlIDg1NjYw" +
+            "M2QyLWU1Y2UtNDc4ZS05Y2JiLTc0N2JmZGUwOGY3MTEUMBIGA1UECgwLRHJvaWRC" +
+            "cmlkZ2UwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASFGoW7l07DsTXDWpGaGH55" +
+            "3dHddagtdaGzO6owVCLCZGsoN9PPP84kPHlTD/X3S+bZXQ+NbHl2YmMCQjq4TXzg" +
+            "o1QwUjAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggr" +
+            "BgEFBQcDATAdBgNVHQ4EFgQUuWeg+xs1e34jEcW2dhiU1DsQnqAwCgYIKoZIzj0E" +
+            "AwIDSAAwRQIgTMqTKKZjcbc+rjDcgPHKchoF1IPGhQ4LxDQGjFHAW3oCIQDUxhT5" +
+            "B4OBq9hIO62XkD14aMN6/+wt2FqGz+HqMDM87Q=="
+        val der = android.util.Base64.decode(derBase64, android.util.Base64.DEFAULT)
+        val cf = java.security.cert.CertificateFactory.getInstance("X.509")
+        val cert = cf.generateCertificate(java.io.ByteArrayInputStream(der)) as X509Certificate
+        val spki = PeerPinnedTls.computeSpkiSha256Hex(cert)
+        assertEquals("256b1c7c4969d5d5b4b93260726821c3b0f10ffe884449a8cb95961dffa23603", spki)
+        PeerPinnedTls.verifyPinnedSelfSignedCertificate(arrayOf(cert), spki)
+    }
 }
