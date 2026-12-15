@@ -41,6 +41,7 @@ data class HomeUiState(
     val safDestinationTreeUri: String? = null,
     val offerErrorMessage: String? = null,
     val activeTransfers: List<ActiveTransfer> = emptyList(),
+    val recentTransfers: List<TransferRecord> = emptyList(),
     val isDemoModeEnabled: Boolean = false,
 )
 
@@ -67,7 +68,8 @@ class HomeViewModel(
         transferCoordinator?.pendingOffers ?: MutableStateFlow(emptyList()),
         settingsRepository?.safDestinationTreeUri ?: MutableStateFlow(null),
         _offerErrorMessage,
-    ) { (device, unpaired, transfers), offers, safTree, offerError ->
+        transferRepository.history,
+    ) { (device, unpaired, transfers), offers, safTree, offerError, history ->
         HomeUiState(
             selectedDevice = device,
             unpairedDiscovered = unpaired,
@@ -75,6 +77,7 @@ class HomeViewModel(
             safDestinationTreeUri = safTree,
             offerErrorMessage = offerError,
             activeTransfers = transfers,
+            recentTransfers = history.take(2),
             isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         )
     }.stateIn(
@@ -86,6 +89,7 @@ class HomeViewModel(
             incomingOffers = transferCoordinator?.pendingOffers?.value ?: emptyList(),
             safDestinationTreeUri = settingsRepository?.safDestinationTreeUri?.value,
             activeTransfers = transferRepository.activeTransfers.value,
+            recentTransfers = transferRepository.history.value.take(2),
             isDemoModeEnabled = transferRepository.isDemoModeEnabled,
         ),
     )

@@ -161,25 +161,14 @@ fun DeviceCard(
         }
     }
 
-    if (onClick != null) {
-        Card(
-            onClick = onClick,
-            modifier = modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = containerColor),
-            border = border,
-        ) {
-            content()
-        }
-    } else {
-        Card(
-            modifier = modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = containerColor),
-            border = border,
-        ) {
-            content()
-        }
+    LiquidGlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 20.dp,
+        selected = isSelected,
+        accentGlow = isSelected,
+        onClick = onClick,
+    ) {
+        content()
     }
 }
 
@@ -519,25 +508,13 @@ fun PrimaryActionButton(
     enabled: Boolean = true,
     icon: ImageVector? = null,
 ) {
-    val colors = DroidBridgeTheme.colors
-    Button(
+    SageCapsuleButton(
+        label = label,
         onClick = onClick,
+        modifier = modifier,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = MaterialTheme.shapes.small,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.primaryAccent,
-            contentColor = colors.onPrimary,
-            disabledContainerColor = colors.disabledSurface,
-            disabledContentColor = colors.disabledText,
-        ),
-    ) {
-        if (icon != null) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(DroidBridgeSpacing.related))
-        }
-        Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+        icon = icon,
+    )
 }
 
 @Composable
@@ -552,10 +529,11 @@ fun SecondaryActionButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = MaterialTheme.shapes.small,
+        modifier = modifier.heightIn(min = 50.dp),
+        shape = RoundedCornerShape(50),
         border = BorderStroke(1.dp, if (enabled) colors.border else colors.disabledSurface),
         colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = colors.elevatedSurface.copy(alpha = 0.55f),
             contentColor = colors.primaryText,
             disabledContentColor = colors.disabledText,
         ),
@@ -629,12 +607,10 @@ fun ActionTile(
     badgeText: String? = null,
 ) {
     val colors = DroidBridgeTheme.colors
-    Card(
-        onClick = onClick,
+    LiquidGlassSurface(
         modifier = modifier.heightIn(min = 64.dp),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
+        cornerRadius = 20.dp,
+        onClick = onClick,
     ) {
         Row(
             modifier = Modifier

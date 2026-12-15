@@ -1,13 +1,13 @@
 # DroidBridge — Android UI/UX Implementation Guidelines
 
-Permanent design reference for all Android screens (`W1`, `W2`, `W3`, `W4`, Phase 3, Phase 4, and release). Implements the Master Control Production UI/UX and Visual Design Specification v1.0.
+Permanent design reference for all Android screens (`W1`, `W2`, `W3`, `W4`, Phase 3, Phase 4, and release). Implements the approved **Concept 02 — Liquid Glass** Production Visual Design Specification.
 
 ## 1. Design Philosophy
 
 **Simple on the outside. Powerful on the inside.**
-- Warm charcoal dark backgrounds, muted sage-green primary accent, soft ivory typography, subtle olive-toned surfaces, restrained muted gold accents, and native system typography (Roboto).
-- No Material blue/purple accents, pure black/white large surfaces, neon colors, decorative illustrations, or heavy shadows.
-- Dynamic wallpaper-driven colors are disabled.
+- Neutral midnight-black and graphite Liquid Glass surfaces (`#101115` background, `#1C1E23` surface, `#292D33` elevated surface, `#353B43` glass surface), sage-green primary accents (`#D0DDBA` / `#B8CD97`), crisp alabaster typography (`#F5F5F7`), subtle top-edge specular borders (`#393E46`), muted folder gold (`#D8B66E`), and native system typography.
+- Cached gradient brushes and specular highlights in `LiquidGlassSurface` ensure smooth 60fps scrolling on API 26–37 without expensive continuous backdrop blur over scrolling lists.
+- No Material blue/purple accents, neon colors, decorative clutter, or dynamic wallpaper-driven colors.
 
 ## 2. Color Tokens (`ui/theme/Color.kt`)
 
@@ -15,24 +15,26 @@ Permanent design reference for all Android screens (`W1`, `W2`, `W3`, `W4`, Phas
 
 | Token | HEX |
 | --- | --- |
-| Background | `#191B18` |
-| Surface | `#282B24` |
-| Navigation Surface | `#131512` |
-| Elevated Surface | `#30342B` |
-| Primary Accent | `#C2CB9C` |
-| On Primary | `#191B18` |
-| Primary Text | `#EEEBDD` |
-| Secondary Text | `#B0B2A6` |
-| Tertiary Text | `#858A7E` |
-| Border / Divider | `#393D34` |
-| Selected Surface | `#363D2E` |
-| Disabled Surface | `#292C26` |
-| Disabled Text | `#777B71` |
-| Progress Track | `#34392F` |
-| Muted Gold | `#C8A675` |
-| Success | `#8DBB87` |
-| Warning | `#D4B078` |
-| Error | `#D98680` |
+| Background | `#101115` |
+| Surface | `#1C1E23` |
+| Navigation Surface | `#1C1E23` |
+| Elevated Surface | `#292D33` |
+| Glass Surface | `#353B43` |
+| Primary Accent | `#D0DDBA` |
+| Strong Accent | `#B8CD97` |
+| On Primary | `#101115` |
+| Primary Text | `#F5F5F7` |
+| Secondary Text | `#B9BDC7` |
+| Tertiary Text | `#858C98` |
+| Border / Divider | `#393E46` |
+| Selected Surface | `#283024` |
+| Disabled Surface | `#202329` |
+| Disabled Text | `#6C727D` |
+| Progress Track | `#2D323A` |
+| Folder Accent | `#D8B66E` |
+| Success | `#91C988` |
+| Warning | `#D8B66E` |
+| Error | `#EF8989` |
 
 ### Light Theme
 

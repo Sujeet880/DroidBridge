@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LaptopMac
@@ -51,6 +52,8 @@ import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.ui.SettingsUiState
 import com.droidbridge.android.ui.components.EmptyStateView
+import com.droidbridge.android.ui.components.LiquidGlassDestructiveButton
+import com.droidbridge.android.ui.components.LiquidGlassSurface
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.components.StatusPill
@@ -150,11 +153,9 @@ fun PhoneStorageAccessScreen(
             val pairId = uiState.pairIdsByMacId[mac.id]
             val syncStatus = pairId?.let { uiState.grantSyncStatuses[it.lowercase()] }
             item {
-                Card(
+                LiquidGlassSurface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = colors.surface),
-                    border = BorderStroke(1.dp, colors.border),
+                    cornerRadius = 20.dp,
                 ) {
                     Column(
                         modifier = Modifier.padding(DroidBridgeSpacing.standard),
@@ -224,13 +225,6 @@ fun PhoneStorageAccessScreen(
                                 onClick = { guidedMultiAuthorize = true },
                                 modifier = Modifier.weight(1f),
                             )
-                            if (macGrants.isNotEmpty()) {
-                                SecondaryActionButton(
-                                    label = "Revoke All",
-                                    onClick = { confirmRevokeAllMac = mac },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
                         }
                     }
                 }
@@ -289,6 +283,14 @@ fun PhoneStorageAccessScreen(
                         onToggleAccess = { onToggleGrantAccess(grant.grantId) },
                         onToggleDelete = { onToggleGrantAllowDelete(grant.grantId) },
                         onRemove = { confirmRemoveGrant = grant },
+                    )
+                }
+                item {
+                    LiquidGlassDestructiveButton(
+                        label = "Revoke All Access",
+                        icon = Icons.Outlined.DeleteOutline,
+                        onClick = { confirmRevokeAllMac = mac },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

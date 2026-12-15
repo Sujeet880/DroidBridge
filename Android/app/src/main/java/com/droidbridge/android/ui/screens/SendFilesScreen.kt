@@ -31,8 +31,6 @@ import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +59,7 @@ import com.droidbridge.android.model.formatFileSize
 import com.droidbridge.android.ui.SendFilesUiState
 import com.droidbridge.android.ui.components.ConnectionIndicator
 import com.droidbridge.android.ui.components.EmptyStateView
+import com.droidbridge.android.ui.components.LiquidGlassSurface
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
@@ -115,11 +114,9 @@ fun SendFilesScreen(
         verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.standard),
     ) {
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Row(
                     modifier = Modifier
@@ -322,11 +319,9 @@ private fun PickedFileRow(
         }
     }
 
-    Card(
+    LiquidGlassSurface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
+        cornerRadius = 16.dp,
     ) {
         Row(
             modifier = Modifier

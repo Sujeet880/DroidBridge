@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -38,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.droidbridge.android.BuildConfig
 import com.droidbridge.android.model.ThemeMode
 import com.droidbridge.android.ui.SettingsUiState
+import com.droidbridge.android.ui.components.LiquidGlassSurface
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
@@ -84,11 +82,9 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.standard),
     ) {
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(DroidBridgeSpacing.standard),
@@ -117,11 +113,9 @@ fun SettingsScreen(
         }
 
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(DroidBridgeSpacing.standard),
@@ -166,11 +160,9 @@ fun SettingsScreen(
         }
 
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(DroidBridgeSpacing.standard),
@@ -210,11 +202,9 @@ fun SettingsScreen(
         }
 
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(DroidBridgeSpacing.standard),
@@ -244,11 +234,9 @@ fun SettingsScreen(
         }
 
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(DroidBridgeSpacing.standard),
@@ -274,11 +262,9 @@ fun SettingsScreen(
         }
 
         item {
-            Card(
+            LiquidGlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
+                cornerRadius = 20.dp,
             ) {
                 Column(
                     modifier = Modifier.padding(DroidBridgeSpacing.standard),

@@ -1,12 +1,18 @@
 package com.droidbridge.android.ui.navigation
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
@@ -35,7 +41,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.droidbridge.android.ui.components.LiquidGlassSurface
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -188,7 +197,25 @@ fun DroidBridgeApp(container: AppContainer) {
         containerColor = colors.background,
         topBar = {
             TopAppBar(
-                title = { Text(currentTitle) },
+                title = {
+                    if (currentDestination?.route == DroidBridgeRoute.Home.route) {
+                        androidx.compose.foundation.layout.Row(
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+                        ) {
+                            com.droidbridge.android.ui.components.DroidBridgeBrandMark()
+                            Text(
+                                text = currentTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = currentTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = colors.background,
                     titleContentColor = colors.primaryText,
@@ -208,31 +235,62 @@ fun DroidBridgeApp(container: AppContainer) {
         },
         bottomBar = {
             if (!isSubScreen) {
-                NavigationBar(
-                    containerColor = colors.navigationSurface,
-                    contentColor = colors.primaryText,
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    bottomDestinations.forEach { destination ->
-                        val selected = currentDestination?.hierarchy?.any {
-                            it.route == destination.route
-                        } == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { navigateTopLevel(destination.route) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = colors.primaryAccent,
-                                selectedTextColor = colors.primaryAccent,
-                                indicatorColor = colors.selectedSurface,
-                                unselectedIconColor = colors.secondaryText,
-                                unselectedTextColor = colors.secondaryText,
-                            ),
-                            icon = {
-                                destination.icon?.let { icon ->
-                                    Icon(imageVector = icon, contentDescription = destination.title)
+                    LiquidGlassSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 26.dp,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            bottomDestinations.forEach { destination ->
+                                val selected = currentDestination?.hierarchy?.any {
+                                    it.route == destination.route
+                                } == true
+                                val tint = if (selected) colors.primaryAccent else colors.secondaryText
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(
+                                            if (selected) colors.strongAccent.copy(alpha = 0.14f)
+                                            else Color.Transparent,
+                                        )
+                                        .clickable { navigateTopLevel(destination.route) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        destination.icon?.let { icon ->
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = destination.title,
+                                                tint = tint,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = destination.title,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tint,
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
-                            },
-                            label = { Text(destination.title) },
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -278,6 +336,7 @@ fun DroidBridgeApp(container: AppContainer) {
                             launchSingleTop = true
                         }
                     },
+                    onOpenHistory = { navigateTopLevel(DroidBridgeRoute.History.route) },
                     onSafFolderSelected = vm::onSafFolderSelected,
                     onAcceptOffer = vm::acceptOffer,
                     onRejectOffer = vm::rejectOffer,

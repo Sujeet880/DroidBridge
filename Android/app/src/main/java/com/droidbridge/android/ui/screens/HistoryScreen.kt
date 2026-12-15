@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -170,9 +171,18 @@ fun HistoryScreen(
                                     selected = filter == option,
                                     onClick = { filter = option },
                                     label = { Text(option.label) },
+                                    shape = RoundedCornerShape(50.dp),
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = colors.selectedSurface,
-                                        selectedLabelColor = colors.primaryAccent,
+                                        selectedContainerColor = colors.primaryAccent,
+                                        selectedLabelColor = colors.background,
+                                        containerColor = colors.elevatedSurface,
+                                        labelColor = colors.secondaryText,
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = filter == option,
+                                        borderColor = colors.border,
+                                        selectedBorderColor = colors.strongAccent,
                                     ),
                                 )
                             }

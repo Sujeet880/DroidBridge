@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droidbridge.android.model.formatFileSize
+import com.droidbridge.android.ui.components.LiquidGlassSurface
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
@@ -113,11 +114,9 @@ fun IncomingTransferOfferCard(
     val canAccept = destinationMode == ReceivingDestinationMode.MEDIA_STORE_DOWNLOADS || hasValidSaf
     var expanded by remember(offer.transferId) { mutableStateOf(false) }
 
-    Card(
+    LiquidGlassSurface(
         modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
+        cornerRadius = 24.dp,
     ) {
         Column(
             modifier = Modifier.padding(DroidBridgeSpacing.standard),

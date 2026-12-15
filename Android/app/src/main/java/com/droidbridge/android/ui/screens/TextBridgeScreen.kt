@@ -3,8 +3,9 @@ package com.droidbridge.android.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.automirrored.outlined.TextSnippet
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -26,22 +29,23 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LaptopMac
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,7 +55,8 @@ import com.droidbridge.android.data.textbridge.SentTextStatus
 import com.droidbridge.android.data.textbridge.TextBridgeValidation
 import com.droidbridge.android.ui.TextBridgeUiState
 import com.droidbridge.android.ui.components.EmptyStateView
-import com.droidbridge.android.ui.components.PrimaryActionButton
+import com.droidbridge.android.ui.components.LiquidGlassSurface
+import com.droidbridge.android.ui.components.SageCapsuleButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
 import com.droidbridge.android.ui.theme.DroidBridgeTheme
@@ -81,25 +86,12 @@ fun TextBridgeScreen(
         verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.standard),
     ) {
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = colors.surface),
-                border = BorderStroke(1.dp, colors.border),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(DroidBridgeSpacing.standard),
-                    verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
+            if (uiState.connectedMacs.isEmpty()) {
+                LiquidGlassSurface(
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Send Text",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.primaryText,
-                    )
-
-                    if (uiState.connectedMacs.isEmpty()) {
+                    Box(modifier = Modifier.padding(DroidBridgeSpacing.standard)) {
                         EmptyStateView(
                             icon = Icons.Outlined.LaptopMac,
                             title = "No Connected Mac",
@@ -107,7 +99,19 @@ fun TextBridgeScreen(
                             actionLabel = "Open Devices",
                             onAction = onOpenDevices,
                         )
-                    } else {
+                    }
+                }
+            } else {
+                LiquidGlassSurface(
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -118,14 +122,21 @@ fun TextBridgeScreen(
                                     selected = selected,
                                     onClick = { onSelectMac(mac.id) },
                                     label = { Text(mac.name) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.LaptopMac,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = colors.primaryAccent.copy(alpha = 0.2f),
-                                        selectedLabelColor = colors.primaryText,
+                                        selectedContainerColor = colors.selectedSurface,
+                                        selectedLabelColor = colors.primaryAccent,
+                                        selectedLeadingIconColor = colors.primaryAccent,
                                     ),
                                 )
                             }
                         }
-
                         if (selectedMac != null && !selectedMac.supportsTextBridge) {
                             Text(
                                 text = "${selectedMac.name} has not enabled Text Bridge yet.",
@@ -134,59 +145,91 @@ fun TextBridgeScreen(
                             )
                         }
                     }
+                }
+            }
+        }
 
-                    OutlinedTextField(
+        item {
+            LiquidGlassSurface(
+                cornerRadius = 22.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TextField(
                         value = uiState.draftText,
                         onValueChange = onDraftChange,
                         modifier = Modifier.fillMaxWidth(),
-                        minLines = 4,
+                        minLines = 3,
                         maxLines = 8,
-                        label = { Text("Plain text, URL, code, or Unicode") },
-                        supportingText = {
-                            val limitExceeded = uiState.utf8Bytes > TextBridgeValidation.MAX_UTF8_BYTES
+                        placeholder = {
                             Text(
-                                text = "${uiState.utf8Bytes} / 65,536 bytes",
-                                color = if (limitExceeded) colors.error else colors.secondaryText,
+                                text = "Type a message to send to your Mac…",
+                                color = colors.tertiaryText,
                             )
                         },
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            focusedTextColor = colors.primaryText,
+                            unfocusedTextColor = colors.primaryText,
+                            cursorColor = colors.primaryAccent,
+                        ),
                     )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SecondaryActionButton(
-                            label = "Paste",
-                            icon = Icons.Outlined.ContentPaste,
-                            onClick = {
-                                val pasted = readClipboardText(context)
-                                if (!pasted.isNullOrEmpty()) {
-                                    onDraftChange(pasted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryActionButton(
+                                label = "Paste",
+                                icon = Icons.Outlined.ContentPaste,
+                                onClick = {
+                                    val pasted = readClipboardText(context)
+                                    if (!pasted.isNullOrEmpty()) {
+                                        onDraftChange(pasted)
+                                    }
+                                },
+                            )
+                            if (uiState.draftText.isNotEmpty()) {
+                                IconButton(onClick = onClearDraft) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Clear,
+                                        contentDescription = "Clear draft",
+                                        tint = colors.secondaryText,
+                                    )
                                 }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SecondaryActionButton(
-                            label = "Clear",
-                            icon = Icons.Outlined.Clear,
-                            onClick = onClearDraft,
-                            enabled = uiState.draftText.isNotEmpty(),
-                            modifier = Modifier.weight(1f),
+                            }
+                        }
+
+                        SageCapsuleButton(
+                            label = if (uiState.isSending) "Sending…" else "Send",
+                            icon = Icons.AutoMirrored.Outlined.Send,
+                            onClick = onSendText,
+                            enabled = !uiState.isSending &&
+                                selectedMac != null &&
+                                selectedMac.supportsTextBridge &&
+                                uiState.draftText.trim().isNotEmpty() &&
+                                uiState.utf8Bytes <= TextBridgeValidation.MAX_UTF8_BYTES,
                         )
                     }
 
-                    PrimaryActionButton(
-                        label = if (uiState.isSending) "Sending…" else "Send Text",
-                        icon = Icons.AutoMirrored.Outlined.Send,
-                        onClick = onSendText,
-                        enabled = !uiState.isSending &&
-                            selectedMac != null &&
-                            selectedMac.supportsTextBridge &&
-                            uiState.draftText.trim().isNotEmpty() &&
-                            uiState.utf8Bytes <= TextBridgeValidation.MAX_UTF8_BYTES,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
+                    if (uiState.utf8Bytes > 0) {
+                        val limitExceeded = uiState.utf8Bytes > TextBridgeValidation.MAX_UTF8_BYTES
+                        Text(
+                            text = "${uiState.utf8Bytes} / 65,536 bytes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (limitExceeded) colors.error else colors.tertiaryText,
+                        )
+                    }
                     uiState.errorMessage?.let { err ->
                         Text(
                             text = err,
@@ -206,15 +249,8 @@ fun TextBridgeScreen(
         }
 
         if (uiState.sentMessages.isNotEmpty()) {
-            item {
-                Text(
-                    text = "Recent Sent",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.secondaryText,
-                )
-            }
             items(uiState.sentMessages.take(5), key = { "sent-${it.pairId}-${it.messageId}" }) { sent ->
-                SentTextStatusCard(record = sent)
+                SentTextBubble(record = sent)
             }
         }
 
@@ -225,9 +261,9 @@ fun TextBridgeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Received Text (${uiState.receivedMessages.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.primaryText,
+                    text = "Received (${uiState.receivedMessages.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.secondaryText,
                 )
                 if (uiState.receivedMessages.isNotEmpty()) {
                     TextButton(onClick = onClearAllReceived) {
@@ -239,17 +275,17 @@ fun TextBridgeScreen(
 
         if (uiState.receivedMessages.isEmpty()) {
             item {
-                Card(
+                LiquidGlassSurface(
+                    cornerRadius = 20.dp,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = colors.surface),
-                    border = BorderStroke(1.dp, colors.border),
                 ) {
-                    EmptyStateView(
-                        icon = Icons.AutoMirrored.Outlined.TextSnippet,
-                        title = "No Received Text",
-                        description = "Text sent from your connected MacBook appears here in memory only.",
-                    )
+                    Box(modifier = Modifier.padding(DroidBridgeSpacing.standard)) {
+                        EmptyStateView(
+                            icon = Icons.AutoMirrored.Outlined.TextSnippet,
+                            title = "No Received Text",
+                            description = "Text sent from your connected MacBook appears here in memory only.",
+                        )
+                    }
                 }
             }
         } else {
@@ -272,59 +308,70 @@ fun TextBridgeScreen(
 }
 
 @Composable
-private fun SentTextStatusCard(record: SentTextRecord) {
+private fun SentTextBubble(record: SentTextRecord) {
     val colors = DroidBridgeTheme.colors
-    val statusLabel = when (record.status) {
-        SentTextStatus.SENDING -> "Sending"
-        SentTextStatus.DELIVERED -> "Delivered"
-        SentTextStatus.FAILED -> "Failed"
+    val timeText = remember(record.createdAtEpochMs) {
+        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(record.createdAtEpochMs))
     }
-    val statusColor = when (record.status) {
-        SentTextStatus.SENDING -> colors.mutedGold
-        SentTextStatus.DELIVERED -> colors.primaryAccent
-        SentTextStatus.FAILED -> colors.error
-    }
-    Card(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
+        horizontalAlignment = Alignment.End,
     ) {
-        Column(
+        val bubbleBg = when (record.status) {
+            SentTextStatus.FAILED -> colors.error.copy(alpha = 0.2f)
+            else -> colors.primaryAccent
+        }
+        val bubbleText = when (record.status) {
+            SentTextStatus.FAILED -> colors.error
+            else -> colors.onPrimary
+        }
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(DroidBridgeSpacing.component),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .clip(RoundedCornerShape(18.dp))
+                .background(bubbleBg)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = record.macDisplayName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.secondaryText,
+                    text = record.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bubbleText,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = statusColor,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = timeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = bubbleText.copy(alpha = 0.78f),
+                    )
+                    if (record.status == SentTextStatus.DELIVERED) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "Delivered",
+                            tint = bubbleText,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    } else if (record.status == SentTextStatus.SENDING) {
+                        Text(
+                            text = "Sending…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = bubbleText.copy(alpha = 0.78f),
+                        )
+                    }
+                }
             }
+        }
+        record.errorMessage?.let { err ->
             Text(
-                text = record.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.primaryText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
+                modifier = Modifier.padding(top = 4.dp),
             )
-            record.errorMessage?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.error,
-                )
-            }
         }
     }
 }
@@ -343,52 +390,47 @@ private fun ReceivedTextCard(
     }
     val isLongMessage = record.text.length > 160 || record.text.count { it == '\n' } >= 3
 
-    Card(
+    LiquidGlassSurface(
+        cornerRadius = 18.dp,
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(DroidBridgeSpacing.standard),
-            verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.compact),
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = record.senderName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.primaryText,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LaptopMac,
+                        contentDescription = null,
+                        tint = colors.secondaryText,
+                        modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "${record.senderName} • $timeText",
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onCopy) {
-                        Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
-                            contentDescription = "Copy text",
-                            tint = colors.primaryAccent,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Delete message",
-                            tint = colors.secondaryText,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete message",
+                        tint = colors.tertiaryText,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
 

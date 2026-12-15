@@ -38,8 +38,8 @@ android {
         applicationId = "com.droidbridge.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.4.12"
+        versionCode = 26
+        versionName = "0.4.13"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** High-Fidelity Production UX, Real-Time Grant Sync Mutex & SAF Write Prep (`0.4.12`, `versionCode = 25` — **Implemented, 55/55 Unit + 21/21 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with `2 folders shared • Synced with Mac` Verified**)
+- **Current Milestone:** Concept 02 — Liquid Glass Production UI Redesign (`0.4.13`, `versionCode = 26` — **Implemented, 55/55 Unit + 21/21 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live Mac Connectivity & Physical Screenshots Verified**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -22,6 +22,30 @@
 - **Core Transfer Fix & Text Notifications Checkpoint:** `73f63a2` (`0.4.9`, `versionCode = 22`)
 - **Phone Storage UI Filter Checkpoint:** `a0fdc0d` (`0.4.10`, `versionCode = 23`)
 - **Share Menu & `encodeDefaults` Grant Sync Checkpoint:** `4dfcb45` (`0.4.11`, `versionCode = 24`)
+- **High-Fidelity UX & Grant Sync Mutex Checkpoint:** `6e8cc88` (`0.4.12`, `versionCode = 25`)
+
+## Concept 02 — Liquid Glass Production UI Redesign (`0.4.13`)
+
+- **Central Liquid Glass Design System (`Color.kt`, `Shape.kt`, `Type.kt`, `LiquidGlass.kt`):**
+  - Replaced olive-tinted dark surfaces with neutral midnight-black/graphite Liquid Glass tokens (`#101115` background, `#1C1E23` surface, `#292D33` elevated surface, `#353B43` glass surface, `#D0DDBA`/`#B8CD97` sage accents, `#F5F5F7`/`#B9BDC7`/`#858C98` text hierarchy, `#393E46` border, `#D8B66E` folder gold, `#91C988` success, `#EF8989` error) plus refined Light theme tokens.
+  - Added `LiquidGlassSurface` (cached linear/radial gradient glass fill + top-edge specular border), `SageCapsuleButton`, `LiquidGlassDestructiveButton`, and `DroidBridgeBrandMark`.
+- **Redesigned Screens & Navigation (`DroidBridgeNavGraph.kt`, `HomeScreen.kt`, `TextBridgeScreen.kt`, `PhoneStorageAccessScreen.kt`, `SettingsScreen.kt`, `HistoryScreen.kt`, `SendFilesScreen.kt`, `IncomingTransferOfferCard.kt`, `DroidBridgeComponents.kt`):**
+  - **Home & Navigation:** Added `DroidBridgeBrandMark` in the TopAppBar, floating rounded graphite-glass bottom navigation bar (`cornerRadius = 26.dp`), glass `SendFilesHeroCard` with sage glow/wave + circular Send button, `Text Bridge` tile, equal-height `Browse Mac` & `Share Phone Folders` tiles, and `Recent Activity` with `See All` (`HomeViewModel` exposes `transferRepository.history.take(2)`).
+  - **Text Bridge:** Glass device selector, glass multiline composer with `Paste` + sage `Send` capsule, sage `SentTextBubble`, and glass `ReceivedTextCard` with `Copy`.
+  - **Phone Storage Access, Devices, History, Settings, Send Files & Incoming Offers:** Upgraded to `LiquidGlassSurface` cards, capsule pill filters (`All`, `Sent`, `Received` in `History`), and `LiquidGlassDestructiveButton("Revoke All Access")` while preserving all W1/W2/W3/Phase 3 security gates (`RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false`).
+
+## Automated & Physical Verification (`0.4.13`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`55` unit tests, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`21` tests, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`21` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`21` tests, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.13` (`versionCode = 26`) in place via `adb install -r`; visually inspected physical screenshots of `Home` (`Pritam's MacBook Air` Connected, untruncated `Share Phone Folders`, `Recent Activity`), `Devices`, `History`, `Settings`, `Text Bridge`, `Browse Mac`, and `Phone Storage Access` (`media` & `DCIM`).
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.13.apk` (`41M`, SHA-256 `35089b895fd66b2f7a90062f9dc858f18b74bb693c39d75555e8c00ae7fc22f2`, `versionCode = 26`, `versionName = "0.4.13"`, `minSdk = 26`, `targetSdk = 36`, debug-signed, `apksigner verify` v2 valid)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.12.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## High-Fidelity Production UX, Grant Sync Mutex & SAF Write Prep (`0.4.12`)
 
