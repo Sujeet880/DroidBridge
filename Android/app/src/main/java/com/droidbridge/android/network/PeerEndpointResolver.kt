@@ -206,7 +206,8 @@ internal class ScopedLocalSocketFactory(
     private val onConnectAttempt: ((InetAddress, Int) -> Unit)? = null,
 ) : SocketFactory() {
 
-    override fun createSocket(): Socket = ScopedSocket(delegate.createSocket())
+    override fun createSocket(): Socket =
+        if (onConnectAttempt == null) delegate.createSocket() else ScopedSocket(delegate.createSocket())
 
     override fun createSocket(host: String?, port: Int): Socket {
         val s = createSocket()
