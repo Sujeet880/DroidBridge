@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 3 R1–R3 + Prompt 21B Sharing UX & Reconnect Hardening Complete (`1.3.0-phase3-dev`); Physical Hotspot Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`27/27` Core + `34/34` App = `61/61` tests **PASS**).
+- **Current Phase & Milestone:** **Phase 3 R1–R3 + Prompt 21C Fail-Closed Trust & Android `0.4.6` Interop Sync (`1.3.0-phase3-dev`); Physical Hotspot Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`27/27` Core + `34/34` App = `61/61` tests **PASS**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 still `OPEN` on GitHub)
-- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`b16d14f` — Android `0.4.2`, `versionCode = 15`, implementing `RemoteFsSecurityGate.kt` with `REMOTE_MUTATIONS_ENABLED = false`, cursor binding/TTL, relay cancel-on-revoke, and `63/63` automated tests passing; confirms Phase 4 background receiving is deferred until an approved Phase 4 spec exists in `Docs/`).
+- **Cross-Platform Context:** Verified `origin/dev/android` (`0.4.6`, `versionCode = 19`, `~/Desktop/DroidBridge-Phase3-Test-v0.4.6.apk`, `48` unit + `17` API 26/29/37 instrumentation tests passing): `pairWithQrJson` now triggers `verifyTrustedDevice` (`GET /v1/info`) immediately on pairing success, `RemoteBrowseRepository.listGrants()` refreshes `/v1/info` live when `supportsRemoteFs` is false, and root incoming transfer dialog + foreground notifications are wired.
 
 ---
 
@@ -71,7 +71,7 @@
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`27/27` tests in `5` suites — `11/11` USB Transfer + `8/8` Wi-Fi W1 including `TrustedDeviceStore` ACL mirror fallback + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`27/27` tests in `5` suites — `11/11` USB Transfer + `8/8` Wi-Fi W1 including `TrustedDeviceStore` fail-closed Keychain test + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests`).
 - **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `10.876 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
 
 ---
@@ -88,8 +88,7 @@
 
 ## Current Blockers
 
-- **Android Post-Pair Capability Sync (`remote_fs_v1`):** macOS `GET /v1/info` advertises `"capabilities": ["transfer_v1", "remote_fs_v1"]` (verified in `WiFiProtocolModels.swift`), whereas `POST /v1/pair` (`PairingResponseDTO` v1.0) does not carry `capabilities`. Android `WifiDeviceRepository.pairWithQrJson` sets `AUTHENTICATED` without calling `GET /v1/info`, leaving `supportsRemoteFs == false` immediately after QR pairing until `verifyTrustedDevice` (`GET /v1/info`) runs.
-- **Prompt 21B macOS Fixes Applied (`1.3.0-phase3-dev`):** Added `TrustedDeviceStore` `0600` mirror fallback for hashed trust records so ad-hoc rebuild Keychain ACL errors never wipe trust and cause `401` ("Pairing required"); wired `evaluateAutomaticTransportSelection()` to call `syncWiFiRemoteSessionIfNeeded()` and preserve active storage selection on grant updates; added `SharedFoldersSheet` (`My Mac` + `My Phone`), main toolbar `Shared Folders` button, and Mac folder `Share with Phone (Read-Only)` context menu.
+- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.6`):** Android `0.4.6` (`pairWithQrJson` `/v1/info` capability refresh) and macOS `1.3.0-phase3-dev` (Prompt 21C fail-closed Keychain-only `TrustedDeviceStore` + `SharedFoldersSheet` + `evaluateAutomaticTransportSelection` sync) are ready for live hotspot acceptance (`PR #2` also remains `OPEN` on GitHub).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 

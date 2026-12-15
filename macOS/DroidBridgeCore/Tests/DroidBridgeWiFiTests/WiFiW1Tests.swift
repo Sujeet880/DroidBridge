@@ -654,8 +654,8 @@ struct WiFiW1Tests {
         #expect(revokedStatus == 401)
     }
 
-    @Test("TrustedDeviceStore preserves hashed trust records via mirror when Keychain read fails on ad-hoc rebuild")
-    func trustedDeviceStoreMirrorFallbackOnKeychainACLError() throws {
+    @Test("TrustedDeviceStore fails closed on Keychain read error without bypassing authorization")
+    func trustedDeviceStoreFailsClosedOnKeychainError() throws {
         final class FailingReadBackend: TrustPersistenceBackend, @unchecked Sendable {
             let inner: TrustPersistenceBackend
             var failReads = false
@@ -668,21 +668,16 @@ struct WiFiW1Tests {
             func deleteAllRawData() throws { try inner.deleteAllRawData() }
         }
 
-        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("db-trust-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
-        let mirrorURL = tmpDir.appendingPathComponent("trusted-devices.json")
-
         let backend = FailingReadBackend(inner: InMemoryTrustPersistenceBackend())
-        let store1 = TrustedDeviceStore(backend: backend, mirrorFileURL: mirrorURL)
+        let store1 = TrustedDeviceStore(backend: backend)
         let token = try SecureTokenGenerator.randomToken()
         let summary = try store1.registerPairedDevice(phoneId: UUID(), name: "Infinix GT 20 Pro", rawBearerToken: token)
+        #expect(store1.didFailInitialLoad == false)
+        #expect(store1.authenticate(bearerToken: token)?.pairId == summary.pairId)
 
         backend.failReads = true
-        let store2 = TrustedDeviceStore(backend: backend, mirrorFileURL: mirrorURL)
-        let authed = store2.authenticate(bearerToken: token)
-        #expect(authed?.pairId == summary.pairId)
-
-        try store2.revokeAll()
-        #expect(FileManager.default.fileExists(atPath: mirrorURL.path) == false)
+        let store2 = TrustedDeviceStore(backend: backend)
+        #expect(store2.didFailInitialLoad == true)
+        #expect(store2.authenticate(bearerToken: token) == nil)
     }
 }

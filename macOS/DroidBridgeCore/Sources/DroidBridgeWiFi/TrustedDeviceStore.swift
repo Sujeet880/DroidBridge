@@ -148,50 +148,30 @@ public final class InMemoryTrustPersistenceBackend: TrustPersistenceBackend, @un
 /// Manages paired phone trust records and constant-time SHA-256 bearer authentication.
 public final class TrustedDeviceStore: @unchecked Sendable {
     private let backend: TrustPersistenceBackend
-    private let mirrorFileURL: URL?
     private let lock = NSLock()
     private var cachedRecords: [PairedDeviceRecord]
+    public private(set) var didFailInitialLoad: Bool
 
-    public static func defaultMirrorURL() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base
-            .appendingPathComponent("DroidBridge", isDirectory: true)
-            .appendingPathComponent("trusted-devices.json", isDirectory: false)
-    }
-
-    public init(
-        backend: TrustPersistenceBackend = KeychainTrustPersistenceBackend(),
-        mirrorFileURL: URL? = nil
-    ) {
+    public init(backend: TrustPersistenceBackend = KeychainTrustPersistenceBackend()) {
         self.backend = backend
-        if let mirrorFileURL {
-            self.mirrorFileURL = mirrorFileURL
-        } else if backend is KeychainTrustPersistenceBackend {
-            self.mirrorFileURL = Self.defaultMirrorURL()
-        } else {
-            self.mirrorFileURL = nil
-        }
-
         do {
-            if let raw = try backend.loadRawData(),
-               let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: raw) {
-                self.cachedRecords = decoded
-                if let url = self.mirrorFileURL {
-                    try? Self.writeMirror(raw, to: url)
+            if let raw = try backend.loadRawData() {
+                if let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: raw) {
+                    self.cachedRecords = decoded
+                    self.didFailInitialLoad = false
+                } else {
+                    // Fail closed on corrupted trust data without silently falling back.
+                    self.cachedRecords = []
+                    self.didFailInitialLoad = true
                 }
             } else {
                 self.cachedRecords = []
+                self.didFailInitialLoad = false
             }
         } catch {
-            // Keychain ACL errors on rebuilt ad-hoc binaries must not wipe hashed trust records.
-            if let url = self.mirrorFileURL,
-               let fallbackRaw = try? Data(contentsOf: url),
-               let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: fallbackRaw) {
-                self.cachedRecords = decoded
-            } else {
-                self.cachedRecords = []
-            }
+            // Fail closed on Keychain authorization/read errors; never bypass Keychain.
+            self.cachedRecords = []
+            self.didFailInitialLoad = true
         }
     }
 
@@ -262,24 +242,11 @@ public final class TrustedDeviceStore: @unchecked Sendable {
         try lock.withLock {
             cachedRecords.removeAll()
             try backend.deleteAllRawData()
-            if let mirrorFileURL {
-                try? FileManager.default.removeItem(at: mirrorFileURL)
-            }
         }
     }
 
     private func persistLocked() throws {
         let data = try JSONEncoder().encode(cachedRecords)
-        if let mirrorFileURL {
-            try? Self.writeMirror(data, to: mirrorFileURL)
-        }
         try backend.saveRawData(data)
-    }
-
-    private static func writeMirror(_ data: Data, to url: URL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
