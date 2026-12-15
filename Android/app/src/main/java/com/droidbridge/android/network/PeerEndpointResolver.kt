@@ -207,7 +207,11 @@ internal class ScopedLocalSocketFactory(
 ) : SocketFactory() {
 
     override fun createSocket(): Socket =
-        if (onConnectAttempt == null) delegate.createSocket() else ScopedSocket(delegate.createSocket())
+        if (onConnectAttempt == null && !expectedHost.contains(':')) {
+            delegate.createSocket()
+        } else {
+            ScopedSocket(delegate.createSocket())
+        }
 
     override fun createSocket(host: String?, port: Int): Socket {
         val s = createSocket()

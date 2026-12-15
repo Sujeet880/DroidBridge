@@ -359,4 +359,27 @@ class W1TlsAndApiSecurityTest {
         assertEquals(1, inet6!!.scopeId)
         assertEquals(64258, connectedPort)
     }
+
+    @Test
+    fun scopedLocalSocketFactory_wrapsIpv6EvenWithoutCallbackAndUnwrapsIpv4() {
+        val ipv6Factory = com.droidbridge.android.network.ScopedLocalSocketFactory(
+            delegate = javax.net.SocketFactory.getDefault(),
+            expectedHost = "fe80::1%wlan0",
+            defaultInterfaceName = "wlan0",
+            onConnectAttempt = null,
+        )
+        val ipv6Socket = ipv6Factory.createSocket()
+        assertEquals("ScopedSocket", ipv6Socket.javaClass.simpleName)
+        ipv6Socket.close()
+
+        val ipv4Factory = com.droidbridge.android.network.ScopedLocalSocketFactory(
+            delegate = javax.net.SocketFactory.getDefault(),
+            expectedHost = "192.168.1.10",
+            defaultInterfaceName = "wlan0",
+            onConnectAttempt = null,
+        )
+        val ipv4Socket = ipv4Factory.createSocket()
+        assertTrue(ipv4Socket.javaClass.simpleName != "ScopedSocket")
+        ipv4Socket.close()
+    }
 }
