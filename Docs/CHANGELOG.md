@@ -2,10 +2,11 @@
 
 ## [Unreleased]
 
-### Phase 3 Remote Filesystem Protocol Approved (2026-12-15)
+### Phase 3 Remote Filesystem Protocol Finalized (2026-12-15)
 
-- Approved `Docs/PHASE_3_PROTOCOL.md` (Protocol v1.1 — backward-compatible extension to v1.0) via Master Control.
-- Added `Docs/PHASE_3_ROADMAP.md` (R1–R4 milestones, acceptance prerequisites, and independent Android/macOS authorization).
+- Finalized `Docs/PHASE_3_PROTOCOL.md` (Protocol v1.1: in-directory search, cursor expiry, safe rename, `allowDelete`-gated delete with non-empty dir rejection, preview bounds, mutation deduplication, and shared concurrency).
+- Updated `Docs/PHASE_3_ROADMAP.md` (R1–R4 milestones and acceptance gates).
+- Added `Shared/REMOTE_V1_1_FIXTURES.json` with deterministic Phase 3 interoperability fixtures.
 
 ### Protocol v1.0 Approved (2026-12-13)
 
