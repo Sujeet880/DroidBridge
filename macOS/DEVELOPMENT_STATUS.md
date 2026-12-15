@@ -1,6 +1,6 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 3 R1–R3 Implemented, Security Gate & Shared Fixtures Verified (`1.3.0-phase3-dev` `PID 1818`); Consolidated Phase 2 & Phase 3 Physical Acceptance Pending; Phase 4 Blocked on Missing Approved Specification**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`26/26` Core + `34/34` App = `60/60` tests **PASS**).
+- **Current Phase & Milestone:** **Phase 3 R1–R3 + Prompt 21B Sharing UX & Reconnect Hardening Complete (`1.3.0-phase3-dev`); Physical Hotspot Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`27/27` Core + `34/34` App = `61/61` tests **PASS**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 still `OPEN` on GitHub)
 - **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`b16d14f` — Android `0.4.2`, `versionCode = 15`, implementing `RemoteFsSecurityGate.kt` with `REMOTE_MUTATIONS_ENABLED = false`, cursor binding/TTL, relay cancel-on-revoke, and `63/63` automated tests passing; confirms Phase 4 background receiving is deferred until an approved Phase 4 spec exists in `Docs/`).
@@ -71,8 +71,8 @@
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`26/26` tests in `5` suites in `1.383 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests` including `Shared/REMOTE_V1_1_FIXTURES.json` & `mutationsEnabled: false` gate verification).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `2.418 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`27/27` tests in `5` suites — `11/11` USB Transfer + `8/8` Wi-Fi W1 including `TrustedDeviceStore` ACL mirror fallback + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `10.876 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
 
 ---
 
@@ -88,7 +88,8 @@
 
 ## Current Blockers
 
-- **Prompt 21A Physical Wi-Fi Pairing Unreachable (`Couldn't reach your Mac over Wi-Fi`):** Verified on macOS `1.3.0-phase3-dev` (`PID 1818`, `f26bc37`): `NWListener` is listening on `*:64455` (`en0` `192.168.31.33`), Bonjour `_droidbridge._tcp.local.` advertises `Pritams-MacBook-Air.local.:64455`, firewall (`State = 0`) and stealth mode (`off`) are disabled, TLS 1.3 handshake + SPKI `256b1c7c4969d5d5b4b93260726821c3b0f10ffe884449a8cb95961dffa23603` + `POST /v1/pair` (`400 INVALID_REQUEST`) + `GET /v1/info` (`401 UNAUTHORIZED`) all succeed locally. Kernel TCP logs (`com.apple.xnu.net.tcp`) and `WiFiServer` OSLog show **zero** inbound TCP SYN packets from Android on `en0:64455`, while `ping` to LAN peers (`192.168.31.85`, `192.168.31.103`) returns `No route to host` (gateway `192.168.31.1` succeeds). Check **System Settings → Privacy & Security → Local Network** for `DroidBridge` (rebuilt ad-hoc binary) and router AP/client isolation / phone VPN or band isolation; no macOS code regression found.
+- **Android Post-Pair Capability Sync (`remote_fs_v1`):** macOS `GET /v1/info` advertises `"capabilities": ["transfer_v1", "remote_fs_v1"]` (verified in `WiFiProtocolModels.swift`), whereas `POST /v1/pair` (`PairingResponseDTO` v1.0) does not carry `capabilities`. Android `WifiDeviceRepository.pairWithQrJson` sets `AUTHENTICATED` without calling `GET /v1/info`, leaving `supportsRemoteFs == false` immediately after QR pairing until `verifyTrustedDevice` (`GET /v1/info`) runs.
+- **Prompt 21B macOS Fixes Applied (`1.3.0-phase3-dev`):** Added `TrustedDeviceStore` `0600` mirror fallback for hashed trust records so ad-hoc rebuild Keychain ACL errors never wipe trust and cause `401` ("Pairing required"); wired `evaluateAutomaticTransportSelection()` to call `syncWiFiRemoteSessionIfNeeded()` and preserve active storage selection on grant updates; added `SharedFoldersSheet` (`My Mac` + `My Phone`), main toolbar `Shared Folders` button, and Mac folder `Share with Phone (Read-Only)` context menu.
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 

@@ -276,7 +276,7 @@ public final class WiFiManager: ObservableObject {
         onTrustOrReachabilityChanged?()
     }
 
-    public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 30) -> Bool {
+    public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 45) -> Bool {
         guard isEnabled, case .listening = serverState else { return false }
         guard trustedDevices.contains(where: { $0.pairId == pairId }) else { return false }
         if let lastAuth = lastAuthenticatedDateByPairId[pairId], Date().timeIntervalSince(lastAuth) <= window {

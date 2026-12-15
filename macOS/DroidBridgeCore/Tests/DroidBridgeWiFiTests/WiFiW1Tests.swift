@@ -653,4 +653,36 @@ struct WiFiW1Tests {
         )
         #expect(revokedStatus == 401)
     }
+
+    @Test("TrustedDeviceStore preserves hashed trust records via mirror when Keychain read fails on ad-hoc rebuild")
+    func trustedDeviceStoreMirrorFallbackOnKeychainACLError() throws {
+        final class FailingReadBackend: TrustPersistenceBackend, @unchecked Sendable {
+            let inner: TrustPersistenceBackend
+            var failReads = false
+            init(inner: TrustPersistenceBackend) { self.inner = inner }
+            func loadRawData() throws -> Data? {
+                if failReads { throw WiFiCryptoError.keychainFailure(-25293, "simulated ACL denial") }
+                return try inner.loadRawData()
+            }
+            func saveRawData(_ data: Data) throws { try inner.saveRawData(data) }
+            func deleteAllRawData() throws { try inner.deleteAllRawData() }
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("db-trust-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let mirrorURL = tmpDir.appendingPathComponent("trusted-devices.json")
+
+        let backend = FailingReadBackend(inner: InMemoryTrustPersistenceBackend())
+        let store1 = TrustedDeviceStore(backend: backend, mirrorFileURL: mirrorURL)
+        let token = try SecureTokenGenerator.randomToken()
+        let summary = try store1.registerPairedDevice(phoneId: UUID(), name: "Infinix GT 20 Pro", rawBearerToken: token)
+
+        backend.failReads = true
+        let store2 = TrustedDeviceStore(backend: backend, mirrorFileURL: mirrorURL)
+        let authed = store2.authenticate(bearerToken: token)
+        #expect(authed?.pairId == summary.pairId)
+
+        try store2.revokeAll()
+        #expect(FileManager.default.fileExists(atPath: mirrorURL.path) == false)
+    }
 }

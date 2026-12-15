@@ -13,6 +13,7 @@ public struct ContentView: View {
     @State private var showingSettingsSheet = false
     @State private var showingTransfersSheet = false
     @State private var showingWiFiPairingSheet = false
+    @State private var showingSharedFoldersSheet = false
     @State private var showingMacSidebar = true
 
     public init(viewModel: AppViewModel) {
@@ -65,6 +66,7 @@ public struct ContentView: View {
                 showingSidebar: $showingMacSidebar,
                 onOpenTransfers: { showingTransfersSheet = true },
                 onOpenWiFiPairing: { showingWiFiPairingSheet = true },
+                onOpenSharedFolders: { showingSharedFoldersSheet = true },
                 onOpenSettings: { showingSettingsSheet = true }
             )
 
@@ -133,6 +135,11 @@ public struct ContentView: View {
         }
         .sheet(isPresented: $showingWiFiPairingSheet) {
             WiFiPairingSheet(wifiManager: wifiManager)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .sheet(isPresented: $showingSharedFoldersSheet) {
+            SharedFoldersSheet(viewModel: viewModel, wifiManager: wifiManager)
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
@@ -290,6 +297,7 @@ private struct TopActionHeader: View {
     @Binding var showingSidebar: Bool
     let onOpenTransfers: () -> Void
     let onOpenWiFiPairing: () -> Void
+    let onOpenSharedFolders: () -> Void
     let onOpenSettings: () -> Void
     @Environment(\.dbPalette) private var palette
 
@@ -298,6 +306,7 @@ private struct TopActionHeader: View {
         showingSidebar: Binding<Bool>,
         onOpenTransfers: @escaping () -> Void,
         onOpenWiFiPairing: @escaping () -> Void,
+        onOpenSharedFolders: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
     ) {
         self.viewModel = viewModel
@@ -306,6 +315,7 @@ private struct TopActionHeader: View {
         self._showingSidebar = showingSidebar
         self.onOpenTransfers = onOpenTransfers
         self.onOpenWiFiPairing = onOpenWiFiPairing
+        self.onOpenSharedFolders = onOpenSharedFolders
         self.onOpenSettings = onOpenSettings
     }
 
@@ -388,6 +398,25 @@ private struct TopActionHeader: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .help("Pair or manage trusted Android devices over Wi-Fi")
                 .accessibilityLabel("Wi-Fi Pairing")
+
+                if wifiManager.isEnabled {
+                    let targetPair = viewModel.activeWiFiTargetPairID
+                    let sharedCount = targetPair.map {
+                        wifiManager.macGrants(for: $0).count + wifiManager.androidGrants(for: $0).count
+                    } ?? 0
+                    Button(action: onOpenSharedFolders) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder.badge.person.crop")
+                                .foregroundStyle(sharedCount > 0 ? palette.primaryAccent : palette.primaryText)
+                            Text(sharedCount > 0 ? "Shared Folders (\(sharedCount))" : "Shared Folders")
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("Manage Mac and Android shared folders for wireless browsing")
+                    .accessibilityLabel("Shared Folders")
+                }
 
                 Button(action: onOpenTransfers) {
                     HStack(spacing: 4) {
@@ -904,6 +933,11 @@ private struct LocalMacPane: View {
             if item.isDirectory {
                 Button("Open Folder") {
                     Task { await viewModel.openLocalItem(item) }
+                }
+                if viewModel.wifiManager.isEnabled && !viewModel.wifiManager.trustedDevices.isEmpty && effectiveItems.count == 1 {
+                    Button("Share with Phone (Read-Only)") {
+                        _ = viewModel.shareMacFolderWithPhone(item)
+                    }
                 }
             } else if PreviewSupportClassifier.isSupported(
                 fileName: item.name,

@@ -656,28 +656,48 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         // Never disrupt an ongoing USB or Wi-Fi transfer.
         guard !isAnyTransferActive else { return }
 
-        // If a selected Wi-Fi peer was revoked, refresh selection safely.
-        if case .wifi(let explicitId) = selectedTransport,
-           let explicitId,
-           !wifiManager.trustedDevices.contains(where: { $0.pairId == explicitId }) {
-            let fallback = wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
-            selectedTransport = .wifi(fallback)
+        let previousTransport = selectedTransport
+
+        // If a selected Wi-Fi peer was revoked (or nil before pairing), resolve safely.
+        if case .wifi(let explicitId) = selectedTransport {
+            if let explicitId {
+                if !wifiManager.trustedDevices.contains(where: { $0.pairId == explicitId }) {
+                    let fallback = wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+                    selectedTransport = .wifi(fallback)
+                }
+            } else if let fallback = wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId {
+                selectedTransport = .wifi(fallback)
+            }
         }
 
-        if userManuallySelectedTransport {
-            return
-        }
-
-        if connectionStatus.isReady {
-            if selectedTransport != .usb {
+        if !userManuallySelectedTransport {
+            if connectionStatus.isReady {
+                if selectedTransport != .usb {
+                    selectedTransport = .usb
+                }
+            } else if let reachable = wifiManager.preferredReachablePeer() {
+                if selectedTransport != .wifi(reachable.pairId) {
+                    selectedTransport = .wifi(reachable.pairId)
+                }
+            } else if selectedTransport != .usb {
                 selectedTransport = .usb
             }
-        } else if let reachable = wifiManager.preferredReachablePeer() {
-            if selectedTransport != .wifi(reachable.pairId) {
-                selectedTransport = .wifi(reachable.pairId)
+        }
+
+        if selectedTransport != previousTransport {
+            if case .wifi = selectedTransport {
+                Task { @MainActor [weak self] in
+                    await self?.syncWiFiRemoteSessionIfNeeded()
+                }
+            } else if let usbSession {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let list = try? await usbSession.listStorages() {
+                        self.applyConnectedSession(usbSession, storages: list, updateUSBStatus: false)
+                        await self.refreshRemote()
+                    }
+                }
             }
-        } else if selectedTransport != .usb {
-            selectedTransport = .usb
         }
     }
 
@@ -2410,13 +2430,53 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             return
         }
         let peerName = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "Phone"
-        if wifiRemoteSession?.pairId != pairId {
+        let sameSession = (wifiRemoteSession?.pairId == pairId)
+        if !sameSession {
             wifiRemoteSession = WiFiRemoteDeviceSession(pairId: pairId, peerName: peerName, wifiManager: wifiManager)
         }
         guard let wifiSess = wifiRemoteSession else { return }
         let list = (try? await wifiSess.listStorages()) ?? []
-        applyConnectedSession(wifiSess, storages: list, updateUSBStatus: false)
-        await refreshRemote()
+        if sameSession,
+           let currentStorageID = selectedStorageID,
+           list.contains(where: { $0.id == currentStorageID }) {
+            storages = list
+            activeSession = wifiSess
+            await refreshRemote()
+        } else {
+            applyConnectedSession(wifiSess, storages: list, updateUSBStatus: false)
+            await refreshRemote()
+        }
+    }
+
+    public func openWiFiRemoteGrant(grantId: String, pairId: UUID) async {
+        let targetStorage = StorageID(grantId)
+        if case .wifi(let activePair) = selectedTransport, activePair == pairId {
+            await syncWiFiRemoteSessionIfNeeded()
+        } else {
+            userManuallySelectedTransport = true
+            selectedTransport = .wifi(pairId)
+            await syncWiFiRemoteSessionIfNeeded()
+        }
+        if storages.contains(where: { $0.id == targetStorage }) {
+            await selectStorage(targetStorage)
+        }
+    }
+
+    @discardableResult
+    public func shareMacFolderWithPhone(_ item: LocalFileItem) -> Bool {
+        guard item.isDirectory,
+              let pairId = activeWiFiTargetPairID ?? wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId else {
+            return false
+        }
+        do {
+            _ = try wifiManager.authorizeMacFolder(pairId: pairId, folderURL: item.url, access: .readOnly)
+            let peerName = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "Phone"
+            lastCompletedNotice = "Shared \"\(item.name)\" (Read-Only) with \(peerName)."
+            return true
+        } catch {
+            lastCompletedNotice = UserFacingErrorMapper.message(for: error)
+            return false
+        }
     }
 
     private func applyConnectedSession(_ session: any DeviceSession, storages list: [StorageInfo], updateUSBStatus: Bool = true) {

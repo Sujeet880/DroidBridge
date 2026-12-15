@@ -692,6 +692,7 @@ public final class WiFiServerService: @unchecked Sendable {
                 guard let req = try? StrictJSONCodec.decodeValidated(AndroidGrantsSyncRequestDTO.self, from: body) else {
                     return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed Android grants JSON."), jsonType)
                 }
+                logger.notice("Synced \(req.grants.count, privacy: .public) Android shared folder grant(s) (pairId=\(pairIdStr, privacy: .public))")
                 stateLock.withLock { authenticatedRequestHandler }?("PUT", "/v1/fs/android/grants", pairIdStr)
                 let (st, dt) = remoteFsCoordinator.syncAndroidGrants(pairId: peer.pairId, request: req)
                 return (HTTPResponseStatus(statusCode: st), dt, jsonType)
