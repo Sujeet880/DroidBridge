@@ -2,8 +2,8 @@
 
 - **Current Phase & Milestone:** **Phase 3 R1–R3 + Text Bridge v1.0 Implemented (`1.3.0-phase3-dev`); Consolidated Physical Hotspot Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
 - **Active Branch:** `dev/macos`
-- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 `OPEN`) + `330a165` (`Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 + `Shared/TEXT_BRIDGE_FIXTURES.json`, PR #3 `OPEN`)
-- **Cross-Platform Context:** Verified `origin/dev/android` (`0413340`, Android `0.4.7`, `versionCode = 20`, `50` unit + `18` instrumentation tests passing). Text Bridge v1.0 contract (`330a165`, PR #3) implemented on macOS (`text_bridge_v1`, `/v1/text/*`); Android Text Bridge client awaits Android counterpart update.
+- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 `OPEN`) + `edc16b0` (`Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 + `Shared/TEXT_BRIDGE_FIXTURES.json`, PR #3 `OPEN`)
+- **Cross-Platform Context:** Verified `origin/dev/android` (`2aedc4b`, Android `0.4.8` Build `21` installed on physical `Infinix X6871`, `53` unit + `19` API 26/29/37 instrumentation tests passing). Text Bridge v1.0 (`edc16b0`: `name` + `pairId` + `text_bridge_v1` in `GET /v1/info`, `/v1/text/*`) is 1-to-1 wire-compatible between macOS `1.3.0-phase3-dev` (`PID 15885`) and Android `0.4.8`.
 
 ---
 
@@ -88,8 +88,8 @@
 
 ## Current Blockers
 
-- **Text Bridge v1.0 Network & UI Complete (`macOS/`):** Implemented `TextBridgeCoordinator` (`/v1/text/messages`, `/v1/text/inbox`, `/v1/text/messages/{messageId}/ack`, `text_bridge_v1` capability in `GET /v1/info`, `64 KiB` UTF-8 limit, empty/whitespace rejection, `409` duplicate conflict, `50` pending limit, `10`-min expiry, revocation cleanup, zero disk persistence or content logging) wired to `TextBridgeStore` and `TextBridgeSheet`. Physical bidirectional Text Bridge acceptance awaits Android Text Bridge client counterpart.
-- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.7+`):** Ready for live hotspot acceptance (`PR #2` and `PR #3` remain `OPEN` on GitHub; combined DMG withheld until physical acceptance passes).
+- **Text Bridge v1.0 Network & UI Complete (`macOS/`):** Implemented `TextBridgeCoordinator` (`/v1/text/messages`, `/v1/text/inbox`, `/v1/text/messages/{messageId}/ack`, `text_bridge_v1` capability in `GET /v1/info`, `64 KiB` UTF-8 limit, empty/whitespace rejection, `409` duplicate conflict, `50` pending limit, `10`-min expiry, revocation cleanup, zero disk persistence or content logging) wired to `TextBridgeStore` and `TextBridgeSheet`. Matches `edc16b0` (`PR #3`) and Android `0.4.8` (`2aedc4b`) wire contract 1-to-1.
+- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` `PID 15885` + Android `0.4.8` `2aedc4b`):** Ready for live combined Phase 3 + Text Bridge physical acceptance (`PR #2` and `PR #3` remain `OPEN` on GitHub; combined DMG withheld until physical acceptance passes).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 
