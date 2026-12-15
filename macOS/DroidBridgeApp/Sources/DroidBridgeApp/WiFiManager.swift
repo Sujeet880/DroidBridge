@@ -394,16 +394,24 @@ public final class WiFiManager: ObservableObject {
         destinationDirectory: URL?,
         duplicateStrategy: WiFiDuplicateStrategy = .keepBoth
     ) -> Result<WiFiTransferState, NSError> {
-        defer { advanceIncomingOfferQueue(removing: offer.transferId) }
         guard let coordinator = serverService?.transferCoordinator else {
             return .failure(NSError(domain: "DroidBridgeWiFi", code: 503, userInfo: [NSLocalizedDescriptionKey: "Wi-Fi service is not running."]))
         }
-        return coordinator.resolveIncomingOffer(
+        let result = coordinator.resolveIncomingOffer(
             transferId: offer.transferId,
             accept: accept,
             destinationDirectory: destinationDirectory,
             duplicateStrategy: duplicateStrategy
         )
+        switch result {
+        case .success:
+            advanceIncomingOfferQueue(removing: offer.transferId)
+        case .failure(let err) where !accept || err.code == 404 || err.code == 409:
+            advanceIncomingOfferQueue(removing: offer.transferId)
+        case .failure:
+            break
+        }
+        return result
     }
 
     public func cancelWiFiTransfer(transferId: UUID) {

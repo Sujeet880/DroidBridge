@@ -5,22 +5,39 @@ import SwiftUI
 public struct IncomingWiFiOfferSheet: View {
     public let offer: IncomingWiFiTransferOffer
     public let initialDestination: URL
-    public let onResolve: (_ accept: Bool, _ destinationDirectory: URL?) -> Void
+    public let onResolve: (_ accept: Bool, _ destinationDirectory: URL?) -> Result<WiFiTransferState, NSError>
 
     @Environment(\.dbPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var destinationURL: URL
+    @State private var isFileListExpanded = false
     @State private var inlineError: String?
 
     public init(
         offer: IncomingWiFiTransferOffer,
         initialDestination: URL,
-        onResolve: @escaping (_ accept: Bool, _ destinationDirectory: URL?) -> Void
+        onResolve: @escaping (_ accept: Bool, _ destinationDirectory: URL?) -> Result<WiFiTransferState, NSError>
     ) {
         self.offer = offer
         self.initialDestination = initialDestination
         self.onResolve = onResolve
         self._destinationURL = State(initialValue: initialDestination)
+    }
+
+    private var fileCount: Int {
+        offer.manifest.files.count
+    }
+
+    private var primaryFileName: String {
+        if let first = offer.manifest.files.first {
+            return first.path.last ?? first.path.joined(separator: "/")
+        }
+        return "Files"
+    }
+
+    private var destinationDisplayName: String {
+        let display = FileManager.default.displayName(atPath: destinationURL.path)
+        return display.isEmpty ? destinationURL.lastPathComponent : display
     }
 
     private var availableFreeBytes: Int64? {
@@ -39,55 +56,100 @@ public struct IncomingWiFiOfferSheet: View {
     }
 
     public var body: some View {
+        let countLabel = fileCount == 1 ? "1 file" : "\(fileCount) files"
+        let totalSizeText = ByteCountFormatter.string(fromByteCount: offer.totalBytes, countStyle: .file)
+
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
-            HStack(alignment: .top, spacing: DroidBridgeSpacing.sm) {
+            HStack(alignment: .center, spacing: DroidBridgeSpacing.sm) {
                 Image(systemName: "arrow.down.circle.fill")
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(palette.primaryAccent)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Incoming Files from \(offer.phoneName)")
+                    Text(fileCount == 1 ? "Incoming File" : "Incoming Files")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(palette.primaryText)
-                    let countLabel = offer.manifest.files.count == 1 ? "1 file" : "\(offer.manifest.files.count) files"
-                    let sizeStr = ByteCountFormatter.string(fromByteCount: offer.totalBytes, countStyle: .file)
-                    Text("\(countLabel) • \(sizeStr) over local Wi-Fi")
+                    Text("From \(offer.phoneName)")
                         .font(.callout)
                         .foregroundStyle(palette.secondaryText)
-                        .monospacedDigit()
+                        .lineLimit(1)
                 }
                 Spacer()
             }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(offer.manifest.files.prefix(12).enumerated()), id: \.offset) { _, file in
-                        HStack(spacing: DroidBridgeSpacing.xs) {
-                            Image(systemName: "doc")
-                                .font(.caption)
-                                .foregroundStyle(palette.secondaryText)
-                            Text(file.path.joined(separator: "/"))
-                                .font(.caption)
-                                .foregroundStyle(palette.primaryText)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Text(ByteCountFormatter.string(fromByteCount: file.sizeBytes, countStyle: .file))
-                                .font(.caption)
-                                .foregroundStyle(palette.secondaryText)
-                                .monospacedDigit()
-                        }
-                    }
-                    if offer.manifest.files.count > 12 {
-                        Text("+ \(offer.manifest.files.count - 12) more file(s)")
+            VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
+                HStack(spacing: DroidBridgeSpacing.xs) {
+                    Image(systemName: fileCount > 1 ? "doc.on.doc" : "doc")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(palette.primaryAccent)
+                        .frame(width: 22)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(fileCount == 1 ? primaryFileName : "\(primaryFileName) and \(fileCount - 1) more")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(palette.primaryText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(countLabel) • \(totalSizeText)")
                             .font(.caption)
-                            .foregroundStyle(palette.tertiaryText)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                }
+
+                if fileCount > 1 {
+                    Divider()
+                        .overlay(palette.border)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            isFileListExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isFileListExpanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 10)
+                            Text(isFileListExpanded ? "Hide file list" : "Show all \(fileCount) files")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.secondaryText)
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isFileListExpanded ? "Hide file list" : "Show all \(fileCount) files")
+
+                    if isFileListExpanded {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(Array(offer.manifest.files.enumerated()), id: \.offset) { _, file in
+                                    HStack(spacing: DroidBridgeSpacing.xs) {
+                                        Image(systemName: "doc")
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.tertiaryText)
+                                        Text(file.path.joined(separator: "/"))
+                                            .font(.caption)
+                                            .foregroundStyle(palette.primaryText)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        Text(ByteCountFormatter.string(fromByteCount: file.sizeBytes, countStyle: .file))
+                                            .font(.caption)
+                                            .foregroundStyle(palette.secondaryText)
+                                            .monospacedDigit()
+                                    }
+                                }
+                            }
                             .padding(.top, 2)
+                        }
+                        .frame(maxHeight: 150)
                     }
                 }
-                .padding(DroidBridgeSpacing.sm)
             }
-            .frame(maxHeight: 160)
+            .padding(DroidBridgeSpacing.sm)
             .background(
                 RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
                     .fill(palette.surface)
@@ -98,29 +160,28 @@ public struct IncomingWiFiOfferSheet: View {
             )
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Save to Mac folder")
+                Text("Save to")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.secondaryText)
 
                 HStack(spacing: DroidBridgeSpacing.xs) {
-                    Image(systemName: "folder")
+                    Image(systemName: "folder.fill")
                         .foregroundStyle(palette.primaryAccent)
-                    Text(destinationURL.lastPathComponent.isEmpty ? destinationURL.path : destinationURL.lastPathComponent)
+                    Text(destinationDisplayName)
                         .font(.callout.weight(.medium))
                         .foregroundStyle(palette.primaryText)
                         .lineLimit(1)
-                    Text(destinationURL.path)
-                        .font(.caption)
-                        .foregroundStyle(palette.tertiaryText)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                        .truncationMode(.middle)
                     Spacer()
-                    Button("Choose…") {
+                    Button("Change") {
                         pickDestinationFolder()
                     }
                     .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .accessibilityLabel("Change save folder")
                 }
-                .padding(DroidBridgeSpacing.xs)
+                .padding(.horizontal, DroidBridgeSpacing.sm)
+                .padding(.vertical, DroidBridgeSpacing.xs)
+                .help(destinationURL.path)
                 .background(
                     RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
                         .fill(palette.surface)
@@ -129,10 +190,6 @@ public struct IncomingWiFiOfferSheet: View {
                                 .stroke(palette.border, lineWidth: 1)
                         )
                 )
-
-                Text("Existing files with matching names are preserved as separate copies.")
-                    .font(.caption)
-                    .foregroundStyle(palette.tertiaryText)
             }
 
             if hasInsufficientSpace {
@@ -150,7 +207,7 @@ public struct IncomingWiFiOfferSheet: View {
 
             HStack {
                 Button("Decline", role: .cancel) {
-                    onResolve(false, nil)
+                    _ = onResolve(false, nil)
                     dismiss()
                 }
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
@@ -163,8 +220,13 @@ public struct IncomingWiFiOfferSheet: View {
                         inlineError = "Selected folder is not writable. Choose another destination."
                         return
                     }
-                    onResolve(true, destinationURL)
-                    dismiss()
+                    let result = onResolve(true, destinationURL)
+                    switch result {
+                    case .success:
+                        dismiss()
+                    case .failure(let error):
+                        inlineError = error.localizedDescription
+                    }
                 }
                 .buttonStyle(DroidBridgePrimaryButtonStyle())
                 .disabled(hasInsufficientSpace)
@@ -172,7 +234,7 @@ public struct IncomingWiFiOfferSheet: View {
             }
         }
         .padding(DroidBridgeSpacing.lg)
-        .frame(width: 460)
+        .frame(width: 420)
         .background(palette.background)
         .tint(palette.primaryAccent)
     }

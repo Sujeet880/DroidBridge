@@ -141,7 +141,7 @@ public struct ContentView: View {
                 offer: offer,
                 initialDestination: viewModel.localDirectory
             ) { accept, chosenDir in
-                _ = wifiManager.resolveIncomingOffer(
+                wifiManager.resolveIncomingOffer(
                     offer: offer,
                     accept: accept,
                     destinationDirectory: chosenDir,

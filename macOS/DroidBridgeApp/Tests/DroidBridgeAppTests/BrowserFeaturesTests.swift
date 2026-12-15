@@ -1716,6 +1716,97 @@ struct BrowserFeaturesTests {
         #expect(PreviewSupportClassifier.isSupported(fileName: "cover.jpg", isDirectory: false) == true)
         #expect(PreviewSupportClassifier.isSupported(fileName: "archive.bin", isDirectory: false) == false)
     }
+
+    @Test("Prompt 16 incoming offer validation keeps offer on bad destination and immediately transitions to active transfer on valid acceptance")
+    @MainActor
+    func incomingOfferValidationAndImmediateActiveProgressTransition() async throws {
+        let suiteName = "com.droidbridge.macos.16.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.16.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let bearerToken = try SecureTokenGenerator.randomToken()
+        _ = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Infinix GT 20 Pro", rawBearerToken: bearerToken)
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridge16-\(UUID().uuidString)", isDirectory: true)
+        let saveDir = tmpRoot.appendingPathComponent("SavedHere", isDirectory: true)
+        try FileManager.default.createDirectory(at: saveDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let wifiManager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            allowLoopbackClients: true,
+            autoStart: false
+        )
+        defer { wifiManager.stopServices() }
+
+        await wifiManager.startServicesIfEnabled()
+        await wifiManager.beginPairingWindow()
+        let qrPayload = try #require(wifiManager.activePairingPayload)
+        wifiManager.stopPairingWindow()
+
+        let transferId = UUID().uuidString.lowercased()
+        let fileId1 = UUID().uuidString.lowercased()
+        let fileId2 = UUID().uuidString.lowercased()
+        let payload1 = Data("FIRST-FILE".utf8)
+        let payload2 = Data("SECOND-FILE".utf8)
+        let manifest = WiFiTransferManifestDTO(
+            v: 1,
+            transferId: transferId,
+            direction: .phoneToMac,
+            files: [
+                WiFiManifestFileDTO(fileId: fileId1, path: ["photo.jpg"], sizeBytes: Int64(payload1.count), sha256: payload1.sha256LowercaseHex()),
+                WiFiManifestFileDTO(fileId: fileId2, path: ["notes.txt"], sizeBytes: Int64(payload2.count), sha256: payload2.sha256LowercaseHex())
+            ]
+        )
+        let reqData = try JSONEncoder().encode(manifest)
+        let (createStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "POST",
+            path: "/v1/transfers",
+            bearerToken: bearerToken,
+            jsonBody: reqData,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(createStatus == 201)
+
+        for _ in 0..<40 {
+            if wifiManager.pendingIncomingOffer != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let offer = try #require(wifiManager.pendingIncomingOffer)
+        #expect(offer.phoneName == "Infinix GT 20 Pro")
+        #expect(offer.manifest.files.count == 2)
+
+        // Missing folder keeps incoming offer open instead of discarding it
+        let missingDir = tmpRoot.appendingPathComponent("DoesNotExist", isDirectory: true)
+        let badResult = wifiManager.resolveIncomingOffer(offer: offer, accept: true, destinationDirectory: missingDir)
+        if case .success = badResult {
+            Issue.record("Expected failure for nonexistent destination folder")
+        }
+        #expect(wifiManager.pendingIncomingOffer?.transferId == offer.transferId)
+
+        // Valid folder accepts offer, clears pending sheet, and starts active progress tracking
+        let goodResult = wifiManager.resolveIncomingOffer(offer: offer, accept: true, destinationDirectory: saveDir)
+        guard case .success(let state) = goodResult else {
+            Issue.record("Expected valid destination acceptance to succeed")
+            return
+        }
+        #expect(state == .accepted)
+        #expect(wifiManager.pendingIncomingOffer == nil)
+
+        for _ in 0..<40 {
+            if let active = wifiManager.activeWiFiTransfers.first, active.state == .accepted { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(wifiManager.activeWiFiTransfers.first?.transferId == offer.transferId)
+        #expect(wifiManager.activeWiFiTransfers.first?.state == .accepted)
+        #expect(wifiManager.activeWiFiTransfers.first?.totalBytes == Int64(payload1.count + payload2.count))
+    }
 }
 
 private func sendAppPinnedHTTPSBinary(
