@@ -1,7 +1,13 @@
 import AppKit
 import DroidBridgeTransfer
+import DroidBridgeWiFi
 import Foundation
 import SwiftUI
+
+public enum ActiveTransferTransport: Equatable, Sendable {
+    case usb
+    case wifi(UUID)
+}
 
 public enum ConnectionStatus: Equatable, Sendable {
     case disconnected
@@ -150,6 +156,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     @Published public var remoteSort: PaneSortOption = PaneSortOption()
 
     // MARK: - Transfer & Recovery
+    @Published public var selectedTransport: ActiveTransferTransport = .usb
     @Published public var transferPresentation: ActiveTransferPresentation?
     @Published public var transferPhase: AppTransferPhase = .ready
     @Published public var lastCompletedNotice: String?
@@ -289,6 +296,21 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                 return true
             }
             return false
+        }
+
+        self.wifiManager.onTransferTerminal = { [weak self] entry, isFailure, summaryMessage, refreshDir in
+            guard let self else { return }
+            self.transferQueue.recordExternalTransferHistory(entry)
+            self.lastCompletedNotice = summaryMessage
+            if !self.transferPhase.isActive {
+                self.transferPhase = isFailure ? .failed(summaryMessage) : .ready
+            }
+            if let refreshDir,
+               refreshDir.standardizedFileURL.resolvingSymlinksInPath() == self.localDirectory.standardizedFileURL.resolvingSymlinksInPath() {
+                Task { @MainActor [weak self] in
+                    await self?.refreshLocal()
+                }
+            }
         }
 
         if startUSBMonitor {
@@ -503,8 +525,23 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         return segments
     }
 
+    public var isUsingWiFiTransport: Bool {
+        if case .wifi = selectedTransport { return true }
+        return false
+    }
+
+    public func selectTransport(_ transport: ActiveTransferTransport) {
+        selectedTransport = transport
+    }
+
     public var canUpload: Bool {
-        connectionStatus.isReady &&
+        if case .wifi(let pairId) = selectedTransport {
+            return wifiManager.isEnabled &&
+                !wifiManager.isPreparingOutgoingOffer &&
+                !selectedLocalItems.isEmpty &&
+                wifiManager.trustedDevices.contains(where: { $0.pairId == pairId })
+        }
+        return connectionStatus.isReady &&
         !needsRecovery &&
         transferPhase != .cancelling &&
         transferPhase != .cancellationRequested &&
@@ -1495,12 +1532,32 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     public func uploadSelectedLocalItems() async {
         guard canUpload else { return }
         let urls = selectedLocalItems.map(\.url)
+        if case .wifi(let pairId) = selectedTransport {
+            await sendSelectedLocalItemsOverWiFi(urls: urls, to: pairId)
+            return
+        }
         await uploadLocalURLs(
             urls,
             toStorageID: selectedStorageID,
             parentID: remoteBreadcrumb.last?.id,
             destinationLabel: remoteBreadcrumb.last?.name ?? connectionStatus.deviceDisplayName
         )
+    }
+
+    public func sendSelectedLocalItemsOverWiFi(urls: [URL], to pairId: UUID) async {
+        let result = await wifiManager.sendFilesToPeer(pairId: pairId, urls: urls)
+        switch result {
+        case .success(let manifest):
+            let phoneName = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "phone"
+            let countLabel = manifest.files.count == 1 ? (manifest.files.first?.path.last ?? "file") : "\(manifest.files.count) files"
+            lastCompletedNotice = "Wi-Fi offer ready for \(phoneName): \(countLabel)"
+        case .failure(let error):
+            let msg = error.localizedDescription
+            lastCompletedNotice = msg
+            if !transferPhase.isActive {
+                transferPhase = .failed(msg)
+            }
+        }
     }
 
     public func downloadSelectedRemoteFile() async {

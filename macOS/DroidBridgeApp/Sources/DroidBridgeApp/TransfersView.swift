@@ -1,16 +1,19 @@
 import AppKit
 import DroidBridgeTransfer
+import DroidBridgeWiFi
 import SwiftUI
 
 public struct TransfersPanelSheet: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var queue: TransferQueueCoordinator
+    @ObservedObject private var wifiManager: WiFiManager
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dbPalette) private var palette
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         self._queue = ObservedObject(wrappedValue: viewModel.transferQueue)
+        self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
     }
 
     public var body: some View {
@@ -65,7 +68,7 @@ public struct TransfersPanelSheet: View {
                 .fill(palette.border)
                 .frame(height: 1)
 
-            if queue.activeItem == nil && queue.pendingItems.isEmpty && queue.history.isEmpty {
+            if queue.activeItem == nil && queue.pendingItems.isEmpty && wifiManager.activeWiFiTransfers.isEmpty && queue.history.isEmpty {
                 VStack(spacing: DroidBridgeSpacing.sm) {
                     Image(systemName: "tray")
                         .font(.system(size: 28))
@@ -73,7 +76,7 @@ public struct TransfersPanelSheet: View {
                     Text("No Transfers Yet")
                         .font(.headline)
                         .foregroundStyle(palette.primaryText)
-                    Text("Active, queued, and recent USB transfers will appear here.")
+                    Text("Active, queued, and recent USB and Wi-Fi transfers will appear here.")
                         .font(.callout)
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -82,9 +85,14 @@ public struct TransfersPanelSheet: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
-                        if let active = queue.activeItem {
+                        if queue.activeItem != nil || !wifiManager.activeWiFiTransfers.isEmpty {
                             sectionHeader("Active")
-                            activeTransferRow(active, summary: queue.batchSummary)
+                            if let active = queue.activeItem {
+                                activeTransferRow(active, summary: queue.batchSummary)
+                            }
+                            ForEach(wifiManager.activeWiFiTransfers) { wifiItem in
+                                activeWiFiTransferRow(wifiItem)
+                            }
                         }
 
                         if !queue.pendingItems.isEmpty {
@@ -305,6 +313,78 @@ public struct TransfersPanelSheet: View {
             RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
                 .fill(palette.elevatedSurface.opacity(0.6))
         )
+    }
+
+    private func activeWiFiTransferRow(_ item: WiFiTransferPresentation) -> some View {
+        VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
+            HStack(spacing: DroidBridgeSpacing.xs) {
+                Image(systemName: item.direction == .macToPhone ? "arrow.up.circle" : "arrow.down.circle")
+                    .foregroundStyle(palette.primaryAccent)
+                let dirLabel = item.direction == .macToPhone ? "Mac → \(item.peerName) (Wi-Fi)" : "\(item.peerName) → Mac (Wi-Fi)"
+                Text("\(dirLabel): \(item.currentFileName)")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Text(wifiStateLabel(item.state))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(item.state == .pending ? palette.warning : palette.primaryAccent)
+
+                Button("Cancel") {
+                    wifiManager.cancelWiFiTransfer(transferId: item.transferId)
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+            }
+
+            DroidBridgeLinearProgressView(fractionCompleted: item.fractionCompleted)
+
+            HStack {
+                let doneStr = ByteCountFormatter.string(fromByteCount: item.bytesTransferred, countStyle: .file)
+                let totStr = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
+                Text("\(doneStr) / \(totStr)")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                    .monospacedDigit()
+                if item.totalFileCount > 1 {
+                    Text("• \(item.completedFileCount)/\(item.totalFileCount) files")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .monospacedDigit()
+                }
+                if item.mebibytesPerSecond > 0.01 {
+                    Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .monospacedDigit()
+                }
+                if let eta = item.estimatedSecondsRemaining, eta >= 1 {
+                    Text("• \(formatETA(eta)) left")
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                        .monospacedDigit()
+                }
+                Spacer()
+            }
+        }
+        .padding(DroidBridgeSpacing.sm)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                .fill(palette.elevatedSurface)
+        )
+    }
+
+    private func wifiStateLabel(_ state: WiFiTransferState) -> String {
+        switch state {
+        case .pending:
+            return "Waiting on Phone"
+        case .accepted:
+            return "Accepted"
+        case .transferring:
+            return "Transferring"
+        default:
+            return state.rawValue.capitalized
+        }
     }
 
     private func statusBadgeTitle(for status: TransferItemStatus) -> String {

@@ -16,7 +16,7 @@ CONFIGURATION="${CONFIGURATION:-debug}"
 if [[ "${CONFIGURATION}" == "release" ]]; then
     APP_VERSION="${APP_VERSION:-1.0.0}"
 else
-    APP_VERSION="${APP_VERSION:-1.1.0-w1-dev}"
+    APP_VERSION="${APP_VERSION:-1.2.0-w2-dev}"
 fi
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 BUNDLE_LIBS=0

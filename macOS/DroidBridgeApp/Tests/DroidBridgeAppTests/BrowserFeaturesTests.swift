@@ -1363,6 +1363,208 @@ struct BrowserFeaturesTests {
         #expect(manager.pendingApproval == nil)
         #expect(manager.pairingSheetState == .waiting)
     }
+
+    @Test("W2 AppViewModel + WiFiManager support bidirectional wireless offer preparation, incoming offer approval, collision-safe publish, and transfer history")
+    @MainActor
+    func wifiW2AppViewModelAndQueueIntegration() async throws {
+        let suiteName = "com.droidbridge.macos.w2app.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.w2app.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let bearerToken = try SecureTokenGenerator.randomToken()
+        let trusted = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Infinix W2", rawBearerToken: bearerToken)
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridgeAppW2-\(UUID().uuidString)", isDirectory: true)
+        let macFolder = tmpRoot.appendingPathComponent("MacFolder", isDirectory: true)
+        try FileManager.default.createDirectory(at: macFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let sendFileURL = macFolder.appendingPathComponent("note.txt")
+        let sendData = Data("HELLO-WIFI-W2".utf8)
+        try sendData.write(to: sendFileURL)
+
+        let historyURL = tmpRoot.appendingPathComponent("history.json")
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: historyURL))
+        let wifiManager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            allowLoopbackClients: true,
+            autoStart: false
+        )
+        let vm = AppViewModel(
+            engine: USBMTPTransferEngine(),
+            initialLocalDirectory: macFolder,
+            startUSBMonitor: false,
+            userDefaults: defaults,
+            transferQueue: queue,
+            wifiManager: wifiManager,
+            startWiFiService: false
+        )
+        defer { wifiManager.stopServices() }
+
+        await wifiManager.startServicesIfEnabled()
+        await wifiManager.beginPairingWindow()
+        let qrPayload = try #require(wifiManager.activePairingPayload)
+        wifiManager.stopPairingWindow()
+
+        // 1. Select Wi-Fi transport & send selected Mac file
+        await vm.refreshLocal()
+        vm.selectTransport(.wifi(trusted.pairId))
+        vm.selectedLocalItemID = sendFileURL
+        #expect(vm.canUpload == true)
+        await vm.uploadSelectedLocalItems()
+
+        let (offersStatus, offersData) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "GET",
+            path: "/v1/offers",
+            bearerToken: bearerToken,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(offersStatus == 200)
+        let offersDTO = try StrictJSONCodec.decodeValidated(WiFiOffersResponseDTO.self, from: offersData)
+        #expect(offersDTO.offers.count == 1)
+        let createdOffer = try #require(offersDTO.offers.first)
+        #expect(createdOffer.manifest.files.first?.path == ["note.txt"])
+
+        // 2. Receive phone_to_mac incoming offer into macFolder with Keep Both collision against note.txt
+        let incomingData = Data("FROM-PHONE-W2".utf8)
+        let incomingTID = UUID().uuidString.lowercased()
+        let incomingFID = UUID().uuidString.lowercased()
+        let p2mManifest = WiFiTransferManifestDTO(
+            transferId: incomingTID,
+            direction: .phoneToMac,
+            files: [WiFiManifestFileDTO(fileId: incomingFID, path: ["note.txt"], sizeBytes: Int64(incomingData.count), sha256: incomingData.sha256LowercaseHex())]
+        )
+        let (createP2MStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "POST",
+            path: "/v1/transfers",
+            bearerToken: bearerToken,
+            jsonBody: try JSONEncoder().encode(p2mManifest),
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(createP2MStatus == 201)
+
+        for _ in 0..<40 {
+            if wifiManager.pendingIncomingOffer != nil { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let offerPrompt = try #require(wifiManager.pendingIncomingOffer)
+        #expect(offerPrompt.phoneName == "Infinix W2")
+        let resolveRes = wifiManager.resolveIncomingOffer(offer: offerPrompt, accept: true, destinationDirectory: macFolder, duplicateStrategy: .keepBoth)
+        #expect((try? resolveRes.get()) == .accepted)
+        #expect(wifiManager.pendingIncomingOffer == nil)
+
+        // Upload & complete via TLS PUT -> verify original preserved + "note (1).txt" created + recorded in TransferQueue history
+        let (putStatus, _) = try await sendAppPinnedHTTPSBinary(
+            port: UInt16(qrPayload.port),
+            method: "PUT",
+            path: "/v1/transfers/\(incomingTID)/files/\(incomingFID)",
+            bearerToken: bearerToken,
+            binaryBody: incomingData,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(putStatus == 200)
+        let (compStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "POST",
+            path: "/v1/transfers/\(incomingTID)/complete",
+            bearerToken: bearerToken,
+            jsonBody: Data("{\"v\":1}".utf8),
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(compStatus == 200)
+
+        for _ in 0..<40 {
+            if !queue.history.isEmpty { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(try Data(contentsOf: sendFileURL) == sendData)
+        #expect(try Data(contentsOf: macFolder.appendingPathComponent("note (1).txt")) == incomingData)
+        #expect(queue.history.first?.outcome == .completed)
+        #expect(queue.history.first?.directionLabel == "Phone → Mac (Wi-Fi)")
+    }
+}
+
+private func sendAppPinnedHTTPSBinary(
+    port: UInt16,
+    method: String,
+    path: String,
+    bearerToken: String,
+    binaryBody: Data,
+    expectedSPKI: String
+) async throws -> (Int, Data) {
+    let tls = NWProtocolTLS.Options()
+    let sec = tls.securityProtocolOptions
+    sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+    sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv13)
+    sec_protocol_options_set_verify_block(sec, { _, secTrust, complete in
+        let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            complete(false)
+            return
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        let spki = (try? KeychainWiFiIdentityStore.spkiSHA256Hex(certificateDER: der)) ?? ""
+        complete(ConstantTime.equals(spki, expectedSPKI))
+    }, DispatchQueue(label: "com.droidbridge.app.test.tlsbin"))
+
+    let head = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nAuthorization: Bearer \(bearerToken)\r\nContent-Type: application/octet-stream\r\nContent-Length: \(binaryBody.count)\r\nConnection: close\r\n\r\n"
+    var mutableWire = Data(head.utf8)
+    mutableWire.append(binaryBody)
+    let wire = mutableWire
+
+    let conn = NWConnection(host: .ipv4(IPv4Address("127.0.0.1")!), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+    return try await withCheckedThrowingContinuation { cont in
+        let lock = NSLock()
+        nonisolated(unsafe) var done = false
+        nonisolated(unsafe) var received = Data()
+        @Sendable func finish(_ res: Result<(Int, Data), Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !done else { return }
+            done = true
+            conn.cancel()
+            cont.resume(with: res)
+        }
+        @Sendable func pump() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, err in
+                if let data { lock.withLock { received.append(data) } }
+                if isComplete || err != nil {
+                    let raw = lock.withLock { received }
+                    if let sep = raw.range(of: Data("\r\n\r\n".utf8)),
+                       let headStr = String(data: raw[..<sep.lowerBound], encoding: .utf8),
+                       let statusStr = headStr.split(separator: "\r\n").first?.split(separator: " ").dropFirst().first,
+                       let status = Int(statusStr) {
+                        finish(.success((status, Data(raw[sep.upperBound...]))))
+                    } else {
+                        finish(.failure(err ?? NSError(domain: "TestHTTPBin", code: -1)))
+                    }
+                    return
+                }
+                pump()
+            }
+        }
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                conn.send(content: wire, completion: .contentProcessed { sendErr in
+                    if let sendErr { finish(.failure(sendErr)) } else { pump() }
+                })
+            case .failed(let e):
+                finish(.failure(e))
+            default:
+                break
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "com.droidbridge.app.test.netbin"))
+    }
 }
 
 private func sendAppPinnedHTTPS(

@@ -206,6 +206,7 @@ public final class WiFiServerService: @unchecked Sendable {
     public let identity: WiFiDeviceIdentity
     public let trustStore: TrustedDeviceStore
     public let pairingCoordinator: PairingCoordinator
+    public let transferCoordinator: WiFiTransferCoordinator
     public let allowLoopbackClients: Bool
 
     private let displayNameLock = NSLock()
@@ -235,11 +236,13 @@ public final class WiFiServerService: @unchecked Sendable {
         identity: WiFiDeviceIdentity,
         displayName: String,
         trustStore: TrustedDeviceStore,
+        transferCoordinator: WiFiTransferCoordinator = WiFiTransferCoordinator(),
         allowLoopbackClients: Bool = false
     ) {
         self.identity = identity
         self._displayName = displayName
         self.trustStore = trustStore
+        self.transferCoordinator = transferCoordinator
         self.allowLoopbackClients = allowLoopbackClients
         self.pairingCoordinator = PairingCoordinator(
             macId: identity.macId,
@@ -259,7 +262,7 @@ public final class WiFiServerService: @unchecked Sendable {
         onPairingEvent: (@Sendable (WiFiPairingEvent) -> Void)? = nil,
         onAuthenticatedRequest: (@Sendable (_ method: String, _ path: String, _ pairId: String) -> Void)? = nil
     ) async throws -> UInt16 {
-        stop()
+        stopListener(cancelTransfers: false)
 
         let tlsOptions = Self.makeApprovedTLSOptions(secIdentity: identity.secIdentity)
         let params = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
@@ -367,6 +370,10 @@ public final class WiFiServerService: @unchecked Sendable {
     }
 
     public func stop() {
+        stopListener(cancelTransfers: true)
+    }
+
+    private func stopListener(cancelTransfers: Bool) {
         pairingCoordinator.invalidateActiveInvitation()
         let (oldListener, oldMonitor, conns, sessions) = stateLock.withLock { () -> (NWListener?, NWPathMonitor?, [NWConnection], [NIOHTTPConnectionSession]) in
             let l = listener
@@ -385,6 +392,9 @@ public final class WiFiServerService: @unchecked Sendable {
         for s in sessions { _ = s }
         for c in conns { c.cancel() }
         oldListener?.cancel()
+        if cancelTransfers {
+            transferCoordinator.cancelAllActiveTransfers()
+        }
     }
 
     public func refreshBonjourAdvertisement() {
@@ -544,8 +554,7 @@ public final class WiFiServerService: @unchecked Sendable {
         }
 
         // All non-pairing endpoints strictly require a valid Bearer credential.
-        guard let token = extractBearerToken(from: headers),
-              let peer = trustStore.authenticate(bearerToken: token) else {
+        guard let peer = authenticateBearer(headers: headers) else {
             return (.unauthorized, encodeError(code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked."))
         }
 
@@ -569,7 +578,52 @@ public final class WiFiServerService: @unchecked Sendable {
             return (.ok, encodeJSON(resp))
         }
 
+        if method == .POST && pathOnly == "/v1/transfers" {
+            return renderTransferOutcome(transferCoordinator.handleCreateTransfer(pairId: peer.pairId, peerName: peer.name, bodyData: body))
+        }
+
+        if method == .GET && pathOnly == "/v1/offers" {
+            return renderTransferOutcome(transferCoordinator.handleListOffers(pairId: peer.pairId))
+        }
+
+        let segments = pathOnly.split(separator: "/").map(String.init)
+        if segments.count == 3 && segments[0] == "v1" && segments[1] == "transfers" && method == .GET {
+            return renderTransferOutcome(transferCoordinator.handleGetStatus(pairId: peer.pairId, transferId: segments[2]))
+        }
+        if segments.count == 4 && segments[0] == "v1" && segments[1] == "transfers" && method == .POST {
+            let tid = segments[2]
+            switch segments[3] {
+            case "decision":
+                return renderTransferOutcome(transferCoordinator.handleDecision(pairId: peer.pairId, transferId: tid, bodyData: body))
+            case "complete":
+                return renderTransferOutcome(transferCoordinator.handleComplete(pairId: peer.pairId, transferId: tid))
+            case "cancel":
+                return renderTransferOutcome(transferCoordinator.handleCancel(pairId: peer.pairId, transferId: tid))
+            case "fail":
+                return renderTransferOutcome(transferCoordinator.handleFail(pairId: peer.pairId, transferId: tid, bodyData: body))
+            default:
+                break
+            }
+        }
+        if segments.count == 6 && segments[0] == "v1" && segments[1] == "transfers" && segments[3] == "files" && segments[5] == "receipt" && method == .POST {
+            return renderTransferOutcome(transferCoordinator.handleDownloadReceipt(pairId: peer.pairId, transferId: segments[2], fileId: segments[4], bodyData: body))
+        }
+
         return (.notFound, encodeError(code: .notFound, message: "Endpoint is unavailable."))
+    }
+
+    fileprivate func authenticateBearer(headers: HTTPHeaders) -> TrustedDeviceSummary? {
+        guard let token = extractBearerToken(from: headers) else { return nil }
+        return trustStore.authenticate(bearerToken: token)
+    }
+
+    fileprivate func renderTransferOutcome(_ outcome: WiFiTransferHTTPOutcome) -> (HTTPResponseStatus, Data) {
+        switch outcome {
+        case .json(let status, let body):
+            return (HTTPResponseStatus(statusCode: status), body)
+        case .error(let status, let code, let message):
+            return (HTTPResponseStatus(statusCode: status), encodeError(code: code, message: message))
+        }
     }
 
     private func extractBearerToken(from headers: HTTPHeaders) -> String? {
@@ -596,11 +650,16 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
     private weak var server: WiFiServerService?
     private let onClosed: @Sendable () -> Void
 
+    private let streamIOQueue = DispatchQueue(label: "com.droidbridge.wifi.stream-io", qos: .userInitiated)
     private var channel: EmbeddedChannel?
     private var currentHead: HTTPRequestHead?
     private var bodyBuffer = Data()
     private var rejectedTooLarge = false
     private var closed = false
+    private var activeUploadSession: WiFiUploadStreamSession?
+    private var activeUploadEarlyError: WiFiTransferHTTPOutcomeError?
+    private var activeDownloadSession: WiFiDownloadStreamSession?
+    private var streamIdleWorkItem: DispatchWorkItem?
 
     init(
         connection: NWConnection,
@@ -635,10 +694,15 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
             guard let self, !self.closed else { return }
             if let data, !data.isEmpty {
                 NIOFramingThread.shared.perform {
-                    self.feedHTTPBytes(data)
+                    self.feedHTTPBytes(data) {
+                        if isComplete || error != nil {
+                            self.finish()
+                        } else {
+                            self.receiveNext()
+                        }
+                    }
                 }
-            }
-            if isComplete || error != nil {
+            } else if isComplete || error != nil {
                 self.finish()
             } else {
                 self.receiveNext()
@@ -646,8 +710,23 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         }
     }
 
-    private func feedHTTPBytes(_ data: Data) {
-        guard !closed else { return }
+    private func parseTransferFileRoute(_ uri: String) -> (transferId: String, fileId: String)? {
+        let pathOnly = uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
+        let segments = pathOnly.split(separator: "/").map(String.init)
+        guard segments.count == 5,
+              segments[0] == "v1",
+              segments[1] == "transfers",
+              segments[3] == "files" else {
+            return nil
+        }
+        return (segments[2], segments[4])
+    }
+
+    private func feedHTTPBytes(_ data: Data, onProcessed: @escaping @Sendable () -> Void) {
+        guard !closed else {
+            onProcessed()
+            return
+        }
         if channel == nil {
             let ch = EmbeddedChannel()
             try? ch.pipeline.syncOperations.configureHTTPServerPipeline(
@@ -656,9 +735,16 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
             )
             self.channel = ch
         }
-        guard let ch = channel else { return }
+        guard let ch = channel else {
+            onProcessed()
+            return
+        }
         var buf = ch.allocator.buffer(capacity: data.count)
         buf.writeBytes(data)
+
+        var deferredUploadWork: [@Sendable () -> Void] = []
+        var finalizeUploadWork: (@Sendable () -> Void)?
+
         do {
             try ch.writeInbound(buf)
             while let part = try ch.readInbound(as: HTTPServerRequestPart.self) {
@@ -667,12 +753,63 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                     currentHead = head
                     bodyBuffer.removeAll(keepingCapacity: true)
                     rejectedTooLarge = false
-                    if let contentLenStr = head.headers.first(name: "Content-Length"),
-                       let contentLen = Int(contentLenStr),
-                       contentLen > WiFiProtocol.maxJSONBodyBytes {
+                    activeUploadSession = nil
+                    activeUploadEarlyError = nil
+
+                    if head.method == .PUT, let route = parseTransferFileRoute(head.uri) {
+                        guard let server else {
+                            activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: 500, code: .internal, message: "Server unavailable.")
+                            continue
+                        }
+                        guard let peer = server.authenticateBearer(headers: head.headers) else {
+                            activeUploadEarlyError = WiFiTransferHTTPOutcomeError(status: 401, code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked.")
+                            continue
+                        }
+                        let contentLength: Int64?
+                        if let rawLen = head.headers.first(name: "Content-Length"),
+                           let parsedLen = Int64(rawLen) {
+                            contentLength = parsedLen
+                        } else {
+                            contentLength = nil
+                        }
+                        switch server.transferCoordinator.beginUploadStream(
+                            pairId: peer.pairId,
+                            transferId: route.transferId,
+                            fileId: route.fileId,
+                            declaredContentLength: contentLength
+                        ) {
+                        case .success(let uploadSession):
+                            activeUploadSession = uploadSession
+                            resetStreamIdleWatchdog()
+                        case .failure(let err):
+                            activeUploadEarlyError = err
+                        }
+                    } else if let contentLenStr = head.headers.first(name: "Content-Length"),
+                              let contentLen = Int(contentLenStr),
+                              contentLen > WiFiProtocol.maxJSONBodyBytes {
                         rejectedTooLarge = true
                     }
+
                 case .body(let slice):
+                    if activeUploadEarlyError != nil {
+                        continue
+                    }
+                    if let uploadSession = activeUploadSession {
+                        if let bytes = slice.getBytes(at: slice.readerIndex, length: slice.readableBytes), !bytes.isEmpty {
+                            let chunkData = Data(bytes)
+                            resetStreamIdleWatchdog()
+                            deferredUploadWork.append { [weak self] in
+                                if let writeErr = uploadSession.appendChunk(chunkData), let self {
+                                    self.activeUploadEarlyError = WiFiTransferHTTPOutcomeError(
+                                        status: writeErr.defaultHTTPStatus,
+                                        code: writeErr,
+                                        message: writeErr == .insufficientStorage ? "Insufficient storage space on Mac." : "Uploaded stream size mismatch."
+                                    )
+                                }
+                            }
+                        }
+                        continue
+                    }
                     guard !rejectedTooLarge else { continue }
                     if bodyBuffer.count + slice.readableBytes > WiFiProtocol.maxJSONBodyBytes {
                         rejectedTooLarge = true
@@ -680,18 +817,71 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                     } else if let bytes = slice.getBytes(at: slice.readerIndex, length: slice.readableBytes) {
                         bodyBuffer.append(contentsOf: bytes)
                     }
+
                 case .end:
                     guard let head = currentHead else { continue }
                     let body = bodyBuffer
                     let tooLarge = rejectedTooLarge
+                    let uploadSession = activeUploadSession
+                    let uploadEarlyError = activeUploadEarlyError
                     currentHead = nil
                     bodyBuffer.removeAll(keepingCapacity: false)
                     rejectedTooLarge = false
-                    handleCompleteRequest(head: head, body: body, tooLarge: tooLarge)
+                    activeUploadSession = nil
+                    activeUploadEarlyError = nil
+
+                    if head.method == .PUT, parseTransferFileRoute(head.uri) != nil {
+                        finalizeUploadWork = { [weak self] in
+                            guard let self else { return }
+                            self.cancelStreamIdleWatchdog()
+                            if let early = self.activeUploadEarlyError ?? uploadEarlyError {
+                                uploadSession?.abort()
+                                NIOFramingThread.shared.perform {
+                                    self.sendErrorAndClose(status: HTTPResponseStatus(statusCode: early.status), code: early.code, message: early.message)
+                                }
+                                return
+                            }
+                            if let uploadSession {
+                                let outcome = uploadSession.finalize()
+                                NIOFramingThread.shared.perform {
+                                    guard let server = self.server else {
+                                        self.finish()
+                                        return
+                                    }
+                                    let (status, respBody) = server.renderTransferOutcome(outcome)
+                                    let shouldClose = head.headers["Connection"].contains { $0.lowercased() == "close" }
+                                    self.sendResponse(status: status, body: respBody, closeAfter: shouldClose)
+                                }
+                            } else {
+                                NIOFramingThread.shared.perform {
+                                    self.sendErrorAndClose(status: .internalServerError, code: .internal, message: "Upload stream missing.")
+                                }
+                            }
+                        }
+                    } else {
+                        handleCompleteRequest(head: head, body: body, tooLarge: tooLarge)
+                    }
                 }
             }
         } catch {
+            cancelStreamIdleWatchdog()
             sendErrorAndClose(status: .badRequest, code: .invalidRequest, message: "Malformed HTTP request.")
+            onProcessed()
+            return
+        }
+
+        if !deferredUploadWork.isEmpty || finalizeUploadWork != nil {
+            let chunkOps = deferredUploadWork
+            let endOp = finalizeUploadWork
+            streamIOQueue.async {
+                for op in chunkOps {
+                    op()
+                }
+                endOp?()
+                onProcessed()
+            }
+        } else {
+            onProcessed()
         }
     }
 
@@ -704,6 +894,25 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
             sendErrorAndClose(status: .upgradeRequired, code: .versionUnsupported, message: "HTTP/1.1 is required.")
             return
         }
+        if head.method == .GET, let route = parseTransferFileRoute(head.uri) {
+            guard let peer = server.authenticateBearer(headers: head.headers) else {
+                sendErrorAndClose(status: .unauthorized, code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked.")
+                return
+            }
+            switch server.transferCoordinator.beginDownloadStream(
+                pairId: peer.pairId,
+                transferId: route.transferId,
+                fileId: route.fileId
+            ) {
+            case .failure(let err):
+                sendErrorAndClose(status: HTTPResponseStatus(statusCode: err.status), code: err.code, message: err.message)
+            case .success(let downloadSession):
+                activeDownloadSession = downloadSession
+                startStreamingDownloadResponse(downloadSession)
+            }
+            return
+        }
+
         guard !tooLarge else {
             sendResponse(status: .payloadTooLarge, body: server.encodeError(code: .limitExceeded, message: "Request body exceeds 256 KiB limit."), closeAfter: true)
             return
@@ -722,6 +931,109 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
                 self.sendResponse(status: status, body: respBody, closeAfter: shouldClose)
             }
         }
+    }
+
+    private func startStreamingDownloadResponse(_ session: WiFiDownloadStreamSession) {
+        guard !closed, let ch = channel else {
+            session.finish()
+            finish()
+            return
+        }
+        var headers = HTTPHeaders()
+        headers.add(name: "Content-Type", value: "application/octet-stream")
+        headers.add(name: "Content-Length", value: "\(session.totalBytes)")
+        headers.add(name: "Cache-Control", value: "no-store")
+        headers.add(name: "Connection", value: "close")
+        let respHead = HTTPResponseHead(version: .http1_1, status: .ok, headers: headers)
+        do {
+            try ch.writeOutbound(HTTPServerResponsePart.head(respHead))
+            var headerBytes = Data()
+            while let io = try ch.readOutbound(as: IOData.self) {
+                if case .byteBuffer(let chunk) = io,
+                   let slice = chunk.getBytes(at: chunk.readerIndex, length: chunk.readableBytes) {
+                    headerBytes.append(contentsOf: slice)
+                }
+            }
+            resetStreamIdleWatchdog()
+            let isZeroByte = (session.totalBytes == 0)
+            connection.send(
+                content: headerBytes,
+                contentContext: isZeroByte ? .finalMessage : .defaultMessage,
+                isComplete: isZeroByte,
+                completion: .contentProcessed { [weak self] err in
+                    guard let self else { return }
+                    if err != nil || isZeroByte {
+                        self.cancelStreamIdleWatchdog()
+                        session.finish()
+                        self.finish()
+                    } else {
+                        self.streamIOQueue.async {
+                            self.pumpNextDownloadChunk(session)
+                        }
+                    }
+                }
+            )
+        } catch {
+            cancelStreamIdleWatchdog()
+            session.finish()
+            finish()
+        }
+    }
+
+    private func pumpNextDownloadChunk(_ session: WiFiDownloadStreamSession) {
+        guard !closed else {
+            cancelStreamIdleWatchdog()
+            session.finish()
+            return
+        }
+        if server?.transferCoordinator.isTransferCancelled(session.transferId) == true {
+            cancelStreamIdleWatchdog()
+            session.finish()
+            finish()
+            return
+        }
+        switch session.readNextChunk() {
+        case .failure:
+            cancelStreamIdleWatchdog()
+            session.finish()
+            finish()
+        case .success(let chunk):
+            if chunk.isEmpty {
+                cancelStreamIdleWatchdog()
+                session.finish()
+                connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+                    self?.finish()
+                })
+                return
+            }
+            resetStreamIdleWatchdog()
+            connection.send(content: chunk, contentContext: .defaultMessage, isComplete: false, completion: .contentProcessed { [weak self] err in
+                guard let self else { return }
+                if err != nil {
+                    self.cancelStreamIdleWatchdog()
+                    session.finish()
+                    self.finish()
+                } else {
+                    self.streamIOQueue.async {
+                        self.pumpNextDownloadChunk(session)
+                    }
+                }
+            })
+        }
+    }
+
+    private func resetStreamIdleWatchdog() {
+        streamIdleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.finish()
+        }
+        streamIdleWorkItem = item
+        streamIOQueue.asyncAfter(deadline: .now() + WiFiProtocol.streamIdleTimeoutSeconds, execute: item)
+    }
+
+    private func cancelStreamIdleWatchdog() {
+        streamIdleWorkItem?.cancel()
+        streamIdleWorkItem = nil
     }
 
     private func sendErrorAndClose(status: HTTPResponseStatus, code: WiFiErrorCode, message: String) {
@@ -781,9 +1093,20 @@ private final class NIOHTTPConnectionSession: @unchecked Sendable {
         NIOFramingThread.shared.perform {
             guard !self.closed else { return }
             self.closed = true
+            self.cancelStreamIdleWatchdog()
+            let pendingUpload = self.activeUploadSession
+            let pendingDownload = self.activeDownloadSession
+            self.activeUploadSession = nil
+            self.activeDownloadSession = nil
             _ = try? self.channel?.finish(acceptAlreadyClosed: true)
             self.channel = nil
             self.connection.cancel()
+            if pendingUpload != nil || pendingDownload != nil {
+                self.streamIOQueue.async {
+                    pendingUpload?.abort()
+                    pendingDownload?.finish()
+                }
+            }
             self.onClosed()
         }
     }

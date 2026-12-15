@@ -11,9 +11,14 @@ public enum WiFiProtocol {
     public static let tokenByteCount = 32
     public static let maxFilesPerBatch = 1000
     public static let maxRelativeDepth = 32
+    public static let idleBatchTimeoutSeconds: TimeInterval = 600
+    public static let streamIdleTimeoutSeconds: TimeInterval = 60
+    public static let maxConcurrentBatchesPerPair = 2
+    public static let maxConcurrentBatchesPerMac = 4
+    public static let streamChunkSizeBytes = 128 * 1024
 }
 
-public enum WiFiErrorCode: String, Codable, Sendable, Equatable {
+public enum WiFiErrorCode: String, Codable, Sendable, Equatable, Error {
     case invalidRequest = "INVALID_REQUEST"
     case unauthorized = "UNAUTHORIZED"
     case denied = "DENIED"
@@ -159,11 +164,47 @@ public enum WiFiTransferDirection: String, Codable, Equatable, Sendable {
     case macToPhone = "mac_to_phone"
 }
 
+public enum WiFiTransferState: String, Codable, Equatable, Sendable {
+    case pending
+    case accepted
+    case transferring
+    case completed
+    case rejected
+    case cancelled
+    case failed
+    case expired
+
+    public var isTerminal: Bool {
+        switch self {
+        case .completed, .rejected, .cancelled, .failed, .expired:
+            return true
+        case .pending, .accepted, .transferring:
+            return false
+        }
+    }
+
+    public var isActiveForConcurrencyLimit: Bool {
+        switch self {
+        case .pending, .accepted, .transferring:
+            return true
+        case .completed, .rejected, .cancelled, .failed, .expired:
+            return false
+        }
+    }
+}
+
 public struct WiFiManifestFileDTO: Codable, Equatable, Sendable {
     public let fileId: String
     public let path: [String]
     public let sizeBytes: Int64
     public let sha256: String
+
+    public init(fileId: String, path: [String], sizeBytes: Int64, sha256: String) {
+        self.fileId = fileId
+        self.path = path
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+    }
 }
 
 public struct WiFiTransferManifestDTO: Codable, Equatable, Sendable {
@@ -171,6 +212,105 @@ public struct WiFiTransferManifestDTO: Codable, Equatable, Sendable {
     public let transferId: String
     public let direction: WiFiTransferDirection
     public let files: [WiFiManifestFileDTO]
+
+    public init(
+        v: Int = WiFiProtocol.version,
+        transferId: String,
+        direction: WiFiTransferDirection,
+        files: [WiFiManifestFileDTO]
+    ) {
+        self.v = v
+        self.transferId = transferId
+        self.direction = direction
+        self.files = files
+    }
+}
+
+public struct WiFiTransferStateResponseDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let transferId: String
+    public let state: WiFiTransferState
+
+    public init(v: Int = WiFiProtocol.version, transferId: String, state: WiFiTransferState) {
+        self.v = v
+        self.transferId = transferId
+        self.state = state
+    }
+}
+
+public struct WiFiTransferStatusDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let manifest: WiFiTransferManifestDTO
+    public let state: WiFiTransferState
+    public let verifiedFileIds: [String]
+
+    public init(
+        v: Int = WiFiProtocol.version,
+        manifest: WiFiTransferManifestDTO,
+        state: WiFiTransferState,
+        verifiedFileIds: [String]
+    ) {
+        self.v = v
+        self.manifest = manifest
+        self.state = state
+        self.verifiedFileIds = verifiedFileIds
+    }
+}
+
+public struct WiFiOffersResponseDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let offers: [WiFiTransferStatusDTO]
+
+    public init(v: Int = WiFiProtocol.version, offers: [WiFiTransferStatusDTO]) {
+        self.v = v
+        self.offers = offers
+    }
+}
+
+public struct WiFiTransferDecisionRequestDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let accept: Bool
+
+    public init(v: Int = WiFiProtocol.version, accept: Bool) {
+        self.v = v
+        self.accept = accept
+    }
+}
+
+public struct WiFiFileVerifiedResponseDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let fileId: String
+    public let verified: Bool
+
+    public init(v: Int = WiFiProtocol.version, fileId: String, verified: Bool) {
+        self.v = v
+        self.fileId = fileId
+        self.verified = verified
+    }
+}
+
+public struct WiFiDownloadReceiptRequestDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let sizeBytes: Int64
+    public let sha256: String
+
+    public init(v: Int = WiFiProtocol.version, sizeBytes: Int64, sha256: String) {
+        self.v = v
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+    }
+}
+
+public struct WiFiTransferFailRequestDTO: Codable, Equatable, Sendable {
+    public let v: Int
+    public let code: String?
+    public let message: String?
+
+    public init(v: Int = WiFiProtocol.version, code: String? = nil, message: String? = nil) {
+        self.v = v
+        self.code = code
+        self.message = message
+    }
 }
 
 // MARK: - Strict Validation & Codec
@@ -444,9 +584,12 @@ public enum ProtocolValidation {
     public static func validateManifest(_ manifest: WiFiTransferManifestDTO) -> Bool {
         guard manifest.v == WiFiProtocol.version,
               isValidUUID(manifest.transferId),
+              !manifest.files.isEmpty,
               manifest.files.count <= WiFiProtocol.maxFilesPerBatch else {
             return false
         }
+        var seenFileIDs = Set<String>()
+        var seenPaths = Set<String>()
         for file in manifest.files {
             if !isValidUUID(file.fileId) ||
                 file.sizeBytes < 0 ||
@@ -454,8 +597,45 @@ public enum ProtocolValidation {
                 !isValidRelativePath(file.path) {
                 return false
             }
+            let normalizedID = file.fileId.lowercased()
+            let normalizedPath = file.path.map { $0.lowercased() }.joined(separator: "/")
+            if !seenFileIDs.insert(normalizedID).inserted || !seenPaths.insert(normalizedPath).inserted {
+                return false
+            }
         }
         return true
+    }
+
+    public static func uniqueFilename(desiredName: String, existingNames: Set<String>) -> String {
+        let lowerExisting = Set(existingNames.map { $0.lowercased() })
+        if !lowerExisting.contains(desiredName.lowercased()) {
+            return desiredName
+        }
+
+        let base: String
+        let ext: String
+        if let dotIndex = desiredName.lastIndex(of: "."), dotIndex > desiredName.startIndex {
+            let suffix = String(desiredName[dotIndex...])
+            if suffix.count > 1 {
+                base = String(desiredName[..<dotIndex])
+                ext = suffix
+            } else {
+                base = desiredName
+                ext = ""
+            }
+        } else {
+            base = desiredName
+            ext = ""
+        }
+
+        var counter = 1
+        while true {
+            let candidate = "\(base) (\(counter))\(ext)"
+            if !lowerExisting.contains(candidate.lowercased()) {
+                return candidate
+            }
+            counter += 1
+        }
     }
 }
 

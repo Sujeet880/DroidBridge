@@ -13,6 +13,29 @@ public enum WiFiPairingSheetState: Equatable, Sendable {
     case success(phoneName: String)
 }
 
+public struct WiFiTransferPresentation: Identifiable, Equatable, Sendable {
+    public var id: UUID { transferId }
+    public let transferId: UUID
+    public let pairId: UUID
+    public let peerName: String
+    public let direction: WiFiTransferDirection
+    public let state: WiFiTransferState
+    public let currentFileName: String
+    public let completedFileCount: Int
+    public let totalFileCount: Int
+    public let bytesTransferred: Int64
+    public let totalBytes: Int64
+    public let mebibytesPerSecond: Double
+    public let estimatedSecondsRemaining: TimeInterval?
+
+    public var fractionCompleted: Double {
+        guard totalBytes > 0 else {
+            return state == .completed ? 1.0 : 0.0
+        }
+        return min(1.0, max(0.0, Double(bytesTransferred) / Double(totalBytes)))
+    }
+}
+
 @MainActor
 public final class WiFiManager: ObservableObject {
     @Published public private(set) var isEnabled: Bool
@@ -29,6 +52,17 @@ public final class WiFiManager: ObservableObject {
     @Published public private(set) var statusErrorMessage: String?
     @Published public private(set) var lastAuthenticatedPairId: String?
     @Published public private(set) var lastAuthenticatedRequestDate: Date?
+    @Published public private(set) var activeWiFiTransfers: [WiFiTransferPresentation] = []
+    @Published public var pendingIncomingOffer: IncomingWiFiTransferOffer?
+    @Published public private(set) var isPreparingOutgoingOffer: Bool = false
+
+    public var onTransferTerminal: ((_ entry: TransferHistoryEntry, _ isFailure: Bool, _ summaryMessage: String, _ refreshDirectory: URL?) -> Void)?
+
+    private struct SpeedSample {
+        let timestamp: Date
+        let bytes: Int64
+        var emaBytesPerSecond: Double
+    }
 
     private let userDefaults: UserDefaults
     private let identityStore: WiFiIdentityStoring
@@ -44,6 +78,9 @@ public final class WiFiManager: ObservableObject {
     private nonisolated(unsafe) var terminationObserver: (any NSObjectProtocol)?
     private var inviteExpiresAt: Date?
     private var approvalDeadline: Date?
+    private var queuedIncomingOffers: [IncomingWiFiTransferOffer] = []
+    private var speedSamplesByTransfer: [UUID: SpeedSample] = [:]
+    private var recordedTerminalTransfers: Set<UUID> = []
 
     public var hostDisplayName: String {
         Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrFallback("MacBook") ?? "MacBook"
@@ -112,12 +149,23 @@ public final class WiFiManager: ObservableObject {
         do {
             if serverService == nil {
                 let identity = try identityStore.loadOrCreateIdentity(displayName: hostDisplayName)
-                serverService = WiFiServerService(
+                let service = WiFiServerService(
                     identity: identity,
                     displayName: hostDisplayName,
                     trustStore: trustStore,
                     allowLoopbackClients: allowLoopbackClients
                 )
+                service.transferCoordinator.onIncomingOffer = { [weak self] offer in
+                    Task { @MainActor [weak self] in
+                        self?.enqueueIncomingOffer(offer)
+                    }
+                }
+                service.transferCoordinator.onTransferProgress = { [weak self] snapshot in
+                    Task { @MainActor [weak self] in
+                        self?.handleTransferProgress(snapshot)
+                    }
+                }
+                serverService = service
             }
             guard let service = serverService else { return }
             _ = try await service.start(
@@ -165,6 +213,182 @@ public final class WiFiManager: ObservableObject {
         discoveryBrowser.stop()
         serverService?.stop()
         serverState = .stopped
+        activeWiFiTransfers.removeAll()
+        pendingIncomingOffer = nil
+        queuedIncomingOffers.removeAll()
+        speedSamplesByTransfer.removeAll()
+    }
+
+    public func sendFilesToPeer(pairId: UUID, urls: [URL]) async -> Result<WiFiTransferManifestDTO, Error> {
+        guard isEnabled else {
+            return .failure(NSError(domain: "DroidBridgeWiFi", code: 503, userInfo: [NSLocalizedDescriptionKey: "Enable Wi-Fi pairing in Settings first."]))
+        }
+        if case .stopped = serverState {
+            await startServicesIfEnabled()
+        }
+        guard let service = serverService else {
+            return .failure(NSError(domain: "DroidBridgeWiFi", code: 503, userInfo: [NSLocalizedDescriptionKey: "Wi-Fi transfer service is unavailable."]))
+        }
+        guard let peer = trustedDevices.first(where: { $0.pairId == pairId }) else {
+            return .failure(NSError(domain: "DroidBridgeWiFi", code: 404, userInfo: [NSLocalizedDescriptionKey: "Selected phone is no longer trusted."]))
+        }
+
+        isPreparingOutgoingOffer = true
+        defer { isPreparingOutgoingOffer = false }
+
+        do {
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                try WiFiFileManifestBuilder.prepareOfferFiles(from: urls)
+            }.value
+            let manifest = try service.transferCoordinator.createOutgoingOffer(
+                pairId: pairId,
+                peerName: peer.name,
+                preparedFiles: prepared
+            )
+            return .success(manifest)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    public func resolveIncomingOffer(
+        offer: IncomingWiFiTransferOffer,
+        accept: Bool,
+        destinationDirectory: URL?,
+        duplicateStrategy: WiFiDuplicateStrategy = .keepBoth
+    ) -> Result<WiFiTransferState, NSError> {
+        defer { advanceIncomingOfferQueue(removing: offer.transferId) }
+        guard let coordinator = serverService?.transferCoordinator else {
+            return .failure(NSError(domain: "DroidBridgeWiFi", code: 503, userInfo: [NSLocalizedDescriptionKey: "Wi-Fi service is not running."]))
+        }
+        return coordinator.resolveIncomingOffer(
+            transferId: offer.transferId,
+            accept: accept,
+            destinationDirectory: destinationDirectory,
+            duplicateStrategy: duplicateStrategy
+        )
+    }
+
+    public func cancelWiFiTransfer(transferId: UUID) {
+        _ = serverService?.transferCoordinator.handleCancel(pairId: nil, transferId: transferId.uuidString.lowercased())
+    }
+
+    private func enqueueIncomingOffer(_ offer: IncomingWiFiTransferOffer) {
+        if pendingIncomingOffer?.transferId == offer.transferId ||
+            queuedIncomingOffers.contains(where: { $0.transferId == offer.transferId }) {
+            return
+        }
+        if pendingIncomingOffer == nil {
+            pendingIncomingOffer = offer
+        } else {
+            queuedIncomingOffers.append(offer)
+        }
+    }
+
+    private func advanceIncomingOfferQueue(removing handledId: UUID) {
+        queuedIncomingOffers.removeAll { $0.transferId == handledId }
+        if pendingIncomingOffer?.transferId == handledId {
+            pendingIncomingOffer = queuedIncomingOffers.isEmpty ? nil : queuedIncomingOffers.removeFirst()
+        }
+    }
+
+    private func handleTransferProgress(_ snapshot: WiFiTransferProgressSnapshot) {
+        if snapshot.state.isTerminal {
+            activeWiFiTransfers.removeAll { $0.transferId == snapshot.transferId }
+            speedSamplesByTransfer.removeValue(forKey: snapshot.transferId)
+            advanceIncomingOfferQueue(removing: snapshot.transferId)
+
+            if !recordedTerminalTransfers.contains(snapshot.transferId), snapshot.state != .rejected {
+                recordedTerminalTransfers.insert(snapshot.transferId)
+                let peerName = trustedDevices.first(where: { $0.pairId == snapshot.pairId })?.name ?? "Phone (Wi-Fi)"
+                let dirLabel = snapshot.direction == .macToPhone ? "Mac → Phone (Wi-Fi)" : "Phone → Mac (Wi-Fi)"
+                let outcome: TransferHistoryOutcome
+                let isFailure: Bool
+                let notice: String
+                switch snapshot.state {
+                case .completed:
+                    outcome = .completed
+                    isFailure = false
+                    let countLabel = snapshot.totalFileCount == 1 ? snapshot.currentFileName : "\(snapshot.totalFileCount) items"
+                    notice = "Wi-Fi transfer complete: \(countLabel)"
+                case .cancelled:
+                    outcome = .cancelled
+                    isFailure = false
+                    notice = snapshot.publishedFilesCount > 0
+                        ? "Wi-Fi transfer cancelled (\(snapshot.publishedFilesCount) verified file(s) kept)"
+                        : "Wi-Fi transfer cancelled"
+                case .expired:
+                    outcome = .failed("Transfer timed out waiting for response.")
+                    isFailure = true
+                    notice = "Wi-Fi transfer expired."
+                case .failed:
+                    let msg = snapshot.errorMessage ?? "Wireless transfer failed."
+                    outcome = .failed(msg)
+                    isFailure = true
+                    notice = msg
+                default:
+                    return
+                }
+
+                let entry = TransferHistoryEntry(
+                    fileName: snapshot.totalFileCount > 1 ? "\(snapshot.currentFileName) (+\(snapshot.totalFileCount - 1) more)" : snapshot.currentFileName,
+                    isDirectory: snapshot.totalFileCount > 1,
+                    directionLabel: dirLabel,
+                    deviceName: peerName,
+                    byteCount: UInt64(max(0, snapshot.bytesTransferred > 0 ? snapshot.bytesTransferred : snapshot.totalBytes)),
+                    outcome: outcome,
+                    localDestinationPath: snapshot.direction == .phoneToMac ? snapshot.lastPublishedFileURL?.path : nil,
+                    canRetrySafely: false
+                )
+                let refreshDir = snapshot.direction == .phoneToMac ? snapshot.lastPublishedFileURL?.deletingLastPathComponent() : nil
+                onTransferTerminal?(entry, isFailure, notice, refreshDir)
+            }
+            return
+        }
+
+        let now = Date()
+        var mibPerSec = 0.0
+        var etaSeconds: TimeInterval?
+        if let prev = speedSamplesByTransfer[snapshot.transferId] {
+            let dt = now.timeIntervalSince(prev.timestamp)
+            if dt >= 0.25 {
+                let dBytes = max(0, snapshot.bytesTransferred - prev.bytes)
+                let instantBps = Double(dBytes) / dt
+                let ema = prev.emaBytesPerSecond > 0 ? (0.3 * instantBps + 0.7 * prev.emaBytesPerSecond) : instantBps
+                speedSamplesByTransfer[snapshot.transferId] = SpeedSample(timestamp: now, bytes: snapshot.bytesTransferred, emaBytesPerSecond: ema)
+                mibPerSec = ema / (1024.0 * 1024.0)
+            } else {
+                mibPerSec = prev.emaBytesPerSecond / (1024.0 * 1024.0)
+            }
+        } else {
+            speedSamplesByTransfer[snapshot.transferId] = SpeedSample(timestamp: now, bytes: snapshot.bytesTransferred, emaBytesPerSecond: 0)
+        }
+        let remaining = snapshot.totalBytes - snapshot.bytesTransferred
+        if mibPerSec > 0.01, remaining > 0 {
+            etaSeconds = Double(remaining) / (mibPerSec * 1024.0 * 1024.0)
+        }
+
+        let peerName = trustedDevices.first(where: { $0.pairId == snapshot.pairId })?.name ?? "Phone"
+        let item = WiFiTransferPresentation(
+            transferId: snapshot.transferId,
+            pairId: snapshot.pairId,
+            peerName: peerName,
+            direction: snapshot.direction,
+            state: snapshot.state,
+            currentFileName: snapshot.currentFileName,
+            completedFileCount: snapshot.completedFileCount,
+            totalFileCount: snapshot.totalFileCount,
+            bytesTransferred: snapshot.bytesTransferred,
+            totalBytes: snapshot.totalBytes,
+            mebibytesPerSecond: mibPerSec,
+            estimatedSecondsRemaining: etaSeconds
+        )
+        if let idx = activeWiFiTransfers.firstIndex(where: { $0.transferId == snapshot.transferId }) {
+            activeWiFiTransfers[idx] = item
+        } else {
+            activeWiFiTransfers.append(item)
+        }
     }
 
     public func beginPairingWindow() async {
