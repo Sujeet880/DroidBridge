@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **M3-B / Prompt 13B Release `1.0.2` Packaged & Installed (awaiting interactive installed-app spot-check) — Personal USB Release Readiness: NOT READY** (`M1-B COMPLETE`; `M3-A` **12/12 user GUI checks PASS** on `430bae5`; `11/11` Core + `27/27` App tests PASS; physical MTP thumbnail benchmark `100/100` PASS + physical duplicate `Keep Both` SHA-256 verification PASS in both directions; standalone `1.0.2` Build `3` `arm64` `DroidBridge-1.0.2-arm64-USB.dmg` built & `hdiutil verify` VALID with `v1.0.0` & `v1.0.1` DMGs retained; installed with user authorization to `/Applications/DroidBridge.app` and launched cleanly as `PID 32239` loading bundled `libmtp.9.dylib` & `libusb-1.0.0.dylib`; focused interactive GUI verification of `1.0.2` thumbnails, Quick Look, refined `"File already exists"` conflict dialog, and separate clean-Mac verification remain **NOT TESTED**). Phase 2 Wi-Fi W1 **Not Started**.
+- **Current Phase & Milestone:** **Wi-Fi W1 Local Implementation & Security Tests COMPLETE (PARTIAL — awaiting live Android–macOS W1 pairing interoperability)**; **M3-B / USB `1.0.2` Release Packaged & Installed (`PID 32239`)**. (`16/16` Core [11 USB + 5 Wi-Fi W1] + `28/28` App tests PASS; `W1` local TLS 1.2/1.3, Keychain ECDSA P-256, SPKI pin, DNS-SD `_droidbridge._tcp`, QR pairing, expiry/replay/rate-limit/revocation tests PASS; live cross-platform Android–macOS Wi-Fi pairing and `1.0.2` interactive GUI spot-check remain **NOT TESTED**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 — `APPROVED FOR IMPLEMENTATION`)
-- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md`.
+- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`f9190812aad51128dadd362068d90e1d6cdd9589` — Android Transfer UX complete, API 26 TLS 1.2 + API 29+ TLS 1.3 ready, awaiting macOS W1 server interoperability).
 
 ---
 
@@ -41,6 +41,11 @@
   - **Prompt 13B Refined File Conflict Dialog & Waiting Transfer State:**
     - Updated `TransferConflictDialog` title to `"File already exists"` (or `"Folder already exists"`), replaced direction/technical copy with one concise destination sentence, displayed the colliding filename once, compacted Existing/Incoming size & friendly relative date (`Today`/`Yesterday`) comparison rows, added `Save new copy as` (`proposedKeepBothName`) preview before confirming `Keep Both`, and hid `"Apply to all conflicts in this transfer"` when no additional batch items remain (`showsApplyToAllOption`).
     - Updated `.awaitingConflictResolution` / `.waitingForConflictResolution` banners across the footer bar (`TransferFooterBar`) and `TransfersPanelSheet` (`TransfersView`) to display `"Waiting for your choice"` without misleading `"Zero KB"` byte metrics until transfer execution resumes.
+- **Wi-Fi W1 (`macOS/DroidBridgeCore/Sources/DroidBridgeWiFi/`, `macOS/DroidBridgeApp/`):**
+  - **Protocol & Crypto Identity:** Independent `DroidBridgeWiFi` module built with `apple/swift-nio` (`2.106.0`, `NIOHTTP1`) and `apple/swift-certificates` (`1.22.0`). Keychain-protected ECDSA P-256 permanent private key + self-signed X.509 v3 leaf cert (`serverAuth`), persistent `macId` UUIDv4, `spki` SHA-256 pin preserved across certificate renewal, and `Shared/WIFI_V1_FIXTURES.json` strict JSON / duplicate-key / traversal validation.
+  - **DNS-SD & TLS 1.2/1.3 Server:** `NWListener` + `NWProtocolTLS` supporting TLS 1.3 (`0x1301`–`0x1303`) and TLS 1.2 (`ECDHE_ECDSA_WITH_AES_128/256_GCM`), rejecting TLS 1.1 and non-local network peers, advertising `_droidbridge._tcp.local.` (`v=1`, `id`, `name`) on an ephemeral port, plus `NWBrowser` peer discovery.
+  - **Secure Pairing & Trust Store:** Memory-only 32-byte single-use invitations (`120 s` TTL, cleared when pairing UI closes), bounded confirmation (`<= 60 s`), per-peer sliding-window rate limiter (`429 RATE_LIMITED`), SHA-256 credential digests compared in constant time via Keychain `TrustedDeviceStore`, `POST /v1/pair`, `GET /v1/info`, and `DELETE /v1/pairing` revocation.
+  - **Native Pairing UI:** Toolbar `Wi-Fi Pair` action, CoreImage QR code + countdown, collapsed manual fallback disclosure, explicit confirmation card, and Trusted Phones revocation in both `WiFiPairingSheet` and `SettingsView` (`Info.plist` `NSBonjourServices` + `NSLocalNetworkUsageDescription`). See [W1 Validation Report](Docs/W1-Discovery-Pairing-Validation.md).
   - **Centralized Duplicate Filename Conflict Resolution & Primary Action Consistency:**
     - Added themed `TransferConflictDialog` (`Keep Both` recommended primary action, `Skip`, `Cancel`, and `Apply to all remaining conflicts in this batch`, showing existing & incoming filenames, sizes, and modification dates when available) while keeping `.fail` overwrite guards in `USBMTPTransferEngine` / `LocalBrowserService` / Finder file promises.
     - Enhanced `CollisionResolver.uniqueName(...)` (case-insensitive matching, preserved extensions, Unicode, hidden dotfiles, dotted directories, and incrementing `Photo (1).jpg` → `Photo (2).jpg`) and wired `.waitingForConflictResolution`, live destination checking before writes, `TransferHistoryOutcome.skipped`, and Mac→Mac paste conflict resolution.
@@ -61,14 +66,14 @@
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`11/11` tests in `1` suite in `0.006 s`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`27/27` tests in `2` suites in `1.034 s`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`16/16` tests in `2` suites in `1.052 s` — `11/11` USB Transfer + `5/5` Wi-Fi W1).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`28/28` tests in `2` suites in `1.099 s`).
 
 ---
 
 ## Known Limitations & Pending Tests
 
-1. **Installed `1.0.2` `/Applications/DroidBridge.app` & clean-Mac verification:** Interactive GUI verification inside `/Applications/DroidBridge.app` `1.0.2` (`PID 32239` — Android thumbnails in release, Spacebar Quick Look, and refined `"File already exists"` / `"Waiting for your choice"` flow) and testing on a separate clean Mac remain **NOT TESTED**.
+1. **Live Cross-Platform Wi-Fi W1 Pairing & Installed `1.0.2` Interactive Checks:** Live Android phone ↔ macOS W1 pairing/discovery interoperability, interactive GUI spot-check inside `/Applications/DroidBridge.app` `1.0.2` (`PID 32239`), and testing on a separate clean Mac remain **NOT TESTED**.
 2. **Pause/Resume & External Finder folder promises:** Intentionally omitted (`libmtp` lacks pause/resume checkpoints; external Finder recursive-folder promises remain unsupported while internal folder drag & `Save to Mac` are supported).
 3. **Download cancellation native timeout (`~60 s`):** Inherited from `libmtp` `ptp_usb_control_cancel_request` on MediaTek Android and requires `recoverSession`; UI updates immediately and stays responsive.
 4. **Ad-hoc signing & macOS `26.0+` target:** Personal-use ad-hoc signed build (`spctl`: rejected; requires right-click Open / Privacy & Security approval) targeting `macOS 26.0+` (`arm64`) due to bundled Homebrew `libmtp 1.1.23` / `libusb 1.0.30` build targets. Full `Xcode.app` + Developer ID / notarization needed before public release.
@@ -81,12 +86,12 @@
 
 ## Dependency & Licensing Considerations
 
-- Development dependencies (`libmtp 1.1.23`, `libusb 1.0.30` `LGPL-2.1-or-later`; `pkgconf 3.0.11` `ISC`) are now bundled in `DroidBridge.app/Contents/Frameworks/` (`libmtp.9.dylib`, `libusb-1.0.0.dylib`) via `build_app.sh --release` with `@rpath` / `@loader_path` install names and `LGPL-2.1` notices (`Contents/Resources/Licenses/` and DMG `Licenses/`).
+- Development dependencies (`libmtp 1.1.23`, `libusb 1.0.30` `LGPL-2.1-or-later`; `pkgconf 3.0.11` `ISC`) are bundled in `DroidBridge.app/Contents/Frameworks/` via `build_app.sh --release`; Wi-Fi W1 statically compiles official Apache-2.0 Swift packages (`apple/swift-nio`, `apple/swift-certificates`, `apple/swift-crypto`, `apple/swift-asn1`, `apple/swift-collections`, `apple/swift-atomics`, `apple/swift-system`).
 - Public redistribution additionally requires fulfilling `LGPL-2.1-or-later` source-availability / written-offer and library-replacement documentation alongside Apple Developer ID signing / notarization.
 
 ---
 
-## Wi-Fi W1 Readiness & Next Authorized Tasks
+## Wi-Fi W1 Status & Next Authorized Tasks
 
-- **W1 Implementation Status:** **NOT STARTED** (`PROTOCOL.md` v1.0 and `Shared/WIFI_V1_FIXTURES.json` synchronized and reviewed; USB remains independent of Wi-Fi).
-- **Immediate Next Step:** Complete focused interactive GUI verification in the running `/Applications/DroidBridge.app` `1.0.1` (`PID 31346` — Android thumbnails, Spacebar Quick Look, and duplicate `Keep Both`/`Skip`/`Cancel`), then proceed to isolated **Wi-Fi W1** (`_droidbridge._tcp.local.` DNS-SD, Keychain ECDSA P-256 + `spki` pin, TLS 1.3/1.2 HTTP/1.1 server, QR invite & `POST /v1/pair`) when authorized by Master Control.
+- **W1 Implementation Status:** **PARTIAL** (Local macOS server, Keychain TLS/SPKI, DNS-SD `_droidbridge._tcp`, QR/manual pairing, security rejections, UI, and `5/5` W1 + `1/1` App WiFiManager tests **PASS**; live physical Android–macOS W1 interoperability pairing remains **NOT TESTED**).
+- **Immediate Next Step:** Complete live physical Android–macOS W1 QR/mDNS pairing interoperability with Android's client and finish interactive verification of `/Applications/DroidBridge.app` `1.0.2` before beginning W2 transfer endpoints.

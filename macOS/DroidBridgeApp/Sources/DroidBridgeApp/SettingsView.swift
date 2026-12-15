@@ -1,24 +1,29 @@
 import AppKit
+import DroidBridgeWiFi
 import SwiftUI
 
 public struct SettingsView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var queue: TransferQueueCoordinator
+    @ObservedObject private var wifiManager: WiFiManager
     @Environment(\.dbPalette) private var palette
     @Environment(\.dismiss) private var dismiss
 
     private let isModalSheet: Bool
     @State private var cacheSizeDisplay: String = ""
+    @State private var showingWiFiPairingSheet = false
 
     public init(viewModel: AppViewModel, isModalSheet: Bool = false) {
         self.viewModel = viewModel
         self._queue = ObservedObject(wrappedValue: viewModel.transferQueue)
+        self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
         self.isModalSheet = isModalSheet
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
-            HStack {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
+                HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Settings")
                         .font(.title3.weight(.semibold))
@@ -180,7 +185,52 @@ public struct SettingsView: View {
                 }
             }
 
-            // 4. About DroidBridge
+            // 4. Wi-Fi Pairing & Trusted Devices
+            settingsSection("Wi-Fi Pairing") {
+                Toggle("Enable local Wi-Fi pairing service", isOn: Binding(
+                    get: { wifiManager.isEnabled },
+                    set: { enabled in Task { await wifiManager.setEnabled(enabled) } }
+                ))
+                .toggleStyle(.checkbox)
+                .font(.callout)
+                .foregroundStyle(palette.primaryText)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Trusted Phones")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(palette.primaryText)
+                        Text(wifiManager.trustedDevices.isEmpty ? "No phones paired yet." : "\(wifiManager.trustedDevices.count) trusted device(s)")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                    }
+                    Spacer()
+                    Button("Pair Phone…") {
+                        showingWiFiPairingSheet = true
+                    }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .disabled(!wifiManager.isEnabled)
+                }
+
+                if !wifiManager.trustedDevices.isEmpty {
+                    Divider()
+                        .overlay(palette.border)
+                    ForEach(wifiManager.trustedDevices) { device in
+                        HStack {
+                            Text(device.name)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(palette.primaryText)
+                            Spacer()
+                            Button("Revoke") {
+                                wifiManager.revokeDevice(device)
+                            }
+                            .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                        }
+                    }
+                }
+            }
+
+            // 5. About DroidBridge
             HStack(spacing: DroidBridgeSpacing.sm) {
                 if let icon = appIconImage() {
                     Image(nsImage: icon)
@@ -197,20 +247,26 @@ public struct SettingsView: View {
                     Text("DroidBridge")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(palette.primaryText)
-                    Text("Version \(viewModel.applicationVersionSummary) • USB File Transfer")
+                    Text("Version \(viewModel.applicationVersionSummary)")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                 }
                 Spacer()
             }
             .padding(.top, DroidBridgeSpacing.xxs)
+            }
+            .padding(DroidBridgeSpacing.lg)
         }
-        .padding(DroidBridgeSpacing.lg)
-        .frame(width: 470)
+        .frame(width: 480, height: 610)
         .background(palette.background)
         .tint(palette.primaryAccent)
         .onAppear {
             cacheSizeDisplay = viewModel.cacheUsageSummary()
+        }
+        .sheet(isPresented: $showingWiFiPairingSheet) {
+            WiFiPairingSheet(wifiManager: wifiManager)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
     }
 

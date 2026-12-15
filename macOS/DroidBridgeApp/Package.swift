@@ -19,13 +19,16 @@ let package = Package(
         .executableTarget(
             name: "DroidBridgeApp",
             dependencies: [
-                .product(name: "DroidBridgeTransfer", package: "DroidBridgeCore")
+                .product(name: "DroidBridgeTransfer", package: "DroidBridgeCore"),
+                .product(name: "DroidBridgeWiFi", package: "DroidBridgeCore")
             ],
             path: "Sources/DroidBridgeApp",
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("CoreImage"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("Network"),
                 .linkedFramework("QuickLookUI"),
                 .linkedFramework("QuickLookThumbnailing"),
                 .linkedFramework("ImageIO"),

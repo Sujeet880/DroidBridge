@@ -200,6 +200,12 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
     <string>${MIN_SYSTEM_VERSION}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>DroidBridge uses your local Wi-Fi network to discover and securely pair with your Android phone.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_droidbridge._tcp</string>
+    </array>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>UTExportedTypeDeclarations</key>

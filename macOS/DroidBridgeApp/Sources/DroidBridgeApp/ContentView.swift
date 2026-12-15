@@ -7,15 +7,18 @@ public struct ContentView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var quickLook: QuickLookCoordinator
     @ObservedObject private var transferQueue: TransferQueueCoordinator
+    @ObservedObject private var wifiManager: WiFiManager
     @Environment(\.colorScheme) private var colorScheme
     @State private var showingSettingsSheet = false
     @State private var showingTransfersSheet = false
+    @State private var showingWiFiPairingSheet = false
     @State private var showingMacSidebar = true
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         self._quickLook = ObservedObject(wrappedValue: viewModel.quickLook)
         self._transferQueue = ObservedObject(wrappedValue: viewModel.transferQueue)
+        self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
     }
 
     private var palette: DroidBridgePalette {
@@ -60,6 +63,7 @@ public struct ContentView: View {
                 viewModel: viewModel,
                 showingSidebar: $showingMacSidebar,
                 onOpenTransfers: { showingTransfersSheet = true },
+                onOpenWiFiPairing: { showingWiFiPairingSheet = true },
                 onOpenSettings: { showingSettingsSheet = true }
             )
 
@@ -123,6 +127,11 @@ public struct ContentView: View {
         }
         .sheet(isPresented: $showingTransfersSheet) {
             TransfersPanelSheet(viewModel: viewModel)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .sheet(isPresented: $showingWiFiPairingSheet) {
+            WiFiPairingSheet(wifiManager: wifiManager)
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
@@ -260,8 +269,10 @@ extension PreviewMetadata: Identifiable {
 private struct TopActionHeader: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var transferQueue: TransferQueueCoordinator
+    @ObservedObject private var wifiManager: WiFiManager
     @Binding var showingSidebar: Bool
     let onOpenTransfers: () -> Void
+    let onOpenWiFiPairing: () -> Void
     let onOpenSettings: () -> Void
     @Environment(\.dbPalette) private var palette
 
@@ -269,12 +280,15 @@ private struct TopActionHeader: View {
         viewModel: AppViewModel,
         showingSidebar: Binding<Bool>,
         onOpenTransfers: @escaping () -> Void,
+        onOpenWiFiPairing: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
     ) {
         self.viewModel = viewModel
         self._transferQueue = ObservedObject(wrappedValue: viewModel.transferQueue)
+        self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
         self._showingSidebar = showingSidebar
         self.onOpenTransfers = onOpenTransfers
+        self.onOpenWiFiPairing = onOpenWiFiPairing
         self.onOpenSettings = onOpenSettings
     }
 
@@ -308,6 +322,19 @@ private struct TopActionHeader: View {
             Spacer(minLength: DroidBridgeSpacing.md)
 
             HStack(spacing: DroidBridgeSpacing.xs) {
+                Button(action: onOpenWiFiPairing) {
+                    HStack(spacing: 4) {
+                        Image(systemName: wifiManager.isEnabled ? "wifi" : "wifi.slash")
+                            .foregroundStyle(wifiManager.trustedDevices.isEmpty ? palette.primaryText : palette.success)
+                        Text(wifiManager.trustedDevices.isEmpty ? "Wi-Fi Pair" : "Wi-Fi (\(wifiManager.trustedDevices.count))")
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
+                .help("Pair or manage trusted Android devices over Wi-Fi")
+                .accessibilityLabel("Wi-Fi Pairing")
+
                 Button(action: onOpenTransfers) {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.arrow.down.circle")

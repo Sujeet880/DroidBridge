@@ -1,5 +1,6 @@
 import AppKit
 import DroidBridgeTransfer
+import DroidBridgeWiFi
 import Foundation
 import Testing
 import UniformTypeIdentifiers
@@ -1187,6 +1188,47 @@ struct BrowserFeaturesTests {
         vm.resolveActiveConflict(action: .keepBoth, applyToAll: false)
         #expect(await singleUpTask.value == true)
         #expect(session.items.contains(where: { $0.name == "Report (1).pdf" }))
+    }
+
+    @Test("W1 WiFiManager starts service, generates QR payload & image, invalidates invite on stop, and revokes trusted devices")
+    @MainActor
+    func wifiManagerLifecycleAndQR() async throws {
+        let suiteName = "com.droidbridge.macos.w1.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.w1.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let fakeToken = try SecureTokenGenerator.randomToken()
+        let trusted = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Infinix GT 20 Pro", rawBearerToken: fakeToken)
+
+        let manager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            allowLoopbackClients: true,
+            autoStart: false
+        )
+        #expect(manager.trustedDevices.count == 1)
+        #expect(manager.trustedDevices.first?.name == "Infinix GT 20 Pro")
+
+        await manager.beginPairingWindow()
+        let payload = try #require(manager.activePairingPayload)
+        #expect(payload.port > 0)
+        #expect(ProtocolValidation.isValidHexSHA256(payload.spki))
+        #expect(ProtocolValidation.isValidBearerOrInviteToken(payload.invite))
+        #expect(manager.activePairingQRImage != nil)
+        #expect(manager.inviteSecondsRemaining > 0)
+
+        manager.stopPairingWindow()
+        #expect(manager.activePairingPayload == nil)
+        #expect(manager.activePairingQRImage == nil)
+
+        manager.revokeDevice(trusted)
+        #expect(manager.trustedDevices.isEmpty)
+        #expect(trustStore.authenticate(bearerToken: fakeToken) == nil)
+        manager.stopServices()
     }
 }
 

@@ -11,10 +11,18 @@ let package = Package(
             name: "DroidBridgeTransfer",
             targets: ["DroidBridgeTransfer"]
         ),
+        .library(
+            name: "DroidBridgeWiFi",
+            targets: ["DroidBridgeWiFi"]
+        ),
         .executable(
             name: "mtp-probe-cli",
             targets: ["MTPProbeCLI"]
         )
+    ],
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.70.0"),
+        .package(url: "https://github.com/apple/swift-certificates.git", from: "1.5.0")
     ],
     targets: [
         .target(
@@ -35,6 +43,21 @@ let package = Package(
             dependencies: ["CMTPBridge"],
             path: "Sources/DroidBridgeTransfer"
         ),
+        .target(
+            name: "DroidBridgeWiFi",
+            dependencies: [
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOEmbedded", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "X509", package: "swift-certificates")
+            ],
+            path: "Sources/DroidBridgeWiFi",
+            linkerSettings: [
+                .linkedFramework("Network"),
+                .linkedFramework("Security"),
+                .linkedFramework("CryptoKit")
+            ]
+        ),
         .executableTarget(
             name: "MTPProbeCLI",
             dependencies: ["DroidBridgeTransfer"],
@@ -44,6 +67,23 @@ let package = Package(
             name: "DroidBridgeTransferTests",
             dependencies: ["DroidBridgeTransfer"],
             path: "Tests/DroidBridgeTransferTests",
+            swiftSettings: [
+                .unsafeFlags(["-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+                ])
+            ]
+        ),
+        .testTarget(
+            name: "DroidBridgeWiFiTests",
+            dependencies: ["DroidBridgeWiFi"],
+            path: "Tests/DroidBridgeWiFiTests",
             swiftSettings: [
                 .unsafeFlags(["-F", "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"])
             ],

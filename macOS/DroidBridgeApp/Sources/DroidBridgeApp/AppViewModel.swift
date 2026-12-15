@@ -184,6 +184,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     public let quickLook: QuickLookCoordinator
     public let clipboardManager: AppClipboardManager
     public let transferQueue: TransferQueueCoordinator
+    public let wifiManager: WiFiManager
     public lazy var finderPromiseCoordinator: RemoteFinderPromiseCoordinator = RemoteFinderPromiseCoordinator(handler: self)
     public private(set) var activeSessionToken: UUID?
     public var conflictResolutionOverride: (@MainActor (TransferConflictInfo) async -> TransferConflictResolution)?
@@ -208,7 +209,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         thumbnailService: ThumbnailService? = nil,
         quickLook: QuickLookCoordinator? = nil,
         clipboardManager: AppClipboardManager? = nil,
-        transferQueue: TransferQueueCoordinator? = nil
+        transferQueue: TransferQueueCoordinator? = nil,
+        wifiManager: WiFiManager? = nil,
+        startWiFiService: Bool? = nil
     ) {
         self.engine = engine
         self.userDefaults = userDefaults
@@ -218,6 +221,10 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         self.quickLook = quickLook ?? QuickLookCoordinator()
         self.clipboardManager = clipboardManager ?? AppClipboardManager()
         self.transferQueue = transferQueue ?? TransferQueueCoordinator()
+        self.wifiManager = wifiManager ?? WiFiManager(
+            userDefaults: userDefaults,
+            autoStart: startWiFiService ?? startUSBMonitor
+        )
 
         let configuredDefault: URL
         if let savedPath = userDefaults.string(forKey: BrowserPreferencesKeys.defaultLocalDirectoryPath) {
