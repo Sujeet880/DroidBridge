@@ -284,6 +284,9 @@ class WifiDeviceRepository(
                     }
                     _selectedDeviceId.value = record.macId
                     settingsRepository.updateSelectedMacId(record.macId)
+                    scope.launch {
+                        verifyTrustedDevice(record.macId)
+                    }
                     QrPairingOutcome.Paired(record.displayName)
                 }
                 is PairingApiResult.CertificateMismatch -> {

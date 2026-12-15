@@ -1,6 +1,18 @@
 package com.droidbridge.android.ui.navigation
 
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.History
@@ -10,6 +22,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -45,6 +58,7 @@ import com.droidbridge.android.ui.screens.BrowseMacScreen
 import com.droidbridge.android.ui.screens.DevicesScreen
 import com.droidbridge.android.ui.screens.HistoryScreen
 import com.droidbridge.android.ui.screens.HomeScreen
+import com.droidbridge.android.ui.screens.IncomingTransferOfferCard
 import com.droidbridge.android.ui.screens.QrPairingScreen
 import com.droidbridge.android.ui.screens.SendFilesScreen
 import com.droidbridge.android.ui.screens.SettingsScreen
@@ -82,6 +96,9 @@ fun DroidBridgeApp(container: AppContainer) {
         currentDestination?.route == DroidBridgeRoute.SendFiles.route ||
         currentDestination?.route == DroidBridgeRoute.BrowseMac.route
     val colors = DroidBridgeTheme.colors
+    val pendingOffers by container.wifiTransferCoordinator.pendingOffers.collectAsStateWithLifecycle()
+    val offerError by container.wifiTransferCoordinator.offerErrorMessage.collectAsStateWithLifecycle()
+    val safTreeUri by container.settingsRepository.safDestinationTreeUri.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val pendingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
 
@@ -333,6 +350,79 @@ fun DroidBridgeApp(container: AppContainer) {
                     onToggleGrantAllowDelete = vm::toggleGrantAllowDelete,
                     onRevokeFolderGrant = vm::revokeFolderGrant,
                 )
+            }
+        }
+    }
+
+    val activeOffer = pendingOffers.firstOrNull()
+    if (activeOffer != null || offerError != null) {
+        Dialog(
+            onDismissRequest = {
+                if (activeOffer == null && offerError != null) {
+                    container.wifiTransferCoordinator.clearOfferError()
+                }
+            },
+            properties = DialogProperties(
+                dismissOnBackPress = activeOffer == null,
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                offerError?.let { err ->
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = colors.elevatedSurface,
+                        border = BorderStroke(1.dp, colors.error),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { container.wifiTransferCoordinator.clearOfferError() }) {
+                                Text("OK", color = colors.primaryAccent)
+                            }
+                        }
+                    }
+                }
+                activeOffer?.let { offer ->
+                    if (pendingOffers.size > 1) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = colors.selectedSurface,
+                            border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.5f)),
+                        ) {
+                            Text(
+                                text = "Incoming offer 1 of ${pendingOffers.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.primaryAccent,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    IncomingTransferOfferCard(
+                        offer = offer.toUi(),
+                        selectedSafTreeUri = safTreeUri,
+                        onSafFolderSelected = { uri ->
+                            container.settingsRepository.updateSafDestinationTreeUri(uri.toString())
+                        },
+                        onAccept = { mode -> container.wifiTransferCoordinator.acceptOffer(offer, mode, safTreeUri) },
+                        onReject = { container.wifiTransferCoordinator.rejectOffer(offer) },
+                    )
+                }
             }
         }
     }

@@ -144,45 +144,6 @@ fun HomeScreen(
             }
         }
 
-        uiState.offerErrorMessage?.let { err ->
-            item {
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = colors.elevatedSurface,
-                    border = BorderStroke(1.dp, colors.error),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.error,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onDismissOfferError) {
-                            Text("OK", color = colors.primaryAccent)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (uiState.incomingOffers.isNotEmpty()) {
-            items(uiState.incomingOffers, key = { it.offerKey }) { offer ->
-                IncomingTransferOfferCard(
-                    offer = offer.toUi(),
-                    selectedSafTreeUri = uiState.safDestinationTreeUri,
-                    onSafFolderSelected = onSafFolderSelected,
-                    onAccept = { mode -> onAcceptOffer(offer, mode) },
-                    onReject = { onRejectOffer(offer) },
-                )
-            }
-        }
-
         if (uiState.unpairedDiscovered.isNotEmpty()) {
             items(uiState.unpairedDiscovered, key = { it.macId }) { ep ->
                 Card(

@@ -64,8 +64,13 @@ class RemoteBrowseRepository(
         }
 
     suspend fun listGrants(macId: String): RemoteFsResult<List<RemoteGrantDto>> {
-        val peer = resolveConnectedPeer(macId)
+        var peer = resolveConnectedPeer(macId)
             ?: return RemoteFsResult.Error("MacBook is not connected.")
+        if (!peer.supportsRemoteFs) {
+            wifiDeviceRepository.verifyTrustedDevice(macId)
+            peer = resolveConnectedPeer(macId)
+                ?: return RemoteFsResult.Error("MacBook is not connected.")
+        }
         if (!peer.supportsRemoteFs) {
             return RemoteFsResult.Error(
                 "This MacBook hasn't enabled Phase 3 remote browsing yet.",

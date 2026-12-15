@@ -18,6 +18,11 @@ import com.droidbridge.android.network.W1DiagnosticLog
 import com.droidbridge.android.network.api.DroidBridgeApiClient
 import com.droidbridge.android.network.api.RemoteFsApiClient
 import com.droidbridge.android.network.discovery.NsdDiscoveryManager
+import com.droidbridge.android.notifications.TransferNotificationManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 class AppContainer(context: Context) {
@@ -98,6 +103,21 @@ class AppContainer(context: Context) {
 
     val deviceRepository: DeviceRepository = wifiDeviceRepository
     val transferRepository: TransferRepository = localTransferRepository
+    val transferNotificationManager = TransferNotificationManager(appContext)
+    private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    init {
+        containerScope.launch {
+            wifiTransferCoordinator.pendingOffers.collect { offers ->
+                transferNotificationManager.syncPendingOffers(offers)
+            }
+        }
+        containerScope.launch {
+            localTransferRepository.activeTransfers.collect { transfers ->
+                transferNotificationManager.syncActiveTransfers(transfers)
+            }
+        }
+    }
 
     private val _pendingShareBatch = MutableStateFlow<ParsedShareResult?>(null)
     val pendingShareBatch: StateFlow<ParsedShareResult?> = _pendingShareBatch.asStateFlow()

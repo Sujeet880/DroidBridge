@@ -85,6 +85,13 @@ class WifiTransferCoordinator(
     private val _pendingOffers = MutableStateFlow<List<IncomingWifiOffer>>(emptyList())
     val pendingOffers: StateFlow<List<IncomingWifiOffer>> = _pendingOffers.asStateFlow()
 
+    private val _offerErrorMessage = MutableStateFlow<String?>(null)
+    val offerErrorMessage: StateFlow<String?> = _offerErrorMessage.asStateFlow()
+
+    fun clearOfferError() {
+        _offerErrorMessage.value = null
+    }
+
     private val handledOfferKeys = ConcurrentHashMap.newKeySet<String>()
     private val lastReverifyMs = ConcurrentHashMap<String, Long>()
     private val syncedRelayPeers = ConcurrentHashMap.newKeySet<String>()

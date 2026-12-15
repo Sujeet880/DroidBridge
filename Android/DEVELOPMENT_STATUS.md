@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Physical Scoped-IPv6 Pairing Regression Fix (`0.4.5`, `versionCode = 18` — **Installed on `Infinix X6871` (`1487 ms` cold start); Ready for Physical QR Pairing & R4/W4 Retest**)
+- **Current Milestone:** Global Incoming Transfer Dialog, Notifications, & Browse Mac Capability Fix (`0.4.6`, `versionCode = 19` — **Implemented & 48/48 Unit + 17/17 API 26/29/37 Instrumentation Tests Passing; Physical `adb install -r` Pending Phone Reconnection**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN` into `main`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -15,29 +15,28 @@
 - **Phase 3 Security Hardening Checkpoint:** `b16d14f` (`0.4.2`, `versionCode = 15`)
 - **Phase 3 Closure & Phase 4 Readiness Checkpoint:** `0864b63` (`0.4.3`, `versionCode = 16`)
 - **API 26–29 TLS Fix Checkpoint:** `c15e43e` (`0.4.4`, `versionCode = 17`)
+- **Scoped-IPv6 Pairing Fix Checkpoint:** `150f5bc` (`0.4.5`, `versionCode = 18`)
 
-## Scoped-IPv6 Pairing Regression Fix (`0.4.5`)
+## Global Incoming UX, Notifications, & Capability Fix (`0.4.6`)
 
-- **Root Cause (`PeerEndpointResolver.kt`):** In `v0.4.4` (`c15e43e`), `ScopedLocalSocketFactory.createSocket()` bypassed `ScopedSocket` whenever `onConnectAttempt == null` (all production calls). Because OkHttp 4.12.0 strips IPv6 scope IDs in `HttpUrl` and bypasses custom `Dns.lookup` for literal IPv6 addresses, scoped link-local IPv6 connections (`fe80::...%wlan0`) lost their `scopeId` at `Socket.connect` on physical devices.
-- **Fix & Regression Test (`PeerEndpointResolver.kt`, `W1TlsAndApiSecurityTest.kt`):** Updated `ScopedLocalSocketFactory.createSocket()` to return unwrapped `delegate.createSocket()` only when `onConnectAttempt == null && !expectedHost.contains(':')` (preserving API 26–29 Conscrypt compatibility for IPv4/loopback), while keeping `ScopedSocket` active for all IPv6 hosts (`expectedHost.contains(':')`). Added `scopedLocalSocketFactory_wrapsIpv6EvenWithoutCallbackAndUnwrapsIpv4`.
+- **Browse Mac Capability Fix (`WifiDeviceRepository.kt`, `RemoteBrowseRepository.kt`):** Verified `origin/dev/macos` (`0ffc6e0`) advertises `capabilities: ["transfer_v1", "remote_fs_v1"]` in `GET /v1/info`. Fixed `pairWithQrJson` to refresh `/v1/info` capabilities immediately on `PairingApiResult.Success`, and updated `RemoteBrowseRepository.listGrants()` to refresh `/v1/info` live when `peer.supportsRemoteFs` is false before reporting unsupported.
+- **Global Incoming Transfer Dialog (`DroidBridgeNavGraph.kt`, `HomeScreen.kt`, `WifiTransferCoordinator.kt`):** Moved incoming offer approval out of `HomeScreen` into a root modal `Dialog` above `NavHost` so incoming offers appear on every screen (`Home`, `Devices`, `History`, `Settings`, `Browse Mac`, `Send Files`) with queue counter (`"Incoming offer 1 of N"`), destination picker, and error banner while preserving navigation and screen state.
+- **Foreground Incoming & Transfer Notifications (`TransferNotificationManager.kt`, `TransferNotificationActionReceiver.kt`, `AndroidManifest.xml`, `MainActivity.kt`, `AppContainer.kt`):** Added `CHANNEL_OFFERS` (`IMPORTANCE_HIGH`, `VISIBILITY_PRIVATE`) with immutable `Accept`, `Decline`, and `View Files` actions synchronized with `WifiTransferCoordinator.pendingOffers`, plus receiving progress/completion notifications on `droidbridge_transfers` and Android 13+ `POST_NOTIFICATIONS` permission handling (no background polling or Phase 4 services).
 
-## Automated & Device Verification (`0.4.5`)
+## Automated & Device Verification (`0.4.6`)
 
 - `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`48` unit tests run, `0` failed, `0` skipped; `0` lint errors).
 - `./gradlew connectedDebugAndroidTest`:
   - **API 26 (`DroidBridge_API26`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
   - **API 29 (`DroidBridge_API29`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
   - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
-- **Physical Phone (`Infinix X6871`, `1206931477134931`):**
-  - `droidbridge_w1_diag.log` from `20:03` confirmed `v0.4.4` failed `pair pre-request` with `ConnectException: Failed to connect to /[fe80::1473:ded3:a5cd:74ef]:64455` (missing `%wlan0` scope ID).
-  - `0.4.5` (`versionCode = 18`) installed in place via `adb install -r` -> `Success`, preserving app data, SAF grants, preferences, and transfer history.
-  - Cold-start (`am start -S -W`): `1487 ms` (`WaitTime: 1490 ms`).
 - **Exported & Retained Desktop APKs:**
-  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.5.apk` (`41M`, SHA-256 `1ff4dcb9fc44c34b8740ad2aca4e4a19aaf32dc4d07814ae80e7549b05c63399`, `versionCode = 18`, `versionName = "0.4.5"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
-  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.4.apk`
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.6.apk` (`41M`, SHA-256 `bc38bde55b9235a513aac0ff259013e5de579393dfa3e021e1a93658951e4f32`, `versionCode = 19`, `versionName = "0.4.6"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.5.apk`
   - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
+- **User-Confirmed Physical Baseline (`0.4.5` on `Infinix X6871`):** Mobile hotspot pairing/connectivity and Mac browsing of authorized Android files confirmed working.
 
 ## Remaining Blockers
 
-- **Interactive QR Scan & Physical R4/W4 Retest:** The user unpaired the previous peer at `20:03:20`; interactive QR scan on `Infinix X6871` against the running MacBook Air server (`1.3.0-phase3-dev`), Mac approval, reconnection, and physical R4/W4 acceptance remain pending interactive execution.
+- **Physical Phone Disconnected (`1206931477134931`):** `Infinix X6871` was not attached over ADB when `0.4.6` completed; `adb install -r` of `v0.4.6` and physical verification of global incoming dialog, notifications, and Browse Mac capability refresh await phone reconnection.
 - **PR #2 Merge & Phase 4:** `PR #2` (`f8e846b`) remains `OPEN` into `main`; Phase 4 specification is not yet published in `Docs/`.
