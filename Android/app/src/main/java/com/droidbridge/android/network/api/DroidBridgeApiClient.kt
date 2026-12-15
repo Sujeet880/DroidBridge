@@ -3,6 +3,7 @@ package com.droidbridge.android.network.api
 import android.util.Log
 import com.droidbridge.android.network.LocalNetworkContext
 import com.droidbridge.android.network.LocalNetworkValidator
+import com.droidbridge.android.network.W1DiagnosticLog
 import com.droidbridge.android.network.protocol.InfoResponseDto
 import com.droidbridge.android.network.protocol.PairRequestDto
 import com.droidbridge.android.network.protocol.PairResponseDto
@@ -56,6 +57,7 @@ sealed interface RevokeApiResult {
  */
 class DroidBridgeApiClient(
     private val networkContextProvider: () -> LocalNetworkContext = { LocalNetworkContext() },
+    private val diagnosticLog: W1DiagnosticLog = W1DiagnosticLog(),
     private val clientFactory: (host: String, spki: String, readTimeoutSeconds: Long, ctx: LocalNetworkContext) -> OkHttpClient =
         { host, spki, timeout, ctx ->
             PeerPinnedTls.createPinnedClient(
@@ -70,6 +72,7 @@ class DroidBridgeApiClient(
         clientFactory: (host: String, spki: String, readTimeoutSeconds: Long) -> OkHttpClient,
     ) : this(
         networkContextProvider = { LocalNetworkContext() },
+        diagnosticLog = W1DiagnosticLog(),
         clientFactory = { host, spki, timeout, _ -> clientFactory(host, spki, timeout) },
     )
 
@@ -265,7 +268,7 @@ class DroidBridgeApiClient(
     }
 
     private fun safeLog(message: String) {
-        runCatching { Log.w("DroidBridgeApi", message) }
+        diagnosticLog.record("API", message)
     }
 
     private fun readBoundedBody(bytes: ByteArray?): String {

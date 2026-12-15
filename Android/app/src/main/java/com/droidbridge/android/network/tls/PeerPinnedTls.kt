@@ -3,6 +3,7 @@ package com.droidbridge.android.network.tls
 import android.os.Build
 import com.droidbridge.android.network.LocalNetworkContext
 import com.droidbridge.android.network.PeerEndpointResolver
+import com.droidbridge.android.network.ScopedLocalSocketFactory
 import okhttp3.CipherSuite
 import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
@@ -17,6 +18,7 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
@@ -114,6 +116,7 @@ object PeerPinnedTls {
         readTimeoutSeconds: Long = 15L,
         sdkInt: Int = Build.VERSION.SDK_INT,
         networkContext: LocalNetworkContext = LocalNetworkContext(),
+        onSocketConnectAttempt: ((InetAddress, Int) -> Unit)? = null,
     ): OkHttpClient {
         val trustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -134,7 +137,16 @@ object PeerPinnedTls {
             verifyPeerSession(hostname, session, expectedHost, expectedSpkiHex)
         }
 
+        val baseSocketFactory = networkContext.socketFactory ?: SocketFactory.getDefault()
+        val scopedSocketFactory = ScopedLocalSocketFactory(
+            delegate = baseSocketFactory,
+            expectedHost = expectedHost.trim(),
+            defaultInterfaceName = networkContext.interfaceName,
+            onConnectAttempt = onSocketConnectAttempt,
+        )
+
         val builder = OkHttpClient.Builder()
+            .socketFactory(scopedSocketFactory)
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .hostnameVerifier(hostnameVerifier)
             .protocols(listOf(Protocol.HTTP_1_1))
@@ -147,8 +159,6 @@ object PeerPinnedTls {
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-
-        networkContext.socketFactory?.let { builder.socketFactory(it) }
 
         val cleanExpected = expectedHost.trim()
         if (cleanExpected.contains(':')) {

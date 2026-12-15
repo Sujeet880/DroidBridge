@@ -5,10 +5,16 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.droidbridge.android.network.discovery.DiscoveredMacEndpoint
 import com.droidbridge.android.network.protocol.QrPairingPayload
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
+import java.net.SocketAddress
+import java.nio.channels.SocketChannel
 import javax.net.SocketFactory
 
 data class LocalNetworkContext(
@@ -185,5 +191,115 @@ object PeerEndpointResolver {
             }
         }
         return direct ?: bare
+    }
+}
+
+/**
+ * Wraps a [SocketFactory] (such as a Wi-Fi `Network.socketFactory`) so that `Socket.connect(...)`
+ * preserves the resolved IPv6 link-local `NetworkInterface` scope even when OkHttp 4.12.0
+ * bypasses custom `Dns.lookup` for literal IPv6 addresses.
+ */
+internal class ScopedLocalSocketFactory(
+    private val delegate: SocketFactory,
+    private val expectedHost: String,
+    private val defaultInterfaceName: String?,
+    private val onConnectAttempt: ((InetAddress, Int) -> Unit)? = null,
+) : SocketFactory() {
+
+    override fun createSocket(): Socket = ScopedSocket(delegate.createSocket())
+
+    override fun createSocket(host: String?, port: Int): Socket {
+        val s = createSocket()
+        val addr = if (host != null) PeerEndpointResolver.resolveSocketAddress(host, defaultInterfaceName) else null
+        if (addr != null) {
+            s.connect(InetSocketAddress(addr, port))
+        }
+        return s
+    }
+
+    override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket {
+        val s = createSocket()
+        if (localHost != null) s.bind(InetSocketAddress(localHost, localPort))
+        val addr = if (host != null) PeerEndpointResolver.resolveSocketAddress(host, defaultInterfaceName) else null
+        if (addr != null) {
+            s.connect(InetSocketAddress(addr, port))
+        }
+        return s
+    }
+
+    override fun createSocket(host: InetAddress?, port: Int): Socket {
+        val s = createSocket()
+        if (host != null) s.connect(InetSocketAddress(host, port))
+        return s
+    }
+
+    override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket {
+        val s = createSocket()
+        if (localAddress != null) s.bind(InetSocketAddress(localAddress, localPort))
+        if (address != null) s.connect(InetSocketAddress(address, port))
+        return s
+    }
+
+    private inner class ScopedSocket(
+        private val inner: Socket,
+    ) : Socket() {
+        override fun connect(endpoint: SocketAddress?) = connect(endpoint, 0)
+
+        override fun connect(endpoint: SocketAddress?, timeout: Int) {
+            if (endpoint is InetSocketAddress) {
+                val addr = endpoint.address
+                val needsScope = addr is Inet6Address &&
+                    (addr.isLinkLocalAddress || (expectedHost.contains(':') && expectedHost.contains('%')))
+                val finalAddr = if (needsScope) {
+                    PeerEndpointResolver.resolveSocketAddress(expectedHost, defaultInterfaceName)
+                } else {
+                    addr
+                }
+                onConnectAttempt?.invoke(finalAddr, endpoint.port)
+                inner.connect(InetSocketAddress(finalAddr, endpoint.port), timeout)
+            } else {
+                inner.connect(endpoint, timeout)
+            }
+        }
+
+        override fun bind(bindpoint: SocketAddress?) = inner.bind(bindpoint)
+        override fun getInetAddress(): InetAddress? = inner.inetAddress
+        override fun getLocalAddress(): InetAddress = inner.localAddress
+        override fun getPort(): Int = inner.port
+        override fun getLocalPort(): Int = inner.localPort
+        override fun getRemoteSocketAddress(): SocketAddress? = inner.remoteSocketAddress
+        override fun getLocalSocketAddress(): SocketAddress? = inner.localSocketAddress
+        override fun getChannel(): SocketChannel? = inner.channel
+        override fun getInputStream(): InputStream = inner.getInputStream()
+        override fun getOutputStream(): OutputStream = inner.getOutputStream()
+        override fun setTcpNoDelay(on: Boolean) { inner.tcpNoDelay = on }
+        override fun getTcpNoDelay(): Boolean = inner.tcpNoDelay
+        override fun setSoLinger(on: Boolean, linger: Int) = inner.setSoLinger(on, linger)
+        override fun getSoLinger(): Int = inner.getSoLinger()
+        override fun sendUrgentData(data: Int) = inner.sendUrgentData(data)
+        override fun setOOBInline(on: Boolean) { inner.oobInline = on }
+        override fun getOOBInline(): Boolean = inner.oobInline
+        override fun setSoTimeout(timeout: Int) { inner.soTimeout = timeout }
+        override fun getSoTimeout(): Int = inner.soTimeout
+        override fun setSendBufferSize(size: Int) { inner.sendBufferSize = size }
+        override fun getSendBufferSize(): Int = inner.sendBufferSize
+        override fun setReceiveBufferSize(size: Int) { inner.receiveBufferSize = size }
+        override fun getReceiveBufferSize(): Int = inner.receiveBufferSize
+        override fun setKeepAlive(on: Boolean) { inner.keepAlive = on }
+        override fun getKeepAlive(): Boolean = inner.keepAlive
+        override fun setTrafficClass(tc: Int) { inner.trafficClass = tc }
+        override fun getTrafficClass(): Int = inner.trafficClass
+        override fun setReuseAddress(on: Boolean) { inner.reuseAddress = on }
+        override fun getReuseAddress(): Boolean = inner.reuseAddress
+        override fun close() = inner.close()
+        override fun shutdownInput() = inner.shutdownInput()
+        override fun shutdownOutput() = inner.shutdownOutput()
+        override fun isConnected(): Boolean = inner.isConnected
+        override fun isBound(): Boolean = inner.isBound
+        override fun isClosed(): Boolean = inner.isClosed
+        override fun isInputShutdown(): Boolean = inner.isInputShutdown
+        override fun isOutputShutdown(): Boolean = inner.isOutputShutdown
+        override fun setPerformancePreferences(connectionTime: Int, latency: Int, bandwidth: Int) =
+            inner.setPerformancePreferences(connectionTime, latency, bandwidth)
     }
 }

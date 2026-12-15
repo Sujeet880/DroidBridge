@@ -5,6 +5,7 @@ import com.droidbridge.android.data.history.TransferHistoryStore
 import com.droidbridge.android.data.identity.InstallationIdentityStore
 import com.droidbridge.android.data.trust.TrustedPeerStore
 import com.droidbridge.android.network.PeerEndpointResolver
+import com.droidbridge.android.network.W1DiagnosticLog
 import com.droidbridge.android.network.api.DroidBridgeApiClient
 import com.droidbridge.android.network.discovery.NsdDiscoveryManager
 import java.io.File
@@ -23,8 +24,12 @@ class AppContainer(context: Context) {
         File(appContext.filesDir, "droidbridge_transfer_history.json"),
     )
     val nsdDiscoveryManager = NsdDiscoveryManager(appContext)
+    val w1DiagnosticLog = W1DiagnosticLog(
+        File(appContext.filesDir, "droidbridge_w1_diag.log"),
+    )
     val apiClient = DroidBridgeApiClient(
         networkContextProvider = { PeerEndpointResolver.captureLocalNetworkContext(appContext) },
+        diagnosticLog = w1DiagnosticLog,
     )
 
     val wifiDeviceRepository = WifiDeviceRepository(

@@ -314,4 +314,49 @@ class W1TlsAndApiSecurityTest {
         assertEquals("HTTP/1.1", recorded2.requestLine.substringAfterLast(' '))
         server.shutdown()
     }
+
+    @Test
+    fun okHttp412_bypassesDnsLookupForLiteralIpv6_butScopedSocketFactoryPreservesScopeAtConnect() {
+        // 1. Reproduce OkHttp 4.12.0 bypassing custom Dns.lookup for IPv6 literal hosts
+        var dnsLookupCalled = false
+        val plainClient = okhttp3.OkHttpClient.Builder()
+            .dns(
+                object : okhttp3.Dns {
+                    override fun lookup(hostname: String): List<java.net.InetAddress> {
+                        dnsLookupCalled = true
+                        return okhttp3.Dns.SYSTEM.lookup(hostname)
+                    }
+                },
+            )
+            .connectTimeout(1, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        runCatching {
+            plainClient.newCall(
+                okhttp3.Request.Builder().url("https://[fe80::1473:ded3:a5cd:74ef]:1/v1/info").build(),
+            ).execute()
+        }
+        assertEquals(false, dnsLookupCalled)
+
+        // 2. Verify PeerPinnedTls + ScopedLocalSocketFactory restores scopeId at Socket.connect boundary
+        var connectedAddr: java.net.InetAddress? = null
+        var connectedPort = -1
+        val scopedClient = PeerPinnedTls.createPinnedClient(
+            expectedHost = "fe80::1473:ded3:a5cd:74ef%1",
+            expectedSpkiHex = "a".repeat(64),
+            sdkInt = 34,
+            onSocketConnectAttempt = { addr, port ->
+                connectedAddr = addr
+                connectedPort = port
+            },
+        )
+        runCatching {
+            scopedClient.newCall(
+                okhttp3.Request.Builder().url("https://[fe80::1473:ded3:a5cd:74ef]:64258/v1/info").build(),
+            ).execute()
+        }
+        val inet6 = connectedAddr as? java.net.Inet6Address
+        assertTrue("Expected Inet6Address at Socket.connect", inet6 != null)
+        assertEquals(1, inet6!!.scopeId)
+        assertEquals(64258, connectedPort)
+    }
 }
