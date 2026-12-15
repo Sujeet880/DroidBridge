@@ -119,6 +119,18 @@ class DroidBridgeApiClient(
         }
     }
 
+    fun evictPeerConnections(host: String) {
+        val prefix = "${host.lowercase()}|"
+        clientCache.entries.removeIf { (k, client) ->
+            if (k.startsWith(prefix)) {
+                runCatching { client.connectionPool.evictAll() }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
     suspend fun pair(
         payload: QrPairingPayload,
         phoneId: String,
@@ -607,6 +619,7 @@ class DroidBridgeApiClient(
                 parseW2Response(response.code, rawBody, setOf(200), parser)
             }
         } catch (t: Throwable) {
+            if (t is IOException) evictPeerConnections(host)
             mapW2Throwable("GET $path", host, port, t)
         }
     }
@@ -634,6 +647,7 @@ class DroidBridgeApiClient(
                 parseW2Response(response.code, rawBody, expectedCodes, parser)
             }
         } catch (t: Throwable) {
+            if (t is IOException) evictPeerConnections(host)
             mapW2Throwable("POST $path", host, port, t)
         }
     }

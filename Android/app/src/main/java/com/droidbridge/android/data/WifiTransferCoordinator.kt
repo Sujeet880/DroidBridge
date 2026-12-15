@@ -83,6 +83,7 @@ class WifiTransferCoordinator(
     val pendingOffers: StateFlow<List<IncomingWifiOffer>> = _pendingOffers.asStateFlow()
 
     private val handledOfferKeys = ConcurrentHashMap.newKeySet<String>()
+    private val lastReverifyMs = ConcurrentHashMap<String, Long>()
     private var pollingJob: Job? = null
 
     init {
@@ -145,7 +146,13 @@ class WifiTransferCoordinator(
                     wifiDeviceRepository.markPeerCertMismatch(peer.macId, res.reason)
                 }
                 is W2ApiResult.NetworkError -> {
-                    // Retain any still-pending offers from this peer until peer state settles
+                    val now = System.currentTimeMillis()
+                    val key = peer.macId.lowercase()
+                    val prev = lastReverifyMs[key] ?: 0L
+                    if (now - prev >= 3_000L) {
+                        lastReverifyMs[key] = now
+                        scope.launch { wifiDeviceRepository.verifyTrustedDevice(peer.macId) }
+                    }
                     _pendingOffers.value
                         .filter { it.macId.equals(peer.macId, ignoreCase = true) }
                         .let { discoveredOffers.addAll(it) }
@@ -319,6 +326,11 @@ class WifiTransferCoordinator(
                 )
             }
 
+            localTransferRepository.updateTransferProgress(
+                transferId = sessionId,
+                transferredBytes = totalBytes,
+                speedLabel = "Verifying…",
+            )
             val completeRes = apiClient.completeTransfer(
                 host = peer.host,
                 port = peer.port,
@@ -507,6 +519,11 @@ class WifiTransferCoordinator(
                 )
             }
 
+            localTransferRepository.updateTransferProgress(
+                transferId = sessionId,
+                transferredBytes = totalBytes,
+                speedLabel = "Verifying…",
+            )
             val completeRes = apiClient.completeTransfer(
                 host = peer.host,
                 port = peer.port,

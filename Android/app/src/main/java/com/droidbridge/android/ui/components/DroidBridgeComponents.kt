@@ -189,6 +189,8 @@ fun TransferProgressCard(
     transfer: ActiveTransfer,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
+    onSendMore: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
@@ -224,7 +226,31 @@ fun TransferProgressCard(
                             Text("Cancelling…", color = colors.disabledText)
                         }
                     }
-                    TransferStatus.COMPLETED, TransferStatus.FAILED, TransferStatus.CANCELLED -> {
+                    TransferStatus.COMPLETED -> {
+                        Row {
+                            if (transfer.direction == TransferDirection.SENT && onSendMore != null) {
+                                TextButton(onClick = onSendMore) {
+                                    Text("Send More", color = colors.primaryAccent)
+                                }
+                            }
+                            TextButton(onClick = onDismiss) {
+                                Text("Done", color = colors.primaryAccent)
+                            }
+                        }
+                    }
+                    TransferStatus.FAILED -> {
+                        Row {
+                            if (transfer.direction == TransferDirection.SENT && onRetry != null) {
+                                TextButton(onClick = onRetry) {
+                                    Text("Retry", color = colors.primaryAccent)
+                                }
+                            }
+                            TextButton(onClick = onDismiss) {
+                                Text("Dismiss", color = colors.secondaryText)
+                            }
+                        }
+                    }
+                    TransferStatus.CANCELLED -> {
                         TextButton(onClick = onDismiss) {
                             Text("Dismiss", color = colors.primaryAccent)
                         }

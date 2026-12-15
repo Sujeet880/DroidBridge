@@ -30,6 +30,20 @@ class SettingsRepository(context: Context) {
     )
     val safDestinationTreeUri: StateFlow<String?> = _safDestinationTreeUri.asStateFlow()
 
+    private val _selectedMacId = MutableStateFlow(
+        prefs.getString(KEY_SELECTED_MAC_ID, null),
+    )
+    val selectedMacId: StateFlow<String?> = _selectedMacId.asStateFlow()
+
+    fun updateSelectedMacId(macId: String?) {
+        if (macId.isNullOrBlank()) {
+            prefs.edit().remove(KEY_SELECTED_MAC_ID).apply()
+        } else {
+            prefs.edit().putString(KEY_SELECTED_MAC_ID, macId).apply()
+        }
+        _selectedMacId.value = macId
+    }
+
     fun updateSafDestinationTreeUri(uriString: String?) {
         if (uriString == null) {
             prefs.edit().remove(KEY_SAF_TREE_URI).apply()
@@ -60,5 +74,6 @@ class SettingsRepository(context: Context) {
         const val KEY_DEVICE_NAME = "local_device_name"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_SAF_TREE_URI = "saf_destination_tree_uri"
+        const val KEY_SELECTED_MAC_ID = "selected_mac_id"
     }
 }

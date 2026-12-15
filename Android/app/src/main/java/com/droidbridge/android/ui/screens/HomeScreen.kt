@@ -248,6 +248,8 @@ fun HomeScreen(
                     transfer = transfer,
                     onCancel = { onCancelTransfer(transfer.id) },
                     onDismiss = { onDismissTransfer(transfer.id) },
+                    onSendMore = onSendFiles,
+                    onRetry = onSendFiles,
                 )
             }
         }

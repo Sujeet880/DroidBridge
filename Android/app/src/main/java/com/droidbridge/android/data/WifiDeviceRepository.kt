@@ -78,6 +78,7 @@ class WifiDeviceRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val pairingInFlight = AtomicBoolean(false)
     private val retryJobs = ConcurrentHashMap<String, Job>()
+    private val verifyingPeers = ConcurrentHashMap.newKeySet<String>()
 
     private val _trustedRecords = MutableStateFlow<List<TrustedPeerRecord>>(emptyList())
     private val _authStatuses = MutableStateFlow<Map<String, Pair<PeerAuthStatus, String?>>>(emptyMap())
@@ -202,9 +203,16 @@ class WifiDeviceRepository(
         try {
             val loaded = trustedPeerStore.loadPeers()
             _trustedRecords.value = loaded
-            if (_selectedDeviceId.value == null || loaded.none { it.macId == _selectedDeviceId.value }) {
-                _selectedDeviceId.value = loaded.firstOrNull()?.macId
+            val savedId = settingsRepository.selectedMacId.value
+            val currentId = _selectedDeviceId.value
+            val chosen = when {
+                currentId != null && loaded.any { it.macId.equals(currentId, ignoreCase = true) } -> currentId
+                savedId != null && loaded.any { it.macId.equals(savedId, ignoreCase = true) } ->
+                    loaded.first { it.macId.equals(savedId, ignoreCase = true) }.macId
+                else -> loaded.firstOrNull()?.macId
             }
+            _selectedDeviceId.value = chosen
+            settingsRepository.updateSelectedMacId(chosen)
             _storageError.value = null
         } catch (e: TrustStoreCorruptedException) {
             _storageError.value = e.message ?: "Trusted device storage could not be decrypted."
@@ -269,6 +277,7 @@ class WifiDeviceRepository(
                         map + (record.macId.lowercase() to (PeerAuthStatus.AUTHENTICATED to null))
                     }
                     _selectedDeviceId.value = record.macId
+                    settingsRepository.updateSelectedMacId(record.macId)
                     QrPairingOutcome.Paired(record.displayName)
                 }
                 is PairingApiResult.CertificateMismatch -> {
@@ -316,6 +325,8 @@ class WifiDeviceRepository(
         val record = _trustedRecords.value.firstOrNull { it.macId.equals(macId, ignoreCase = true) }
             ?: return
         val key = record.macId.lowercase()
+        if (!verifyingPeers.add(key)) return
+        try {
 
         val candidateEndpoints = PeerEndpointResolver.resolveReconnectCandidates(
             macId = record.macId,
@@ -394,6 +405,9 @@ class WifiDeviceRepository(
             }
         }
         _authStatuses.update { it + (key to statusPair) }
+        } finally {
+            verifyingPeers.remove(key)
+        }
     }
 
     private fun scheduleBoundedReconnect(macId: String) {
@@ -483,6 +497,7 @@ class WifiDeviceRepository(
     override fun selectDevice(deviceId: String) {
         if (_trustedRecords.value.any { it.macId == deviceId }) {
             _selectedDeviceId.value = deviceId
+            settingsRepository.updateSelectedMacId(deviceId)
         }
     }
 

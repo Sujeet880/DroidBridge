@@ -29,7 +29,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +58,7 @@ fun SendFilesScreen(
     onDismissError: () -> Unit,
     onChangeDevice: () -> Unit,
     onSendFiles: () -> Unit = {},
+    autoOpenPicker: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
@@ -68,6 +73,14 @@ fun SendFilesScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris: List<Uri> ->
         onUrisSelected(uris)
+    }
+
+    var didAutoLaunch by remember { mutableStateOf(false) }
+    LaunchedEffect(autoOpenPicker) {
+        if (autoOpenPicker && !didAutoLaunch && uiState.pickedFiles.isEmpty()) {
+            didAutoLaunch = true
+            runCatching { multiFileLauncher.launch(arrayOf("*/*")) }
+        }
     }
 
     val knownTotalBytes = remember(uiState.pickedFiles) {

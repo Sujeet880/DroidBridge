@@ -223,6 +223,7 @@ fun DroidBridgeApp(container: AppContainer) {
                             navController.popBackStack()
                         }
                     },
+                    autoOpenPicker = true,
                 )
             }
 
