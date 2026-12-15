@@ -1,7 +1,7 @@
 # DroidBridge — Android Development Status
 
 - **Current Milestone:** Combined Text Bridge (`text_bridge_v1`) & Phase 3 Production File Manager (`0.4.8`, `versionCode = 21` — **Implemented, 53/53 Unit + 19/19 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live `Connected` State**)
-- **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`330a165`, PR #3 `OPEN`)
+- **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
 - **Local Transfer Engine Checkpoint:** `f9190812aad51128dadd362068d90e1d6cdd9589`
@@ -32,7 +32,7 @@
   - **API 26 (`DroidBridge_API26`):** **PASSED** (`19` instrumentation tests run, `0` failed, `0` skipped).
   - **API 29 (`DroidBridge_API29`):** **PASSED** (`19` instrumentation tests run, `0` failed, `0` skipped).
   - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`19` instrumentation tests run, `0` failed, `0` skipped).
-- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.8` in place via `adb install -r` (preserving app data and pairing), launched (`1618 ms` cold start), and verified `Pritam's MacBook Air` in `Connected` state on `Home`.
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.8` in place via `adb install -r` (preserving app data and pairing), launched (`1618 ms` cold start), and verified `Pritam's MacBook Air` in `Connected` state on `Home`. Verified `ACTION_SEND` `text/plain` `EXTRA_TEXT` prefill (`"Namaste_DroidBridge"`, `19 / 65,536 bytes`) on `TextBridgeScreen`, legacy-peer guard (`"Pritam's MacBook Air has not enabled Text Bridge yet."`), `Phone Storage Access` layout (`Add Folder`, `Guided Multi-Folder`, SAF notice), and `Browse Mac` entry against live mDNS-advertised `Pritam's MacBook Air`.
 - **Emulator UI & Share Intent Verification (`emulator-5554`):** Verified `ACTION_SEND` `text/plain` `EXTRA_TEXT` prefill on `TextBridgeScreen` via screenshot.
 - **Exported & Retained Desktop APKs:**
   - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.8.apk` (`41M`, SHA-256 `0924e1240f278216a393364a914bb64726915663bd82d3fb7d25b78d48e1838a`, `versionCode = 21`, `versionName = "0.4.8"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
@@ -41,9 +41,9 @@
 
 ## Remaining Blockers
 
-- **macOS `text_bridge_v1` Server Pending:** `origin/dev/macos` (`321bd4b`) does not yet advertise `text_bridge_v1` or implement `/v1/text/*` endpoints; physical bidirectional Text Bridge interoperability awaits macOS TB-3 server implementation.
-- **Interactive Physical Acceptance Pending:** Interactive physical validation of `Browse Mac`, `Phone Storage Access`, global incoming dialogs, notification actions, and W2/W3/W4/R4 edge cases on `Infinix X6871` remains pending live user/macOS interaction.
-- **PR #2 & PR #3 Merge + Phase 4:** `PR #2` (`f8e846b`) and `PR #3` (`330a165`) remain `OPEN` into `main`; Phase 4 specification is not yet published in `Docs/`.
+- **macOS `text_bridge_v1` Server Pending:** `origin/dev/macos` (`d1e6f14`) has prepared local Text Bridge UI/store but does not yet advertise `text_bridge_v1` or implement `/v1/text/*`; physical bidirectional Text Bridge interoperability awaits macOS TB-3 server implementation.
+- **Interactive Physical Acceptance Pending:** Interactive physical validation of `Browse Mac` folder contents/downloads, `Phone Storage Access` SAF folder grant flow, global incoming dialogs, notification actions, and W2/W3/W4/R4 edge cases on `Infinix X6871` remains pending live user/macOS interaction.
+- **PR #2 & PR #3 Merge + Phase 4:** `PR #2` (`f8e846b`) and `PR #3` (`edc16b0`) remain `OPEN` into `main`; no Phase 4 specification is published in `Docs/` yet (no unauthorized Phase 4 background services enabled).
 
 ## Production File Manager & Phone Storage Access (`0.4.7`)
 
