@@ -322,7 +322,16 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
         var continuation: CheckedContinuation<Result<RelayWaitResult, RemoteFsHTTPError>, Never>?
     }
 
+    public static var productionMutationsEnabled: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
     public let grantStore: LocalFolderGrantStore
+    public let mutationsEnabled: Bool
     private let stagingRoot: URL
     private let fileManager: FileManager
     private let externalActiveStreamCount: @Sendable () -> Int
@@ -342,9 +351,11 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
         grantStore: LocalFolderGrantStore = LocalFolderGrantStore(),
         stagingRoot: URL? = nil,
         fileManager: FileManager = .default,
+        mutationsEnabled: Bool = RemoteFsCoordinator.productionMutationsEnabled,
         externalActiveStreamCount: @escaping @Sendable () -> Int = { 0 }
     ) {
         self.grantStore = grantStore
+        self.mutationsEnabled = mutationsEnabled
         self.fileManager = fileManager
         self.externalActiveStreamCount = externalActiveStreamCount
         if let stagingRoot {
@@ -671,6 +682,9 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
         expectedSHA256: String?,
         idempotencyKey: String?
     ) -> Result<RemoteFsUploadSession, RemoteFsHTTPError> {
+        guard mutationsEnabled else {
+            return .failure(RemoteFsHTTPError(code: .denied, message: "Remote write and delete operations are gated until Phase 3 security acceptance."))
+        }
         guard let grantId = UUID(uuidString: grantIdStr) else {
             return .failure(RemoteFsHTTPError(code: .invalidRequest, message: "Invalid grantId."))
         }
@@ -761,6 +775,9 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
     }
 
     public func createMacDirectory(pairId: UUID, request: RemoteMkdirRequestDTO) -> (Int, Data) {
+        guard mutationsEnabled else {
+            return encodeErr(code: .denied, message: "Remote write and delete operations are gated until Phase 3 security acceptance.")
+        }
         guard request.v == WiFiProtocol.version, let grantId = UUID(uuidString: request.grantId) else {
             return encodeErr(code: .invalidRequest, message: "Invalid mkdir request.")
         }
@@ -803,6 +820,9 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
     }
 
     public func renameMacEntry(pairId: UUID, request: RemoteRenameRequestDTO) -> (Int, Data) {
+        guard mutationsEnabled else {
+            return encodeErr(code: .denied, message: "Remote write and delete operations are gated until Phase 3 security acceptance.")
+        }
         guard request.v == WiFiProtocol.version,
               let grantId = UUID(uuidString: request.grantId),
               !request.path.isEmpty else {
@@ -853,6 +873,9 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
     }
 
     public func deleteMacEntry(pairId: UUID, request: RemoteDeleteRequestDTO) -> (Int, Data) {
+        guard mutationsEnabled else {
+            return encodeErr(code: .denied, message: "Remote write and delete operations are gated until Phase 3 security acceptance.")
+        }
         guard request.v == WiFiProtocol.version,
               let grantId = UUID(uuidString: request.grantId),
               !request.path.isEmpty else {

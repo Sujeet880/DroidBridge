@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 3 R1–R3 Implemented & Automated Tests PASS (`1.3.0-phase3-dev` `PID 97037`); Consolidated Phase 2 & Phase 3 Physical Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`25/25` Core + `34/34` App = `59/59` tests **PASS**).
+- **Current Phase & Milestone:** **Phase 3 R1–R3 Implemented, Security Gate & Shared Fixtures Verified (`1.3.0-phase3-dev` `PID 1818`); Consolidated Phase 2 & Phase 3 Physical Acceptance Pending; Phase 4 Blocked on Missing Approved Specification**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`26/26` Core + `34/34` App = `60/60` tests **PASS**).
 - **Active Branch:** `dev/macos`
-- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`)
-- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`c5fef95` — Android `0.4.1`, `versionCode = 14` installed on `Infinix X6871`, implementing finalized v1.1 R1–R3 with `61/61` automated tests passing).
+- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 still `OPEN` on GitHub)
+- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`b16d14f` — Android `0.4.2`, `versionCode = 15`, implementing `RemoteFsSecurityGate.kt` with `REMOTE_MUTATIONS_ENABLED = false`, cursor binding/TTL, relay cancel-on-revoke, and `63/63` automated tests passing; confirms Phase 4 background receiving is deferred until an approved Phase 4 spec exists in `Docs/`).
 
 ---
 
@@ -71,14 +71,14 @@
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`25/25` tests in `5` suites in `1.406 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `2/2` `RemoteFsPhase3Tests`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `2.156 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`26/26` tests in `5` suites in `1.383 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests` including `Shared/REMOTE_V1_1_FIXTURES.json` & `mutationsEnabled: false` gate verification).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `2.418 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
 
 ---
 
 ## Known Limitations & Pending Tests
 
-1. **Consolidated Physical Phase 2 & Phase 3 Hardware Acceptance Pending:** Automated Phase 3 suites (`59/59` Core + App) and earlier physical W1/W2/Share Menu baselines pass; full physical Phase 2 + R4 verification (bidirectional SHA-256, `0`-byte + `>4 GiB`, remote browsing both ways, grant isolation/permissions/revocation, thumbnails/Quick Look/pagination, `mkdir`/`rename`/non-recursive `delete`, conflicts/cancel/interruption, simultaneous Air/Pro LAN, and USB/MTP regression with debugging OFF) remains **NOT TESTED** against `1.3.0-phase3-dev` (`PID 97037`) and Android `0.4.1` (`c5fef95`). See [Phase 3 Validation Report](Docs/Phase3-Remote-Fs-Validation.md).
+1. **Consolidated Physical Phase 2 & Phase 3 Hardware Acceptance Pending:** Automated Phase 3 suites (`60/60` Core + App) and earlier physical W1/W2/Share Menu baselines pass; full physical Phase 2 + R4 verification (bidirectional SHA-256, `0`-byte + `>4 GiB`, remote browsing both ways, grant isolation/permissions/revocation, thumbnails/Quick Look/pagination, `mkdir`/`rename`/non-recursive `delete`, conflicts/cancel/interruption, simultaneous Air/Pro LAN, and USB/MTP regression with debugging OFF) remains **NOT TESTED** against `1.3.0-phase3-dev` (`PID 1818`) and Android `0.4.2` (`b16d14f`). Combined USB + Wi-Fi release DMG packaging is withheld until physical acceptance gates pass. See [Phase 3 Validation Report](Docs/Phase3-Remote-Fs-Validation.md).
 3. **Keychain Signing Prompts on Ad-Hoc Rebuilds vs Same Binary:** Dev builds use ad-hoc signing (`0` Apple Development identities), changing `cdhash` on rebuild so Login Keychain defers ACL authorization until the first TLS `CertificateVerify` during active Wi-Fi traffic/transfers; clicking **Always Allow** once per rebuilt binary grants persistent signing for that `cdhash` (zero prompts across same-binary restarts/transfers). Production Developer ID signing removes rebuild ACL prompts.
 4. **Installed `1.0.2` USB Interactive Spot-Check & Clean-Mac Verification:** Interactive GUI spot-check inside `/Applications/DroidBridge.app` `1.0.2` Build `3` and clean-Mac testing remain **NOT TESTED** (all core USB + Wi-Fi W1 checks pass on this MacBook Air).
 5. **Launch Separation:** Spotlight indexes `/Applications/DroidBridge.app` (`1.0.2` USB); reopen W2 dev builds via `./macOS/DroidBridgeApp/open_w1_dev.sh` until W2+ releases to `/Applications`.
@@ -88,7 +88,8 @@
 
 ## Current Blockers
 
-- **NONE** for USB core, M2-A/M2-B code completion, or W1 preparation.
+- **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
+- **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 
 ---
 
@@ -103,5 +104,6 @@
 
 - **W1 Implementation Status:** **COMPLETE** (`f2f181c` — `OSLog` `GET /v1/info 200 OK`, port `64290 → 64291`, and 0-prompt same-binary relaunch **PASS**).
 - **Phase 2 (W1–W3) Status:** **W1 COMPLETE (`f2f181c`); W2 + Wireless UX PARTIAL** (remaining physical W2/W4 edge-case & two-MacBook checks grouped with R4).
-- **Phase 3 Implementation Status:** **R1–R3 COMPLETE & `59/59` Automated Tests PASS** (`1.3.0-phase3-dev` `PID 97037` running); **R4 Physical Acceptance Pending**.
-- **Immediate Next Step:** Complete consolidated Phase 2 + Phase 3 physical acceptance against `Infinix X6871` (`0.4.1` `c5fef95`) and both MacBooks before packaging the combined USB + Wi-Fi DMG.
+- **Phase 3 Implementation Status:** **R1–R3 COMPLETE, Security Gate & Fixtures Verified (`60/60` Automated Tests PASS)** (`1.3.0-phase3-dev` `PID 1818` running; production/release writes & deletes gated via `RemoteFsCoordinator.productionMutationsEnabled == false` until R4 security acceptance); **R4 Physical Acceptance Pending**.
+- **Phase 4 Status:** Safe local notification preparation (`WiFiNotificationCoordinator.swift`) complete; protocol work blocked on missing Master-approved Phase 4 specification.
+- **Immediate Next Step:** Complete consolidated Phase 2 + Phase 3 physical acceptance against `Infinix X6871` (`0.4.2` `b16d14f`) and both MacBooks before packaging the combined USB + Wi-Fi DMG.

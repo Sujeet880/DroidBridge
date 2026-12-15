@@ -19,7 +19,7 @@ struct RemoteFsPhase3Tests {
         let tokenA = try SecureTokenGenerator.randomToken()
         let tokenB = try SecureTokenGenerator.randomToken()
         let peerA = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Phone A", rawBearerToken: tokenA)
-        let peerB = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Phone B", rawBearerToken: tokenB)
+        _ = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Phone B", rawBearerToken: tokenB)
 
         let tmpRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("DroidBridgeP3Mac-\(UUID().uuidString)", isDirectory: true)
@@ -214,6 +214,37 @@ struct RemoteFsPhase3Tests {
         let (revokeStatus, _, _) = try await sendP3HTTPS(port: port, method: "DELETE", path: "/v1/pairing", bearerToken: token, expectedSPKI: identity.spkiSHA256Hex)
         #expect(revokeStatus == 200)
         #expect(remoteFs.listAndroidGrants(pairId: peer.pairId).isEmpty)
+    }
+
+    @Test("REMOTE_V1_1_FIXTURES.json decodes cleanly and RemoteFsSecurityGate blocks writes/deletes when gated")
+    func sharedFixturesAndSecurityGate() throws {
+        let fixturesURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Shared/REMOTE_V1_1_FIXTURES.json")
+        let raw = try Data(contentsOf: fixturesURL)
+        let root = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        let infoJSON = try JSONSerialization.data(withJSONObject: try #require(root["capabilitiesInfoExample"]))
+        let infoDTO = try StrictJSONCodec.decodeValidated(AuthenticatedInfoDTO.self, from: infoJSON)
+        #expect(infoDTO.capabilities == ["transfer_v1", "remote_fs_v1"])
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridgeGate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let store = LocalFolderGrantStore(storageURL: tmpRoot.appendingPathComponent("grants.json"))
+        let pairId = UUID()
+        let grant = try store.addGrant(pairId: pairId, folderURL: tmpRoot, access: .readWrite, allowDelete: true, createSecurityScopedBookmark: false)
+        let gated = RemoteFsCoordinator(grantStore: store, stagingRoot: tmpRoot.appendingPathComponent("Staging"), mutationsEnabled: false)
+        let gid = grant.grantId.uuidString.lowercased()
+
+        let (mkdirStatus, _) = gated.createMacDirectory(pairId: pairId, request: RemoteMkdirRequestDTO(grantId: gid, path: ["NewDir"]))
+        #expect(mkdirStatus == 403)
+        let (delStatus, _) = gated.deleteMacEntry(pairId: pairId, request: RemoteDeleteRequestDTO(grantId: gid, path: ["grants.json"]))
+        #expect(delStatus == 403)
     }
 }
 

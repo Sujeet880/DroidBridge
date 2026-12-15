@@ -88,6 +88,7 @@ public final class WiFiManager: ObservableObject {
     private let localGrantStore: LocalFolderGrantStore
     private let allowLoopbackClients: Bool
     private let autoDismissDelayNanoseconds: UInt64
+    private let notificationCoordinator = WiFiNotificationCoordinator()
     private var serverService: WiFiServerService?
     private let discoveryBrowser = WiFiDiscoveryBrowser()
 
@@ -439,6 +440,11 @@ public final class WiFiManager: ObservableObject {
             queuedIncomingOffers.contains(where: { $0.transferId == offer.transferId }) {
             return
         }
+        notificationCoordinator.notifyIncomingOfferIfInactive(
+            phoneName: offer.phoneName,
+            fileCount: offer.manifest.files.count,
+            transferId: offer.transferId
+        )
         if pendingIncomingOffer == nil {
             pendingIncomingOffer = offer
         } else {
