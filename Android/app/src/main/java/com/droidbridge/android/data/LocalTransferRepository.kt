@@ -314,6 +314,7 @@ class LocalTransferRepository(
                     status = status,
                     timestampLabel = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                         .format(Date()),
+                    timestampEpochMs = System.currentTimeMillis(),
                     isSimulated = false,
                     destinationUri = if (status == TransferStatus.COMPLETED || savedError != null) savedUri else null,
                     errorDetail = savedError ?: finished.errorDetail,

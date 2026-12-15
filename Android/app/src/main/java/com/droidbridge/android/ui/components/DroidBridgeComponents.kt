@@ -1,7 +1,15 @@
 package com.droidbridge.android.ui.components
 
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.util.Size
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,11 +46,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import com.droidbridge.android.model.HistoryDateGrouping
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -335,11 +351,44 @@ fun HistoryRow(
     record: TransferRecord,
     onOpenFile: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
+    val context = LocalContext.current
     val directionLabel = if (record.direction == TransferDirection.SENT) "Sent" else "Received"
     val fileTypeIcon = rememberFileTypeIcon(record.fileName)
+    val formattedTimestamp = HistoryDateGrouping.format(record)
+    val isImage = record.fileName.substringAfterLast('.', "").lowercase() in
+        setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
+    val thumbnail by produceState<Bitmap?>(
+        initialValue = null,
+        record.destinationUri,
+        record.status,
+        isImage,
+    ) {
+        val uriString = record.destinationUri
+        if (!isImage || record.status != TransferStatus.COMPLETED || uriString.isNullOrBlank()) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = Uri.parse(uriString)
+                    if (!ContentResolver.SCHEME_CONTENT.equals(uri.scheme, ignoreCase = true)) {
+                        return@runCatching null
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        context.contentResolver.loadThumbnail(uri, Size(84, 84), null)
+                    } else {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        context.contentResolver.openInputStream(uri)?.use {
+                            BitmapFactory.decodeStream(it, null, opts)
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
+    }
 
     val (statusIcon, statusColor, statusLabel) = when (record.status) {
         TransferStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, colors.success, "Completed")
@@ -354,22 +403,35 @@ fun HistoryRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .let { base ->
+                    if (embedded && onClick != null) base.clickable(onClick = onClick) else base
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Surface(
-                shape = MaterialTheme.shapes.small,
+                shape = RoundedCornerShape(10.dp),
                 color = colors.elevatedSurface,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(38.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = fileTypeIcon,
-                        contentDescription = directionLabel,
-                        tint = colors.secondaryText,
-                        modifier = Modifier.size(20.dp),
+                val bmp = thumbnail
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = record.fileName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(38.dp),
                     )
+                } else {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = fileTypeIcon,
+                            contentDescription = directionLabel,
+                            tint = colors.secondaryText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -393,43 +455,61 @@ fun HistoryRow(
             }
 
             Column(horizontalAlignment = Alignment.End) {
-                Icon(
-                    imageVector = statusIcon,
-                    contentDescription = statusLabel,
-                    tint = statusColor,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                )
+                if (formattedTimestamp.timeLabel.isNotBlank()) {
+                    Text(
+                        text = formattedTimestamp.timeLabel,
+                        style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                        color = colors.tertiaryText,
+                        maxLines = 1,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = statusIcon,
+                        contentDescription = statusLabel,
+                        tint = statusColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        maxLines = 1,
+                    )
+                }
                 if (onOpenFile != null && record.status == TransferStatus.COMPLETED) {
-                    TextButton(onClick = onOpenFile) {
-                        Text("Open", color = colors.primaryAccent)
+                    TextButton(
+                        onClick = onOpenFile,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 28.dp),
+                    ) {
+                        Text("Open", color = colors.primaryAccent, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
         }
     }
 
-    if (onClick != null) {
-        Card(
+    if (embedded) {
+        Box(modifier = modifier.fillMaxWidth()) {
+            rowContent()
+        }
+    } else if (onClick != null) {
+        LiquidGlassSurface(
             onClick = onClick,
             modifier = modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = colors.surface),
-            border = BorderStroke(1.dp, colors.border),
+            cornerRadius = 18.dp,
         ) {
             rowContent()
         }
     } else {
-        Card(
+        LiquidGlassSurface(
             modifier = modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = colors.surface),
-            border = BorderStroke(1.dp, colors.border),
+            cornerRadius = 18.dp,
         ) {
             rowContent()
         }

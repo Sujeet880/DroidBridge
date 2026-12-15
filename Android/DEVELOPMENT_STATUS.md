@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Concept 02 — Liquid Glass Production UI Redesign (`0.4.13`, `versionCode = 26` — **Implemented, 55/55 Unit + 21/21 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live Mac Connectivity & Physical Screenshots Verified**)
+- **Current Milestone:** Liquid Glass Production UI Refinement (`0.4.14`, `versionCode = 27` — **Implemented, 57/57 Unit + 25/25 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) & Visually Verified at 1.0x and 1.3x Font Scaling**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -23,6 +23,33 @@
 - **Phone Storage UI Filter Checkpoint:** `a0fdc0d` (`0.4.10`, `versionCode = 23`)
 - **Share Menu & `encodeDefaults` Grant Sync Checkpoint:** `4dfcb45` (`0.4.11`, `versionCode = 24`)
 - **High-Fidelity UX & Grant Sync Mutex Checkpoint:** `6e8cc88` (`0.4.12`, `versionCode = 25`)
+- **Concept 02 Liquid Glass Initial Checkpoint:** `2d4b85f` (`0.4.13`, `versionCode = 26`)
+
+## Liquid Glass Production UI Refinement (`0.4.14`)
+
+- **Home Screen Refinement (`HomeScreen.kt`, `DroidBridgeComponents.kt`):**
+  - Enforced exact equal measured height & width on `Browse Mac` and `Share Phone Folders` tiles using `IntrinsicSize.Max`, `fillMaxHeight()`, and `minLines = 2` on titles so icons, titles, and subtitles align cleanly even at 1.3x accessibility font scaling.
+  - Grouped `Recent Activity` inside a compact `LiquidGlassSurface` card with subtle dividers, per-row transfer time, thumbnails when available, and bottom scroll clearance above the floating navigation bar.
+- **History Compact Activity Timeline (`HistoryDateGrouping.kt`, `HistoryScreen.kt`, `DroidBridgeNavGraph.kt`, `TransferHistoryStore.kt`):**
+  - Replaced per-timestamp headers and individual outlined cards with local calendar-date grouping (`Today`, `Yesterday`, and localized medium dates) inside grouped `LiquidGlassSurface` containers with subtle `HorizontalDivider`s.
+  - Added individual transfer time and image thumbnails inside each compact row; moved `Clear History` (with explicit confirmation that never deletes files) to the TopAppBar 3-dot overflow menu.
+- **Settings Information Architecture (`SettingsScreen.kt`):**
+  - Replaced the inline editable text field with a compact read-only Device Identity card (`This Device` + Edit icon opening a focused `Rename Device` dialog).
+  - Replaced stacked radio buttons with a compact 3-option segmented Appearance selector (`Light`, `Dark`, `System` with sun/moon/auto icons).
+  - Replaced large button cards with a compact `Receiving Destination` row, two equal-height `Storage Access` (`N shared`) & `Trusted Devices` (`N paired`) shortcut tiles, a real Android `Notifications` settings row (`ACTION_APP_NOTIFICATION_SETTINGS`), and a compact `About DroidBridge` row opening a dedicated About modal plus subtle version footer.
+
+## Automated & Physical Verification (`0.4.14`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`57` unit tests including `HistoryDateGroupingTest`, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`25` tests including `LiquidGlassUiRefinementTest`, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`25` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`25` tests, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.14` (`versionCode = 27`) in place via `adb install -r`; visually inspected physical screenshots at `1.0x` and `1.3x` font scaling (`Home`, `History`, `Settings` top & bottom).
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.14.apk` (`SHA-256` `1073f9e2eb526b324fa971a86c3bdeabb1055364ceb5b6b6a8d5ada460cd5046`, `versionCode = 27`, `versionName = "0.4.14"`, `minSdk = 26`, `targetSdk = 36`, `apksigner verify` v2 valid)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.13.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Concept 02 — Liquid Glass Production UI Redesign (`0.4.13`)
 

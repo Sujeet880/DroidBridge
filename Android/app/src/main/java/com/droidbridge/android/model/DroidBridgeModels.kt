@@ -106,6 +106,7 @@ data class TransferRecord(
     val direction: TransferDirection,
     val status: TransferStatus,
     val timestampLabel: String,
+    val timestampEpochMs: Long? = null,
     val destinationUri: String? = null,
     val errorDetail: String? = null,
     val isSimulated: Boolean = true,

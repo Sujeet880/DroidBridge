@@ -194,16 +194,15 @@ class AndroidTransferUxTest {
                 HistoryScreen(
                     records = records,
                     onClearHistory = { cleared = true },
+                    showClearDialog = true,
+                    onDismissClearDialog = {},
                 )
             }
         }
 
-        composeRule.onNodeWithText("received_doc.pdf").assertIsDisplayed()
-        composeRule.onNodeWithText("Open").assertIsDisplayed()
-        composeRule.onNodeWithText("Clear").performClick()
         composeRule.onNodeWithText("Clear transfer history?").assertIsDisplayed()
         composeRule.onNodeWithText("This clears your transfer log only. Files saved on your device will not be deleted.").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Clear").onLast().performClick()
+        composeRule.onNodeWithText("Clear").performClick()
         assertTrue(cleared)
     }
 }

@@ -6,9 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -82,7 +85,7 @@ fun HomeScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = DroidBridgeSpacing.standard, vertical = 12.dp),
+        contentPadding = PaddingValues(start = DroidBridgeSpacing.standard, end = DroidBridgeSpacing.standard, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -133,7 +136,9 @@ fun HomeScreen(
 
                         SectionHeader(title = "File Access")
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             FileAccessTile(
@@ -142,7 +147,9 @@ fun HomeScreen(
                                 icon = Icons.Outlined.Folder,
                                 iconTint = colors.mutedGold,
                                 onClick = onBrowseMac,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                             )
                             FileAccessTile(
                                 title = "Share Phone Folders",
@@ -150,7 +157,9 @@ fun HomeScreen(
                                 icon = Icons.Outlined.FolderShared,
                                 iconTint = colors.primaryAccent,
                                 onClick = onSharePhoneStorage,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
                             )
                         }
                     }
@@ -244,12 +253,28 @@ fun HomeScreen(
                     onAction = onOpenHistory,
                 )
             }
-            items(uiState.recentTransfers, key = { "recent-${it.id}" }) { record ->
-                HistoryRow(
-                    record = record,
-                    onOpenFile = null,
-                    onClick = onOpenHistory,
-                )
+            item {
+                LiquidGlassSurface(
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        uiState.recentTransfers.forEachIndexed { index, record ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    color = colors.border.copy(alpha = 0.55f),
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                )
+                            }
+                            HistoryRow(
+                                record = record,
+                                onOpenFile = null,
+                                onClick = onOpenHistory,
+                                embedded = true,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -345,7 +370,7 @@ private fun SendFilesHeroCard(
 }
 
 @Composable
-private fun FileAccessTile(
+internal fun FileAccessTile(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -357,11 +382,11 @@ private fun FileAccessTile(
     LiquidGlassSurface(
         onClick = onClick,
         cornerRadius = 20.dp,
-        modifier = modifier.heightIn(min = 136.dp),
+        modifier = modifier.heightIn(min = 124.dp),
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -384,6 +409,7 @@ private fun FileAccessTile(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.primaryText,
+                minLines = 2,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

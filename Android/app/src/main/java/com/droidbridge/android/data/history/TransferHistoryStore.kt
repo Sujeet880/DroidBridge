@@ -17,6 +17,7 @@ private data class PersistedTransferRecord(
     val direction: String,
     val status: String,
     val timestampLabel: String,
+    val timestampEpochMs: Long? = null,
     val destinationUri: String? = null,
     val errorDetail: String? = null,
 )
@@ -55,6 +56,7 @@ class TransferHistoryStore(
                     direction = dir,
                     status = status,
                     timestampLabel = dto.timestampLabel,
+                    timestampEpochMs = dto.timestampEpochMs,
                     destinationUri = dto.destinationUri,
                     errorDetail = dto.errorDetail,
                     isSimulated = false,
@@ -90,6 +92,7 @@ class TransferHistoryStore(
                 direction = it.direction.name,
                 status = it.status.name,
                 timestampLabel = it.timestampLabel,
+                timestampEpochMs = it.timestampEpochMs,
                 destinationUri = it.destinationUri,
                 errorDetail = it.errorDetail,
             )
