@@ -36,6 +36,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.security.cert.CertificateException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLHandshakeException
@@ -103,6 +104,20 @@ class DroidBridgeApiClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val octetStreamMediaType = "application/octet-stream".toMediaType()
+    private val clientCache = ConcurrentHashMap<String, OkHttpClient>()
+
+    private fun getOrCreateClient(
+        host: String,
+        expectedSpki: String,
+        readTimeoutSeconds: Long,
+        networkContext: LocalNetworkContext,
+    ): OkHttpClient {
+        val key = "${host.lowercase()}|${expectedSpki.lowercase()}|$readTimeoutSeconds|${networkContext.interfaceName.orEmpty()}"
+        return clientCache.getOrPut(key) {
+            if (clientCache.size >= 16) clientCache.clear()
+            clientFactory(host, expectedSpki, readTimeoutSeconds, networkContext)
+        }
+    }
 
     suspend fun pair(
         payload: QrPairingPayload,
@@ -564,7 +579,7 @@ class DroidBridgeApiClient(
     }
 
     private fun streamingClient(host: String, expectedSpki: String): OkHttpClient {
-        return clientFactory(host, expectedSpki, 60L, networkContextProvider())
+        return getOrCreateClient(host, expectedSpki, 60L, networkContextProvider())
             .newBuilder()
             .writeTimeout(60L, TimeUnit.SECONDS)
             .callTimeout(0L, TimeUnit.MILLISECONDS)
@@ -579,7 +594,7 @@ class DroidBridgeApiClient(
         bearerToken: String,
         parser: (String) -> T,
     ): W2ApiResult<T> = withContext(Dispatchers.IO) {
-        val client = clientFactory(host, expectedSpki, 15L, networkContextProvider())
+        val client = getOrCreateClient(host, expectedSpki, 15L, networkContextProvider())
         val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port$path"
         try {
             val request = Request.Builder()
@@ -606,7 +621,7 @@ class DroidBridgeApiClient(
         expectedCodes: Set<Int>,
         parser: (String) -> T,
     ): W2ApiResult<T> = withContext(Dispatchers.IO) {
-        val client = clientFactory(host, expectedSpki, 15L, networkContextProvider())
+        val client = getOrCreateClient(host, expectedSpki, 15L, networkContextProvider())
         val url = "https://${LocalNetworkValidator.formatUrlHostWithoutScope(host)}:$port$path"
         try {
             val request = Request.Builder()

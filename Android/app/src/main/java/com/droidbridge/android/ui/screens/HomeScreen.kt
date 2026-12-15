@@ -115,6 +115,22 @@ fun HomeScreen(
                             onClick = onSendFiles,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
+                        ) {
+                            SecondaryActionButton(
+                                label = "Switch Mac",
+                                onClick = onChangeDevice,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SecondaryActionButton(
+                                label = "Add Device",
+                                icon = Icons.Outlined.QrCodeScanner,
+                                onClick = onAddDevice,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 } else {
                     EmptyStateView(
@@ -233,21 +249,6 @@ fun HomeScreen(
                     onCancel = { onCancelTransfer(transfer.id) },
                     onDismiss = { onDismissTransfer(transfer.id) },
                 )
-            }
-        } else if (uiState.selectedDevice != null) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component)) {
-                    Text(
-                        text = "Transfers",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.primaryText,
-                    )
-                    EmptyStateView(
-                        icon = Icons.Outlined.QrCodeScanner,
-                        title = "No Active Transfers",
-                        description = "Active file transfers will appear here.",
-                    )
-                }
             }
         }
 

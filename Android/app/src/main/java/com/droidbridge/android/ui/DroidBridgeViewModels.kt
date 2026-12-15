@@ -377,6 +377,7 @@ class HistoryViewModel(
 data class SettingsUiState(
     val localDeviceName: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val safDestinationTreeUri: String? = null,
 )
 
 class SettingsViewModel(
@@ -386,20 +387,29 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.localDeviceName,
         settingsRepository.themeMode,
-    ) { name, theme ->
-        SettingsUiState(localDeviceName = name, themeMode = theme)
+        settingsRepository.safDestinationTreeUri,
+    ) { name, theme, safUri ->
+        SettingsUiState(
+            localDeviceName = name,
+            themeMode = theme,
+            safDestinationTreeUri = safUri,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState(
             localDeviceName = settingsRepository.localDeviceName.value,
             themeMode = settingsRepository.themeMode.value,
+            safDestinationTreeUri = settingsRepository.safDestinationTreeUri.value,
         ),
     )
 
     fun updateLocalDeviceName(name: String) = settingsRepository.updateLocalDeviceName(name)
 
     fun updateThemeMode(mode: ThemeMode) = settingsRepository.updateThemeMode(mode)
+
+    fun updateSafDestinationTreeUri(uriString: String?) =
+        settingsRepository.updateSafDestinationTreeUri(uriString)
 }
 
 class DroidBridgeViewModelFactory(

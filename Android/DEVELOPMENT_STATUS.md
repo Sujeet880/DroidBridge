@@ -1,28 +1,29 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** W2 Live Bidirectional Wi-Fi Transfer (`0.2.0`, `versionCode = 7` — **Implemented; Awaiting Physical W2 Interoperability**)
+- **Current Milestone:** Production UI/UX, Performance & W2 Acceptance (`0.2.1`, `versionCode = 8`)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
 - **Local Transfer Engine Checkpoint:** `f9190812aad51128dadd362068d90e1d6cdd9589`
 - **W1 Socket-Boundary Fix Checkpoint:** `acc41a018eadf4a2e0375204874a1129bb585de0`
+- **W2 Core Implementation Checkpoint:** `f9375a04a1119fe6ba7fc1c4c86c8bed77f6b665`
 
-## W1 & W2 Implementation Status
+## Production UI/UX & Performance (`0.2.1`)
 
-- **W1 Acceptance Context:** macOS W1 physical acceptance passed at `f2f181c`; Android `0.1.5` (`acc41a0`) verified live pinned TLS 1.3 + HTTP/1.1 `GET /v1/info` against the MacBook Air server on `1206931477134931`.
-- **W2 Protocol & Streaming Client (`ProtocolV1Dtos`, `ProtocolJsonParser`, `DroidBridgeApiClient`):** Implemented all Protocol v1.0 W2 routes (`GET /v1/offers`, `POST /v1/transfers`, `GET /v1/transfers/{id}`, `POST /v1/transfers/{id}/decision`, streaming `PUT`/`GET /v1/transfers/{id}/files/{fileId}`, `/receipt`, `/complete`, `/cancel`, `/fail`) with pinned TLS 1.3/1.2, `Protocol.HTTP_1_1`, `128 KiB` streaming buffers, `256 KiB` streaming JSON body cap, `60 s` stream idle timeout, and strict manifest/path/UUID/hash validation.
-- **W2 Bidirectional Transfer Coordinator (`WifiTransferCoordinator`, `LocalTransferRepository`, `HomeScreen`, `SendFilesScreen`):**
-  - **Mac-to-Android:** Polls `GET /v1/offers` every `2 s` while foregrounded for connected trusted Macs, deduplicates by `(pairId, transferId)`, shows `IncomingTransferOfferCard` with explicit Accept/Reject and SAF/MediaStore destination, streams via `GET` into `ReceivingStorageManager` (verifying byte length + SHA-256 before publishing without overwrite), sends `/receipt` and `/complete`, and preserves verified files on partial failure.
-  - **Android-to-Mac:** Precomputes immutable manifest sizes/SHA-256 via `LocalFilePreparer`, `POST`s `/v1/transfers`, polls `/v1/transfers/{id}` for Mac approval, skips already-verified `verifiedFileIds`, streams `PUT` with exact `Content-Length` and source-change detection, and sends `/complete` or independent `/cancel` / `/fail`.
+- **Performance Optimizations:** Cached `OkHttpClient` instances per `(host, spki, readTimeout, interfaceName)` in `DroidBridgeApiClient` to reuse TLS 1.3 sessions, `ConnectionPool`, and `Dispatcher` across 2-second `/v1/offers` polls and multi-file transfers; throttled transfer progress UI emissions to `>= 150 ms` intervals in `WifiTransferCoordinator` to avoid main-thread recomposition churn.
+- **UI/UX Refinements:** Refined `HomeScreen` (`Send Files` primary CTA + compact `Switch Mac` / `Add Device` row + minimal `Available nearby` cards), `DevicesScreen` (removed visible `Check` button, moved `Enter Address` and `Remove Device` into three-dot menu with destructive confirmation dialog), `IncomingTransferOfferCard` (expandable multi-file details, `Change` destination, `Decline` / `Accept`), `TransferProgressCard` (`Sending to` / `Receiving from` labels), `HistoryScreen` (file-type icons, date grouping, `All`/`Sent`/`Received` filters, detail dialog with `Open File`), and `SettingsScreen` (added `Receiving Destination` picker).
 
-## Automated & Emulator Test Results
+## Automated & Physical Test Results
 
 - `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`38` unit tests run, `0` failed, `0` skipped; `0` lint errors).
-- `./gradlew connectedDebugAndroidTest`:
-  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
-- **Physical Phone (`Infinix X6871`, `1206931477134931`):** `0.2.0` (`versionCode = 7`) installed in place (`adb install -r` -> `Success`), automatically reconnected to **Pritam’s MacBook Air** (`Connected` via authenticated `/v1/info`), and displays **Send Files**.
+- `./gradlew connectedDebugAndroidTest` (API 37 `Medium_Phone_API_37.0`): **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):**
+  - W1 pairing & automatic reconnection: **PASS**.
+  - Mac-to-Android incoming offer & explicit acceptance: **PASS**.
+  - Mac-to-Android real `2.1 MB` EMS file transfer: **PASS** (user-verified on `0.2.0`).
+  - `0.2.1` (`versionCode = 8`) installed in place (`adb install -r` -> `Success`).
 
 ## Remaining Blockers
 
-- Live physical Mac-to-Android and Android-to-Mac W2 transfers against the running macOS W2 development app remain pending on-device execution.
-- W3 (remote browsing) and Phase 4 (background receiving, Share Menu public intent-filter) remain out of scope until W2 physical acceptance.
+- Interactive physical Android-to-Mac sending, zero-byte/>4 GiB physical transfer, collision/insufficient-storage/cancel/interrupt hardware acceptance tests remain pending on-device execution.
+- W3 (remote browsing) and Phase 4 (background receiving, Share Menu public intent-filter) remain gated on full W2 physical acceptance.

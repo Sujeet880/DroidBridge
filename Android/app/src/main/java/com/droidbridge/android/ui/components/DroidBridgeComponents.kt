@@ -20,8 +20,13 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.LaptopMac
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -228,9 +233,9 @@ fun TransferProgressCard(
             }
 
             val directionText = if (transfer.direction == TransferDirection.SENT) {
-                "To ${transfer.deviceName}"
+                "Sending to ${transfer.deviceName}"
             } else {
-                "From ${transfer.deviceName}"
+                "Receiving from ${transfer.deviceName}"
             }
 
             Text(
@@ -315,15 +320,12 @@ fun TransferProgressCard(
 fun HistoryRow(
     record: TransferRecord,
     onOpenFile: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
-    val directionIcon = if (record.direction == TransferDirection.SENT) {
-        Icons.Outlined.ArrowUpward
-    } else {
-        Icons.Outlined.ArrowDownward
-    }
     val directionLabel = if (record.direction == TransferDirection.SENT) "Sent" else "Received"
+    val fileTypeIcon = rememberFileTypeIcon(record.fileName)
 
     val (statusIcon, statusColor, statusLabel) = when (record.status) {
         TransferStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, colors.success, "Completed")
@@ -334,12 +336,7 @@ fun HistoryRow(
         TransferStatus.IN_PROGRESS -> Triple(Icons.Outlined.ArrowUpward, colors.primaryAccent, "In progress")
     }
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
-    ) {
+    val rowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -354,7 +351,7 @@ fun HistoryRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = directionIcon,
+                        imageVector = fileTypeIcon,
                         contentDescription = directionLabel,
                         tint = colors.secondaryText,
                         modifier = Modifier.size(20.dp),
@@ -379,12 +376,6 @@ fun HistoryRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = record.timestampLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.tertiaryText,
-                )
             }
 
             Column(horizontalAlignment = Alignment.End) {
@@ -407,6 +398,38 @@ fun HistoryRow(
                 }
             }
         }
+    }
+
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
+        ) {
+            rowContent()
+        }
+    } else {
+        Card(
+            modifier = modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
+        ) {
+            rowContent()
+        }
+    }
+}
+
+private fun rememberFileTypeIcon(fileName: String): ImageVector {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "svg" -> Icons.Outlined.Image
+        "mp4", "mov", "mkv", "webm", "avi" -> Icons.Outlined.Movie
+        "mp3", "wav", "flac", "aac", "m4a", "ogg" -> Icons.Outlined.MusicNote
+        "pdf", "txt", "md", "doc", "docx", "csv", "json" -> Icons.Outlined.Description
+        else -> Icons.Outlined.InsertDriveFile
     }
 }
 

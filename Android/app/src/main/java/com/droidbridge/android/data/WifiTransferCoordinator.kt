@@ -256,6 +256,7 @@ class WifiTransferCoordinator(
         var completedBytesBeforeCurrentFile = 0L
         var verifiedFiles = 0
         var lastPublishedUri: String? = null
+        var lastProgressEmitMs = 0L
 
         try {
             for (file in files) {
@@ -275,11 +276,15 @@ class WifiTransferCoordinator(
                         expectedSha256Hex = file.sha256,
                     ) { progress ->
                         val overall = completedBytesBeforeCurrentFile + progress.bytesTransferred
-                        localTransferRepository.updateTransferProgress(
-                            transferId = sessionId,
-                            transferredBytes = overall,
-                            speedLabel = estimator.formatSpeedAndEta(overall, totalBytes),
-                        )
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastProgressEmitMs >= 150L || overall >= totalBytes) {
+                            lastProgressEmitMs = nowMs
+                            localTransferRepository.updateTransferProgress(
+                                transferId = sessionId,
+                                transferredBytes = overall,
+                                speedLabel = estimator.formatSpeedAndEta(overall, totalBytes),
+                            )
+                        }
                     }
                 }
 
@@ -445,6 +450,7 @@ class WifiTransferCoordinator(
             var completedBytes = prepared
                 .filter { it.id.lowercase() in verifiedIds }
                 .sumOf { it.sizeBytes }
+            var lastProgressEmitMs = 0L
 
             for (file in prepared) {
                 if (file.id.lowercase() in verifiedIds) continue
@@ -475,11 +481,15 @@ class WifiTransferCoordinator(
                     },
                     onBytesSent = { sent ->
                         val overall = completedBytes + sent
-                        localTransferRepository.updateTransferProgress(
-                            transferId = sessionId,
-                            transferredBytes = overall,
-                            speedLabel = estimator.formatSpeedAndEta(overall, totalBytes),
-                        )
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastProgressEmitMs >= 150L || overall >= totalBytes) {
+                            lastProgressEmitMs = nowMs
+                            localTransferRepository.updateTransferProgress(
+                                transferId = sessionId,
+                                transferredBytes = overall,
+                                speedLabel = estimator.formatSpeedAndEta(overall, totalBytes),
+                            )
+                        }
                     },
                 )
 

@@ -111,8 +111,10 @@ class AndroidTransferUxTest {
         }
 
         composeRule.onNodeWithText("Incoming files from Studio MacBook Pro").assertIsDisplayed()
-        composeRule.onNodeWithText("2 file(s) • 6.0 KB").assertIsDisplayed()
-        composeRule.onNodeWithText("Reject").assertIsEnabled().performClick()
+        composeRule.onNodeWithText("2 files • 6.0 KB").assertIsDisplayed()
+        composeRule.onNodeWithText("Details").performClick()
+        composeRule.onNodeWithText("notes.pdf").assertIsDisplayed()
+        composeRule.onNodeWithText("Decline").assertIsEnabled().performClick()
         assertTrue(rejected)
         assertTrue(!accepted)
     }

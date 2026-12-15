@@ -270,6 +270,8 @@ fun DroidBridgeApp(container: AppContainer) {
                     onSaveDeviceName = vm::updateLocalDeviceName,
                     onSelectThemeMode = vm::updateThemeMode,
                     onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onSafFolderSelected = { uri -> vm.updateSafDestinationTreeUri(uri.toString()) },
+                    onClearSafFolder = { vm.updateSafDestinationTreeUri(null) },
                 )
             }
         }

@@ -22,6 +22,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -107,6 +111,7 @@ fun IncomingTransferOfferCard(
         ReceivingDestinationMode.MEDIA_STORE_DOWNLOADS
     }
     val canAccept = destinationMode == ReceivingDestinationMode.MEDIA_STORE_DOWNLOADS || hasValidSaf
+    var expanded by remember(offer.transferId) { mutableStateOf(false) }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -124,39 +129,63 @@ fun IncomingTransferOfferCard(
                 color = colors.primaryText,
             )
 
-            Text(
-                text = "${offer.files.size} file(s) • ${formatFileSize(offer.totalBytes)}",
-                style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-                color = colors.secondaryText,
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.compact)) {
-                offer.files.take(5).forEach { file ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val summaryTitle = if (offer.files.size == 1) {
+                    offer.files.first().name
+                } else {
+                    "${offer.files.size} files"
+                }
+                Text(
+                    text = "$summaryTitle • ${formatFileSize(offer.totalBytes)}",
+                    style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                    color = colors.secondaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (offer.files.size > 1) {
+                    TextButton(onClick = { expanded = !expanded }) {
                         Text(
-                            text = file.name,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.primaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = formatFileSize(file.sizeBytes),
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-                            color = colors.secondaryText,
+                            text = if (expanded) "Hide" else "Details",
+                            color = colors.primaryAccent,
                         )
                     }
                 }
-                if (offer.files.size > 5) {
-                    Text(
-                        text = "+${offer.files.size - 5} more file(s)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.tertiaryText,
-                    )
+            }
+
+            if (expanded && offer.files.size > 1) {
+                Column(verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.compact)) {
+                    offer.files.take(5).forEach { file ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = file.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.primaryText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = formatFileSize(file.sizeBytes),
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                                color = colors.secondaryText,
+                            )
+                        }
+                    }
+                    if (offer.files.size > 5) {
+                        Text(
+                            text = "+${offer.files.size - 5} more file(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.tertiaryText,
+                        )
+                    }
                 }
             }
 
@@ -173,8 +202,8 @@ fun IncomingTransferOfferCard(
                     )
                     Text(
                         text = when {
-                            hasValidSaf -> "Authorized folder selected"
-                            supportsMediaStore -> "Downloads (DroidBridge)"
+                            hasValidSaf -> "Authorized folder"
+                            supportsMediaStore -> "Downloads/DroidBridge"
                             else -> "Choose a destination folder"
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -182,7 +211,7 @@ fun IncomingTransferOfferCard(
                     )
                 }
                 TextButton(onClick = { folderPickerLauncher.launch(null) }) {
-                    Text("Choose Folder", color = colors.primaryAccent)
+                    Text("Change", color = colors.primaryAccent)
                 }
             }
 
@@ -193,7 +222,7 @@ fun IncomingTransferOfferCard(
                 horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
             ) {
                 SecondaryActionButton(
-                    label = "Reject",
+                    label = "Decline",
                     onClick = onReject,
                     modifier = Modifier.weight(1f),
                 )

@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,9 +29,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.droidbridge.android.model.TransferDirection
 import com.droidbridge.android.model.TransferRecord
 import com.droidbridge.android.model.TransferStatus
+import com.droidbridge.android.model.formatFileSize
 import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.HistoryRow
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
@@ -50,6 +55,65 @@ fun HistoryScreen(
     val context = LocalContext.current
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var detailRecord by remember { mutableStateOf<TransferRecord?>(null) }
+
+    detailRecord?.let { rec ->
+        val canOpen = rec.direction == TransferDirection.RECEIVED &&
+            rec.status == TransferStatus.COMPLETED &&
+            !rec.destinationUri.isNullOrBlank() &&
+            runCatching { Uri.parse(rec.destinationUri) }.getOrNull()?.let {
+                ContentResolver.SCHEME_CONTENT.equals(it.scheme, ignoreCase = true)
+            } == true
+        AlertDialog(
+            onDismissRequest = { detailRecord = null },
+            containerColor = colors.elevatedSurface,
+            titleContentColor = colors.primaryText,
+            textContentColor = colors.secondaryText,
+            title = { Text(rec.fileName) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Direction: ${if (rec.direction == TransferDirection.SENT) "Sent" else "Received"}")
+                    Text("Mac: ${rec.deviceName}")
+                    Text("Size: ${formatFileSize(rec.sizeBytes)}")
+                    Text("Time: ${rec.timestampLabel}")
+                    Text("Status: ${rec.status.name.lowercase().replaceFirstChar { it.uppercase() }}")
+                    rec.errorDetail?.takeIf { it.isNotBlank() }?.let { err ->
+                        Text(err, color = colors.error)
+                    }
+                }
+            },
+            confirmButton = {
+                if (canOpen) {
+                    TextButton(
+                        onClick = {
+                            val parsed = Uri.parse(rec.destinationUri)
+                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(parsed, context.contentResolver.getType(parsed) ?: "*/*")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching { context.startActivity(viewIntent) }
+                            detailRecord = null
+                        },
+                    ) {
+                        Text("Open File", color = colors.primaryAccent)
+                    }
+                } else {
+                    TextButton(onClick = { detailRecord = null }) {
+                        Text("Close", color = colors.primaryAccent)
+                    }
+                }
+            },
+            dismissButton = if (canOpen) {
+                {
+                    TextButton(onClick = { detailRecord = null }) {
+                        Text("Close", color = colors.secondaryText)
+                    }
+                }
+            } else {
+                null
+            },
+        )
+    }
 
     if (showClearDialog) {
         AlertDialog(
@@ -130,33 +194,47 @@ fun HistoryScreen(
                 )
             }
         } else {
-            items(filtered, key = { it.id }) { record ->
-                val authorizedOpen: (() -> Unit)? = remember(record) {
-                    val uriStr = record.destinationUri
-                    if (record.direction == TransferDirection.RECEIVED &&
-                        record.status == TransferStatus.COMPLETED &&
-                        !uriStr.isNullOrBlank()
-                    ) {
-                        val parsed = runCatching { Uri.parse(uriStr) }.getOrNull()
-                        if (parsed != null && ContentResolver.SCHEME_CONTENT.equals(parsed.scheme, ignoreCase = true)) {
-                            {
-                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(parsed, context.contentResolver.getType(parsed) ?: "*/*")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val grouped = filtered.groupBy { record ->
+                record.timestampLabel.substringBefore(',').trim().ifEmpty { "Recent" }
+            }
+            grouped.forEach { (dateLabel, dateRecords) ->
+                item(key = "header-$dateLabel") {
+                    Spacer(modifier = Modifier.height(DroidBridgeSpacing.compact))
+                    Text(
+                        text = dateLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.secondaryText,
+                    )
+                }
+                items(dateRecords, key = { it.id }) { record ->
+                    val authorizedOpen: (() -> Unit)? = remember(record) {
+                        val uriStr = record.destinationUri
+                        if (record.direction == TransferDirection.RECEIVED &&
+                            record.status == TransferStatus.COMPLETED &&
+                            !uriStr.isNullOrBlank()
+                        ) {
+                            val parsed = runCatching { Uri.parse(uriStr) }.getOrNull()
+                            if (parsed != null && ContentResolver.SCHEME_CONTENT.equals(parsed.scheme, ignoreCase = true)) {
+                                {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(parsed, context.contentResolver.getType(parsed) ?: "*/*")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    runCatching { context.startActivity(viewIntent) }
                                 }
-                                runCatching { context.startActivity(viewIntent) }
+                            } else {
+                                null
                             }
                         } else {
                             null
                         }
-                    } else {
-                        null
                     }
+                    HistoryRow(
+                        record = record,
+                        onOpenFile = authorizedOpen,
+                        onClick = { detailRecord = record },
+                    )
                 }
-                HistoryRow(
-                    record = record,
-                    onOpenFile = authorizedOpen,
-                )
             }
         }
     }

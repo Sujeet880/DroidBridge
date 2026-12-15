@@ -1,5 +1,10 @@
 package com.droidbridge.android.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.droidbridge.android.BuildConfig
@@ -42,9 +49,30 @@ fun SettingsScreen(
     onSaveDeviceName: (String) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onOpenDevices: () -> Unit,
+    onSafFolderSelected: (Uri) -> Unit = {},
+    onClearSafFolder: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
+    val context = LocalContext.current
+    val supportsMediaStore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    val hasValidSaf = SafDestinationHelper.hasValidPersistedTreePermission(
+        context.contentResolver,
+        uiState.safDestinationTreeUri,
+    )
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            onSafFolderSelected(treeUri)
+        }
+    }
     var draftName by remember(uiState.localDeviceName) {
         mutableStateOf(uiState.localDeviceName)
     }
@@ -130,6 +158,50 @@ fun SettingsScreen(
                                 color = colors.primaryText,
                                 modifier = Modifier.padding(start = 12.dp),
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.dp, colors.border),
+            ) {
+                Column(
+                    modifier = Modifier.padding(DroidBridgeSpacing.standard),
+                    verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
+                ) {
+                    Text(
+                        text = "Receiving Destination",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.primaryText,
+                    )
+                    Text(
+                        text = when {
+                            hasValidSaf -> "Authorized custom folder"
+                            supportsMediaStore -> "Downloads/DroidBridge"
+                            else -> "No folder selected"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (hasValidSaf || supportsMediaStore) colors.primaryText else colors.warning,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
+                    ) {
+                        SecondaryActionButton(
+                            label = "Choose Folder",
+                            onClick = { folderPickerLauncher.launch(null) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (hasValidSaf && supportsMediaStore) {
+                            TextButton(onClick = onClearSafFolder) {
+                                Text("Use Default", color = colors.primaryAccent)
+                            }
                         }
                     }
                 }

@@ -14,10 +14,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LaptopMac
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -215,29 +220,43 @@ fun DevicesScreen(
             }
         } else {
             items(uiState.devices, key = { it.id }) { device ->
-                Column(verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.compact)) {
-                    DeviceCard(
-                        device = device,
-                        isSelected = device.id == uiState.selectedDeviceId,
-                        onClick = { onSelectDevice(device.id) },
-                        trailingContent = {
-                            TextButton(onClick = { onVerifyDevice(device.id, null, null) }) {
-                                Text("Check", color = colors.primaryAccent)
+                var menuExpanded by remember(device.id) { mutableStateOf(false) }
+                DeviceCard(
+                    device = device,
+                    isSelected = device.id == uiState.selectedDeviceId,
+                    onClick = { onSelectDevice(device.id) },
+                    trailingContent = {
+                        androidx.compose.foundation.layout.Box {
+                            IconButton(onClick = { menuExpanded = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Device options for ${device.name}",
+                                    tint = colors.secondaryText,
+                                )
                             }
-                        },
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = { manualEndpointTarget = device }) {
-                            Text("Enter Address", color = colors.secondaryText)
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                containerColor = colors.elevatedSurface,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Enter Address", color = colors.primaryText) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        manualEndpointTarget = device
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Remove Device", color = colors.error) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        unpairTarget = device
+                                    },
+                                )
+                            }
                         }
-                        TextButton(onClick = { unpairTarget = device }) {
-                            Text("Unpair", color = colors.error)
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
 
