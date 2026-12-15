@@ -1597,6 +1597,125 @@ struct BrowserFeaturesTests {
         #expect(wifiManager.recentWiFiOutcome?.title == "Transfer Declined")
         #expect(wifiManager.activeWiFiTransfers.isEmpty)
     }
+
+    @Test("Prompt 15B wireless drop/clipboard, independent dual connection states, and source preservation")
+    @MainActor
+    func wirelessDropClipboardAndIndependentIndicators() async throws {
+        let suiteName = "com.droidbridge.macos.15b.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.15b.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let bearerToken = try SecureTokenGenerator.randomToken()
+        let trusted = try trustStore.registerPairedDevice(phoneId: UUID(), name: "Infinix 15B", rawBearerToken: bearerToken)
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridge15B-\(UUID().uuidString)", isDirectory: true)
+        let folderA = tmpRoot.appendingPathComponent("Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderA, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let photoURL = tmpRoot.appendingPathComponent("cover.jpg")
+        let nestedURL = folderA.appendingPathComponent("shot.png")
+        try Data("IMG1".utf8).write(to: photoURL)
+        try Data("IMG2".utf8).write(to: nestedURL)
+
+        let pb = NSPasteboard.withUniqueName()
+        let clipboard = AppClipboardManager(pasteboard: pb)
+        let wifiManager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            allowLoopbackClients: true,
+            autoStart: false
+        )
+        let vm = AppViewModel(
+            engine: USBMTPTransferEngine(),
+            initialLocalDirectory: tmpRoot,
+            startUSBMonitor: false,
+            userDefaults: defaults,
+            clipboardManager: clipboard,
+            wifiManager: wifiManager,
+            startWiFiService: false
+        )
+        defer { wifiManager.stopServices() }
+
+        await wifiManager.startServicesIfEnabled()
+        await wifiManager.beginPairingWindow()
+        let qrPayload = try #require(wifiManager.activePairingPayload)
+        wifiManager.stopPairingWindow()
+
+        // 1. Saved pairing alone is NOT an active connection
+        #expect(vm.isUSBConnected == false)
+        #expect(vm.isWiFiConnected == false)
+
+        // 2. USB + authenticated Wi-Fi make BOTH indicators genuinely connected independently
+        let fakeUSB = DeviceInfo(
+            id: DeviceID("usb-15b"),
+            manufacturer: "Infinix",
+            model: "Infinix GT 20 Pro",
+            friendlyName: "Infinix GT 20 Pro",
+            transport: .usbMTP
+        )
+        vm.connectionStatus = .connected(fakeUSB)
+        let (infoStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(qrPayload.port),
+            method: "GET",
+            path: "/v1/info",
+            bearerToken: bearerToken,
+            expectedSPKI: qrPayload.spki
+        )
+        #expect(infoStatus == 200)
+        for _ in 0..<40 {
+            if vm.isWiFiConnected { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(vm.isUSBConnected == true)
+        #expect(vm.isWiFiConnected == true)
+        // Stay true independently even while USB is selected
+        #expect(vm.selectedTransport == .usb)
+        #expect(vm.isWiFiConnected == true)
+
+        // 3. Switch manually to Wi-Fi and test multi-file + folder drop
+        vm.selectTransport(.wifi(trusted.pairId), byUser: true)
+        #expect(vm.isUsingWiFiTransport == true)
+        let dropOk = await vm.handleLocalDropToRemote(rawURLs: [photoURL, folderA])
+        #expect(dropOk == true)
+        let duplicateDrop = await vm.handleLocalDropToRemote(rawURLs: [photoURL, folderA])
+        #expect(duplicateDrop == false)
+        for _ in 0..<40 {
+            if !wifiManager.activeWiFiTransfers.isEmpty { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(wifiManager.activeWiFiTransfers.first?.totalFileCount == 2)
+        // Cancel first offer before testing clipboard paste
+        if let firstId = wifiManager.activeWiFiTransfers.first?.transferId {
+            wifiManager.cancelWiFiTransfer(transferId: firstId)
+            for _ in 0..<40 {
+                if wifiManager.activeWiFiTransfers.isEmpty { break }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+
+        // 4. External/local clipboard paste into Wi-Fi pane preserves source files
+        pb.clearContents()
+        #expect(pb.writeObjects([photoURL as NSURL]))
+        #expect(vm.canPaste(into: .android) == true)
+        let pasteOk = await vm.paste(into: .android)
+        #expect(pasteOk == true)
+        for _ in 0..<40 {
+            if !wifiManager.activeWiFiTransfers.isEmpty { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(wifiManager.activeWiFiTransfers.first?.currentFileName == "cover.jpg")
+        #expect(FileManager.default.fileExists(atPath: photoURL.path) == true)
+        #expect(FileManager.default.fileExists(atPath: nestedURL.path) == true)
+
+        // 5. Supported vs unsupported classification for context menu Preview
+        #expect(PreviewSupportClassifier.isSupported(fileName: "cover.jpg", isDirectory: false) == true)
+        #expect(PreviewSupportClassifier.isSupported(fileName: "archive.bin", isDirectory: false) == false)
+    }
 }
 
 private func sendAppPinnedHTTPSBinary(

@@ -91,6 +91,7 @@ public final class WiFiManager: ObservableObject {
     private var countdownTask: Task<Void, Never>?
     private var autoDismissTask: Task<Void, Never>?
     private var idleExpirationTask: Task<Void, Never>?
+    private var reachabilityExpiryTask: Task<Void, Never>?
     private nonisolated(unsafe) var terminationObserver: (any NSObjectProtocol)?
     private var inviteExpiresAt: Date?
     private var approvalDeadline: Date?
@@ -145,6 +146,8 @@ public final class WiFiManager: ObservableObject {
             NotificationCenter.default.removeObserver(terminationObserver)
         }
         countdownTask?.cancel()
+        idleExpirationTask?.cancel()
+        reachabilityExpiryTask?.cancel()
         discoveryBrowser.stop()
         serverService?.stop()
     }
@@ -220,6 +223,7 @@ public final class WiFiManager: ObservableObject {
                             if path == "/v1/offers" {
                                 self.lastOfferPollDateByPairId[pairUUID] = now
                             }
+                            self.scheduleReachabilityExpiryCheck()
                         }
                         self.onTrustOrReachabilityChanged?()
                     }
@@ -240,10 +244,14 @@ public final class WiFiManager: ObservableObject {
     public func stopServices() {
         idleExpirationTask?.cancel()
         idleExpirationTask = nil
+        reachabilityExpiryTask?.cancel()
+        reachabilityExpiryTask = nil
         stopPairingWindow()
         discoveryBrowser.stop()
         serverService?.stop()
         serverState = .stopped
+        lastAuthenticatedDateByPairId.removeAll()
+        lastOfferPollDateByPairId.removeAll()
         activeWiFiTransfers.removeAll()
         pendingIncomingOffer = nil
         queuedIncomingOffers.removeAll()
@@ -251,17 +259,46 @@ public final class WiFiManager: ObservableObject {
         onTrustOrReachabilityChanged?()
     }
 
-    public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 120) -> Bool {
+    public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 30) -> Bool {
         guard isEnabled, case .listening = serverState else { return false }
+        guard trustedDevices.contains(where: { $0.pairId == pairId }) else { return false }
         if let lastAuth = lastAuthenticatedDateByPairId[pairId], Date().timeIntervalSince(lastAuth) <= window {
             return true
         }
         return false
     }
 
-    public func preferredReachablePeer(within window: TimeInterval = 120) -> TrustedDeviceSummary? {
+    public var isAnyTrustedPeerConnected: Bool {
+        preferredReachablePeer() != nil
+    }
+
+    public func preferredReachablePeer(within window: TimeInterval = 30) -> TrustedDeviceSummary? {
         guard isEnabled, case .listening = serverState else { return nil }
         return trustedDevices.first { isPeerRecentlyReachable($0.pairId, within: window) }
+    }
+
+    private func scheduleReachabilityExpiryCheck(window: TimeInterval = 30) {
+        reachabilityExpiryTask?.cancel()
+        guard !lastAuthenticatedDateByPairId.isEmpty else {
+            reachabilityExpiryTask = nil
+            return
+        }
+        reachabilityExpiryTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled {
+                let now = Date()
+                let active = self.lastAuthenticatedDateByPairId.filter { now.timeIntervalSince($0.value) <= window }
+                if active.count != self.lastAuthenticatedDateByPairId.count {
+                    self.lastAuthenticatedDateByPairId = active
+                    self.onTrustOrReachabilityChanged?()
+                }
+                guard let earliest = active.values.min() else {
+                    self.reachabilityExpiryTask = nil
+                    return
+                }
+                let remaining = max(0.5, window - now.timeIntervalSince(earliest) + 0.5)
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            }
+        }
     }
 
     public func isWaitingForPhoneToCheckOffers(for item: WiFiTransferPresentation) -> Bool {
@@ -278,11 +315,27 @@ public final class WiFiManager: ObservableObject {
         recentWiFiOutcome = nil
     }
 
+    public func recordOfferPreparationFailure(peerName: String, message: String) {
+        recentWiFiOutcome = WiFiTransferOutcomeNotice(
+            transferId: UUID(),
+            peerName: peerName,
+            fileName: "",
+            state: .failed,
+            title: "Couldn't Start Transfer",
+            message: message,
+            isError: true
+        )
+    }
+
     public func markPeerPairedNow(_ pairUUID: UUID) {
         lastAuthenticatedDateByPairId[pairUUID] = Date()
+        scheduleReachabilityExpiryCheck()
     }
 
     public func sendFilesToPeer(pairId: UUID, urls: [URL]) async -> Result<WiFiTransferManifestDTO, Error> {
+        guard !isPreparingOutgoingOffer else {
+            return .failure(NSError(domain: "DroidBridgeWiFi", code: 409, userInfo: [NSLocalizedDescriptionKey: "Another wireless transfer is already being prepared."]))
+        }
         recentWiFiOutcome = nil
         guard isEnabled else {
             return .failure(NSError(domain: "DroidBridgeWiFi", code: 503, userInfo: [NSLocalizedDescriptionKey: "Enable Wi-Fi pairing in Settings first."]))
@@ -601,6 +654,9 @@ public final class WiFiManager: ObservableObject {
 
     public func refreshTrustedDevices() {
         trustedDevices = trustStore.listTrustedDevices()
+        let validIDs = Set(trustedDevices.map(\.pairId))
+        lastAuthenticatedDateByPairId = lastAuthenticatedDateByPairId.filter { validIDs.contains($0.key) }
+        lastOfferPollDateByPairId = lastOfferPollDateByPairId.filter { validIDs.contains($0.key) }
     }
 
     public func revokeDevice(_ device: TrustedDeviceSummary) {

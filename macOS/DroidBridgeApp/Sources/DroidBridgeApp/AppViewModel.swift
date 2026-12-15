@@ -211,6 +211,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     private var isConnectingOrRecovering = false
     private var localNavigationGeneration: UInt64 = 0
     private var remoteNavigationGeneration: UInt64 = 0
+    private nonisolated(unsafe) var appActivationObserver: (any NSObjectProtocol)?
     @Published public private(set) var userManuallySelectedTransport = false
 
     public init(
@@ -322,6 +323,16 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             self?.evaluateAutomaticTransportSelection()
         }
 
+        self.appActivationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clipboardRevision &+= 1
+            }
+        }
+
         if startUSBMonitor {
             let monitor = USBDeviceMonitor { [weak self] event in
                 Task { @MainActor [weak self] in
@@ -335,6 +346,9 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     deinit {
+        if let appActivationObserver {
+            NotificationCenter.default.removeObserver(appActivationObserver)
+        }
         usbMonitor?.stop()
     }
 
@@ -540,12 +554,47 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         return false
     }
 
+    public var isUSBConnected: Bool {
+        connectionStatus.isReady
+    }
+
+    public var isWiFiConnected: Bool {
+        wifiManager.isAnyTrustedPeerConnected
+    }
+
+    public var activeWiFiTargetPairID: UUID? {
+        if case .wifi(let explicitId) = selectedTransport,
+           let explicitId,
+           wifiManager.trustedDevices.contains(where: { $0.pairId == explicitId }) {
+            return explicitId
+        }
+        return wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+    }
+
     public var resolvedWiFiTargetPairID: UUID? {
         guard case .wifi(let explicitId) = selectedTransport else { return nil }
         if let explicitId, wifiManager.trustedDevices.contains(where: { $0.pairId == explicitId }) {
             return explicitId
         }
         return wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+    }
+
+    public var canAcceptWiFiDropOrPaste: Bool {
+        wifiManager.isEnabled &&
+        !wifiManager.isPreparingOutgoingOffer &&
+        resolvedWiFiTargetPairID != nil
+    }
+
+    public var canSendLocalToActiveTarget: Bool {
+        if case .wifi = selectedTransport {
+            return canAcceptWiFiDropOrPaste
+        }
+        return connectionStatus.isReady &&
+            !needsRecovery &&
+            transferPhase != .cancelling &&
+            transferPhase != .cancellationRequested &&
+            !isLoadingRemote &&
+            selectedStorageID != nil
     }
 
     public var isAnyTransferActive: Bool {
@@ -600,19 +649,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public var canUpload: Bool {
-        if case .wifi = selectedTransport {
-            return wifiManager.isEnabled &&
-                !wifiManager.isPreparingOutgoingOffer &&
-                !selectedLocalItems.isEmpty &&
-                resolvedWiFiTargetPairID != nil
-        }
-        return connectionStatus.isReady &&
-        !needsRecovery &&
-        transferPhase != .cancelling &&
-        transferPhase != .cancellationRequested &&
-        !isLoadingRemote &&
-        selectedStorageID != nil &&
-        !selectedLocalItems.isEmpty
+        canSendLocalToActiveTarget && !selectedLocalItems.isEmpty
     }
 
     public var canDownload: Bool {
@@ -1034,6 +1071,14 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                 return false
             }
         case .android:
+            if isUsingWiFiTransport {
+                switch content {
+                case .local:
+                    return canAcceptWiFiDropOrPaste
+                case .remote, .empty, .staleRemote:
+                    return false
+                }
+            }
             guard connectionStatus.isReady && !transferPhase.isActive && selectedStorageID != nil else {
                 return false
             }
@@ -1610,19 +1655,20 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         )
     }
 
-    public func sendSelectedLocalItemsOverWiFi(urls: [URL], to pairId: UUID) async {
+    @discardableResult
+    public func sendSelectedLocalItemsOverWiFi(urls: [URL], to pairId: UUID) async -> Bool {
         let result = await wifiManager.sendFilesToPeer(pairId: pairId, urls: urls)
+        let phoneName = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "phone"
         switch result {
         case .success(let manifest):
-            let phoneName = wifiManager.trustedDevices.first(where: { $0.pairId == pairId })?.name ?? "phone"
             let countLabel = manifest.files.count == 1 ? (manifest.files.first?.path.last ?? "file") : "\(manifest.files.count) files"
             lastCompletedNotice = "Wi-Fi offer ready for \(phoneName): \(countLabel)"
+            return true
         case .failure(let error):
             let msg = error.localizedDescription
             lastCompletedNotice = msg
-            if !transferPhase.isActive {
-                transferPhase = .failed(msg)
-            }
+            wifiManager.recordOfferPreparationFailure(peerName: phoneName, message: msg)
+            return false
         }
     }
 
@@ -1649,9 +1695,23 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
         let accessible = DragDropValidator.extractAccessibleLocalURLs(from: rawURLs)
         guard !accessible.isEmpty else {
-            transferPhase = .failed("The dropped files or folders could not be read.")
-            lastCompletedNotice = "The dropped files or folders could not be read."
+            let friendly = "The dropped files or folders could not be read."
+            if isUsingWiFiTransport {
+                wifiManager.recordOfferPreparationFailure(peerName: "Phone", message: friendly)
+            } else {
+                transferPhase = .failed(friendly)
+            }
+            lastCompletedNotice = friendly
             return false
+        }
+
+        if case .wifi = selectedTransport {
+            guard targetFolder == nil,
+                  canAcceptWiFiDropOrPaste,
+                  let pairId = resolvedWiFiTargetPairID else {
+                return false
+            }
+            return await sendSelectedLocalItemsOverWiFi(urls: accessible, to: pairId)
         }
 
         guard connectionStatus.isReady,
