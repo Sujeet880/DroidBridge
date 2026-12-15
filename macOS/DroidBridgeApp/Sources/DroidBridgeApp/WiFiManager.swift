@@ -76,6 +76,7 @@ public final class WiFiManager: ObservableObject {
     public var onTransferTerminal: ((_ entry: TransferHistoryEntry, _ isFailure: Bool, _ summaryMessage: String, _ refreshDirectory: URL?) -> Void)?
     public var onTrustOrReachabilityChanged: (() -> Void)?
     public var onAndroidGrantsUpdated: ((_ pairId: UUID) -> Void)?
+    public var onOpenTextBridgeFromNotification: ((_ pairId: UUID, _ messageId: UUID) -> Void)?
 
     private struct SpeedSample {
         let timestamp: Date
@@ -206,14 +207,26 @@ public final class WiFiManager: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self, let msgID = UUID(uuidString: dto.messageId) else { return }
                         let ts = Date(timeIntervalSince1970: TimeInterval(dto.createdAtEpochMs) / 1000.0)
-                        self.textBridgeStore.recordIncomingMessage(
+                        let isNew = self.textBridgeStore.recordIncomingMessage(
                             id: msgID,
                             pairId: pairId,
                             senderName: peerName,
                             text: dto.text,
                             timestamp: ts
                         )
+                        if isNew {
+                            self.notificationCoordinator.notifyIncomingTextIfAppropriate(
+                                senderName: peerName,
+                                pairId: pairId,
+                                messageId: msgID,
+                                isTextBridgeVisible: self.textBridgeStore.isWorkspaceVisible
+                            )
+                        }
                     }
+                }
+                notificationCoordinator.onOpenTextBridge = { [weak self] pairId, messageId in
+                    self?.textBridgeStore.highlightedMessageID = messageId
+                    self?.onOpenTextBridgeFromNotification?(pairId, messageId)
                 }
                 service.textBridgeCoordinator.onOutgoingDelivered = { [weak self] pairId, messageId in
                     Task { @MainActor [weak self] in
@@ -721,6 +734,7 @@ public final class WiFiManager: ObservableObject {
         try? localGrantStore.revokeAllGrants(for: device.pairId)
         androidGrantsByPairId.removeValue(forKey: device.pairId)
         textBridgeStore.clearMessages(for: device.pairId)
+        notificationCoordinator.clearTextNotifications(for: device.pairId)
         refreshTrustedDevices()
     }
 
@@ -733,6 +747,7 @@ public final class WiFiManager: ObservableObject {
         try? trustStore.revokeAll()
         androidGrantsByPairId.removeAll()
         textBridgeStore.clearAll()
+        notificationCoordinator.clearTextNotifications(for: nil)
         refreshTrustedDevices()
     }
 

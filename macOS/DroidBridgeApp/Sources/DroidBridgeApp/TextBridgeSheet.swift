@@ -5,15 +5,35 @@ struct TextBridgeSheet: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var wifiManager: WiFiManager
     @ObservedObject var store: TextBridgeStore
+    let embedded: Bool
+    let preferredPairId: UUID?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dbPalette) private var palette
 
     @State private var selectedPairId: UUID?
     @State private var draftText: String = ""
 
+    init(
+        viewModel: AppViewModel,
+        wifiManager: WiFiManager,
+        store: TextBridgeStore,
+        embedded: Bool = false,
+        preferredPairId: UUID? = nil
+    ) {
+        self.viewModel = viewModel
+        self.wifiManager = wifiManager
+        self.store = store
+        self.embedded = embedded
+        self.preferredPairId = preferredPairId
+    }
+
     private var activeDevice: TrustedDeviceSummary? {
         if let selectedPairId,
            let match = wifiManager.trustedDevices.first(where: { $0.pairId == selectedPairId }) {
+            return match
+        }
+        if let preferredPairId,
+           let match = wifiManager.trustedDevices.first(where: { $0.pairId == preferredPairId }) {
             return match
         }
         if let resolved = viewModel.activeWiFiTargetPairID,
@@ -38,6 +58,7 @@ struct TextBridgeSheet: View {
                     subtitle: "Enable Wi-Fi Pairing & Transfers in Settings to use Text Bridge.",
                     color: palette.warning
                 )
+                Spacer(minLength: 0)
             } else if wifiManager.trustedDevices.isEmpty {
                 noticeBanner(
                     icon: "iphone.slash",
@@ -45,17 +66,49 @@ struct TextBridgeSheet: View {
                     subtitle: "Pair an Android phone over Wi-Fi first to share text wirelessly.",
                     color: palette.secondaryText
                 )
+                Spacer(minLength: 0)
             } else if let device = activeDevice {
                 deviceSelectorBar(for: device)
-                composerSection(for: device)
-                messagesSection(for: device)
+                GeometryReader { geo in
+                    if geo.size.width >= 720 {
+                        HStack(alignment: .top, spacing: DroidBridgeSpacing.md) {
+                            composerSection(for: device, minEditorHeight: 220)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            messagesSection(for: device)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
+                            composerSection(for: device, minEditorHeight: 130)
+                            messagesSection(for: device)
+                        }
+                    }
+                }
             }
         }
         .padding(DroidBridgeSpacing.lg)
-        .frame(width: 560, height: 560)
+        .frame(
+            minWidth: embedded ? nil : 620,
+            maxWidth: .infinity,
+            minHeight: embedded ? nil : 540,
+            maxHeight: .infinity,
+            alignment: .topLeading
+        )
         .background(palette.background)
         .onAppear {
-            selectedPairId = viewModel.activeWiFiTargetPairID ?? wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
+            store.isWorkspaceVisible = true
+            selectedPairId = preferredPairId
+                ?? viewModel.activeWiFiTargetPairID
+                ?? wifiManager.preferredReachablePeer()?.pairId
+                ?? wifiManager.trustedDevices.first?.pairId
+        }
+        .onChange(of: preferredPairId) { _, next in
+            if let next {
+                selectedPairId = next
+            }
+        }
+        .onDisappear {
+            store.isWorkspaceVisible = false
         }
     }
 
@@ -70,9 +123,11 @@ struct TextBridgeSheet: View {
                     .foregroundStyle(palette.secondaryText)
             }
             Spacer()
-            Button("Done") { dismiss() }
-                .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                .keyboardShortcut(.cancelAction)
+            if !embedded {
+                Button("Done") { dismiss() }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+            }
         }
     }
 
@@ -93,29 +148,40 @@ struct TextBridgeSheet: View {
                 .frame(maxWidth: 260)
             } else {
                 Text(device.name)
-                    .font(.callout.weight(.medium))
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(palette.primaryText)
             }
             HStack(spacing: 5) {
                 Circle()
                     .fill(connected ? palette.success : palette.tertiaryText)
                     .frame(width: 7, height: 7)
-                Text(connected ? "Connected" : "Disconnected")
+                Text(connected ? "Connected" : "Offline — open DroidBridge on your phone")
                     .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(connected ? palette.secondaryText : palette.warning)
             }
             Spacer()
         }
+        .padding(.horizontal, DroidBridgeSpacing.sm)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                .fill(palette.surface)
+        )
     }
 
     @ViewBuilder
-    private func composerSection(for device: TrustedDeviceSummary) -> some View {
+    private func composerSection(for device: TrustedDeviceSummary, minEditorHeight: CGFloat) -> some View {
+        let isConnected = wifiManager.isPeerRecentlyReachable(device.pairId)
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
+            Text("Compose")
+                .font(.headline)
+                .foregroundStyle(palette.primaryText)
+
             TextEditor(text: $draftText)
                 .font(.body)
                 .scrollContentBackground(.hidden)
-                .padding(6)
-                .frame(height: 110)
+                .padding(8)
+                .frame(minHeight: minEditorHeight, maxHeight: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
                         .fill(palette.surface)
@@ -129,6 +195,7 @@ struct TextBridgeSheet: View {
                 Text("\(byteCount) / \(TextBridgeStore.maxUTF8Bytes) bytes")
                     .font(.caption2)
                     .foregroundStyle(byteCount > TextBridgeStore.maxUTF8Bytes ? palette.error : palette.tertiaryText)
+                    .monospacedDigit()
 
                 Spacer()
 
@@ -140,12 +207,20 @@ struct TextBridgeSheet: View {
                 }
                 .buttonStyle(DroidBridgeSecondaryButtonStyle())
 
+                Button("Clear") {
+                    draftText = ""
+                    store.lastErrorMessage = nil
+                }
+                .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                .disabled(draftText.isEmpty)
+
                 Button("Send Text") {
                     if wifiManager.sendTextMessage(draftText, to: device.pairId) {
                         draftText = ""
                     }
                 }
                 .buttonStyle(DroidBridgePrimaryButtonStyle())
+                .disabled(!isConnected && byteCount == 0)
             }
 
             if let err = store.lastErrorMessage {
@@ -154,6 +229,11 @@ struct TextBridgeSheet: View {
                     .foregroundStyle(palette.error)
             }
         }
+        .padding(DroidBridgeSpacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
+                .fill(palette.elevatedSurface)
+        )
     }
 
     @ViewBuilder
@@ -161,7 +241,7 @@ struct TextBridgeSheet: View {
         let items = store.messages(for: device.pairId)
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
             HStack {
-                Text("Recent Messages (\(items.count))")
+                Text("Messages (\(items.count))")
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
                 Spacer()
@@ -177,9 +257,10 @@ struct TextBridgeSheet: View {
                 noticeBanner(
                     icon: "text.bubble",
                     title: "No Text Messages Yet",
-                    subtitle: "Messages stay in memory only and are never written to disk or auto-copied.",
+                    subtitle: "Sent and received text appears here in memory only and is never saved to disk.",
                     color: palette.tertiaryText
                 )
+                Spacer(minLength: 0)
             } else {
                 ScrollView {
                     VStack(spacing: DroidBridgeSpacing.xs) {
@@ -190,10 +271,16 @@ struct TextBridgeSheet: View {
                 }
             }
         }
+        .padding(DroidBridgeSpacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
+                .fill(palette.elevatedSurface)
+        )
     }
 
     @ViewBuilder
     private func messageRow(_ msg: TextBridgeMessage) -> some View {
+        let isHighlighted = store.highlightedMessageID == msg.id
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(msg.direction == .incoming ? msg.senderName : "Sent to Phone")
@@ -231,7 +318,11 @@ struct TextBridgeSheet: View {
         .padding(DroidBridgeSpacing.sm)
         .background(
             RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
-                .fill(palette.surface)
+                .fill(isHighlighted ? palette.selectedSurface : palette.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                .stroke(isHighlighted ? palette.primaryAccent : Color.clear, lineWidth: 1)
         )
     }
 

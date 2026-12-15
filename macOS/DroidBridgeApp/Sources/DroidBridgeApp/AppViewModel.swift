@@ -456,7 +456,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         case .mac:
             return selectedLocalItem != nil
         case .android:
-            return connectionStatus.isReady && selectedRemoteItem != nil
+            return isRemoteBrowserReady && selectedRemoteItem != nil
         }
     }
 
@@ -535,19 +535,19 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public var canGoRemoteBack: Bool {
-        (remoteHistory?.canGoBack ?? false) && connectionStatus.isReady && !transferPhase.isActive
+        (remoteHistory?.canGoBack ?? false) && isRemoteBrowserReady && !transferPhase.isActive
     }
 
     public var canGoRemoteForward: Bool {
-        (remoteHistory?.canGoForward ?? false) && connectionStatus.isReady && !transferPhase.isActive
+        (remoteHistory?.canGoForward ?? false) && isRemoteBrowserReady && !transferPhase.isActive
     }
 
     public var canGoRemoteUp: Bool {
-        (remoteHistory?.current.canGoUp ?? false) && connectionStatus.isReady && !transferPhase.isActive
+        (remoteHistory?.current.canGoUp ?? false) && isRemoteBrowserReady && !transferPhase.isActive
     }
 
     public var canGoRemoteHome: Bool {
-        connectionStatus.isReady && selectedStorageID != nil && !transferPhase.isActive
+        isRemoteBrowserReady && selectedStorageID != nil && !transferPhase.isActive
     }
 
     public var remoteBreadcrumbs: [RemoteBreadcrumbSegment] {
@@ -1176,7 +1176,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             guard selectedLocalItems.count == 1, let item = selectedLocalItems.first else { return }
             activeFileDialog = .renameLocal(item: item)
         case .android:
-            guard connectionStatus.isReady, !transferPhase.isActive,
+            guard isRemoteBrowserReady, !transferPhase.isActive,
                   selectedRemoteItems.count == 1, let item = selectedRemoteItems.first else { return }
             activeFileDialog = .renameRemote(item: item)
         }
@@ -1190,7 +1190,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     public func promptRename(remoteItem: RemoteItem) {
         focusedPane = .android
-        guard connectionStatus.isReady, !transferPhase.isActive else { return }
+        guard isRemoteBrowserReady, !transferPhase.isActive else { return }
         fileDialogError = nil
         activeFileDialog = .renameRemote(item: remoteItem)
     }
@@ -1203,7 +1203,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             guard !items.isEmpty else { return }
             activeFileDialog = .confirmDeleteLocal(items: items)
         case .android:
-            guard connectionStatus.isReady, !transferPhase.isActive else { return }
+            guard isRemoteBrowserReady, !transferPhase.isActive else { return }
             let items = selectedRemoteItems
             guard !items.isEmpty else { return }
             activeFileDialog = .confirmDeleteRemote(items: items)
@@ -1219,7 +1219,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     public func promptDelete(remoteItems: [RemoteItem]) {
         focusedPane = .android
-        guard connectionStatus.isReady, !transferPhase.isActive, !remoteItems.isEmpty else { return }
+        guard isRemoteBrowserReady, !transferPhase.isActive, !remoteItems.isEmpty else { return }
         fileDialogError = nil
         activeFileDialog = .confirmDeleteRemote(items: remoteItems)
     }
@@ -1230,7 +1230,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             guard selectedLocalItems.count == 1, let item = selectedLocalItems.first else { return }
             showInfo(forLocal: item)
         case .android:
-            guard connectionStatus.isReady, selectedRemoteItems.count == 1, let item = selectedRemoteItems.first else { return }
+            guard isRemoteBrowserReady, selectedRemoteItems.count == 1, let item = selectedRemoteItems.first else { return }
             showInfo(forRemote: item)
         }
     }
@@ -1432,7 +1432,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
     }
 
     public func copyRemoteItems(_ items: [RemoteItem]) {
-        guard connectionStatus.isReady,
+        guard isRemoteBrowserReady,
               let token = activeSessionToken,
               let deviceID = activeDeviceID,
               let storageID = selectedStorageID,
@@ -1467,7 +1467,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         let content = clipboardManager.currentContent(
             activeSessionToken: activeSessionToken,
             activeDeviceID: activeDeviceID,
-            isSessionReady: connectionStatus.isReady
+            isSessionReady: isRemoteBrowserReady
         )
 
         switch (pane, content) {
@@ -1803,7 +1803,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             return await sendSelectedLocalItemsOverWiFi(urls: accessible, to: pairId)
         }
 
-        guard connectionStatus.isReady,
+        guard isRemoteBrowserReady,
               !needsRecovery,
               transferPhase != .cancelling,
               transferPhase != .cancellationRequested,
@@ -1816,7 +1816,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         }
 
         let destinationParentID = targetFolder?.id ?? remoteBreadcrumb.last?.id
-        let destinationLabel = targetFolder?.name ?? remoteBreadcrumb.last?.name ?? connectionStatus.deviceDisplayName
+        let destinationLabel = targetFolder?.name ?? remoteBreadcrumb.last?.name ?? activeSession?.deviceInfo.friendlyName ?? connectionStatus.deviceDisplayName
         return await uploadLocalURLs(
             accessible,
             toStorageID: storageID,
@@ -1840,7 +1840,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             payload,
             activeSessionToken: activeSessionToken,
             activeDeviceID: activeDeviceID,
-            isSessionReady: connectionStatus.isReady
+            isSessionReady: isRemoteBrowserReady
         ), !needsRecovery, transferPhase != .cancelling, transferPhase != .cancellationRequested, let session = activeSession else {
             return false
         }
@@ -1876,7 +1876,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         parentID: RemoteItemID?,
         destinationLabel: String
     ) async -> Bool {
-        guard connectionStatus.isReady,
+        guard isRemoteBrowserReady,
               !needsRecovery,
               transferPhase != .cancelling,
               transferPhase != .cancellationRequested,
@@ -1886,7 +1886,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             return false
         }
 
-        let peerName = connectionStatus.deviceDisplayName
+        let peerName = session.deviceInfo.friendlyName
         let deviceID = session.deviceInfo.id
         transferPhase = .transferring
         thumbnailService.setRemotePausedForTransfer(true)
@@ -1949,7 +1949,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         _ items: [RemoteItem],
         toLocalDirectory destinationDir: URL
     ) async -> Bool {
-        guard connectionStatus.isReady,
+        guard isRemoteBrowserReady,
               !needsRecovery,
               transferPhase != .cancelling,
               transferPhase != .cancellationRequested,
@@ -1958,7 +1958,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             return false
         }
 
-        let peerName = connectionStatus.deviceDisplayName
+        let peerName = session.deviceInfo.friendlyName
         let deviceID = session.deviceInfo.id
         transferPhase = .transferring
         thumbnailService.setRemotePausedForTransfer(true)
@@ -2065,12 +2065,12 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
 
     @discardableResult
     public func retryHistoryEntry(_ entry: TransferHistoryEntry) async -> Bool {
-        guard connectionStatus.isReady,
+        guard isRemoteBrowserReady,
               !needsRecovery,
               let deviceID = activeDeviceID else {
             return false
         }
-        let peerName = connectionStatus.deviceDisplayName
+        let peerName = activeSession?.deviceInfo.friendlyName ?? connectionStatus.deviceDisplayName
         transferPhase = .transferring
         thumbnailService.setRemotePausedForTransfer(true)
         lastCompletedNotice = nil
@@ -2079,7 +2079,7 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             historyEntryID: entry.id,
             activeDeviceID: deviceID,
             deviceName: peerName,
-            isSessionReady: connectionStatus.isReady,
+            isSessionReady: isRemoteBrowserReady,
             sessionProvider: { [weak self] in self?.activeSession },
             onItemProgress: { [weak self] progress, label, direction, peer in
                 self?.applyProgress(progress, fileName: label, direction: direction, peerName: peer)

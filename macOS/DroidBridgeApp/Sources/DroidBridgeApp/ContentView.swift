@@ -4,17 +4,26 @@ import DroidBridgeWiFi
 import SwiftUI
 import UniformTypeIdentifiers
 
+public enum DroidBridgeWorkspaceTab: String, CaseIterable, Identifiable {
+    case files = "Files"
+    case sharedFolders = "Shared Folders"
+    case textBridge = "Text Bridge"
+    case transfers = "Transfers"
+
+    public var id: String { rawValue }
+}
+
 public struct ContentView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var quickLook: QuickLookCoordinator
     @ObservedObject private var transferQueue: TransferQueueCoordinator
     @ObservedObject private var wifiManager: WiFiManager
+    @ObservedObject private var textBridgeStore: TextBridgeStore
     @Environment(\.colorScheme) private var colorScheme
+    @State private var activeTab: DroidBridgeWorkspaceTab = .files
+    @State private var notificationPairId: UUID?
     @State private var showingSettingsSheet = false
-    @State private var showingTransfersSheet = false
     @State private var showingWiFiPairingSheet = false
-    @State private var showingSharedFoldersSheet = false
-    @State private var showingTextBridgeSheet = false
     @State private var showingMacSidebar = true
 
     public init(viewModel: AppViewModel) {
@@ -22,6 +31,7 @@ public struct ContentView: View {
         self._quickLook = ObservedObject(wrappedValue: viewModel.quickLook)
         self._transferQueue = ObservedObject(wrappedValue: viewModel.transferQueue)
         self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
+        self._textBridgeStore = ObservedObject(wrappedValue: viewModel.wifiManager.textBridgeStore)
     }
 
     private var palette: DroidBridgePalette {
@@ -64,11 +74,9 @@ public struct ContentView: View {
         VStack(spacing: 0) {
             TopActionHeader(
                 viewModel: viewModel,
+                activeTab: $activeTab,
                 showingSidebar: $showingMacSidebar,
-                onOpenTransfers: { showingTransfersSheet = true },
                 onOpenWiFiPairing: { showingWiFiPairingSheet = true },
-                onOpenSharedFolders: { showingSharedFoldersSheet = true },
-                onOpenTextBridge: { showingTextBridgeSheet = true },
                 onOpenSettings: { showingSettingsSheet = true }
             )
 
@@ -76,12 +84,35 @@ public struct ContentView: View {
                 .fill(palette.border)
                 .frame(height: 1)
 
-            HSplitView {
-                LocalMacPane(viewModel: viewModel, showingSidebar: showingMacSidebar)
-                    .frame(minWidth: showingMacSidebar ? 490 : 350, maxWidth: .infinity, maxHeight: .infinity)
-                RemoteAndroidPane(viewModel: viewModel)
-                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            Group {
+                switch activeTab {
+                case .files:
+                    HSplitView {
+                        LocalMacPane(viewModel: viewModel, showingSidebar: showingMacSidebar)
+                            .frame(minWidth: showingMacSidebar ? 490 : 350, maxWidth: .infinity, maxHeight: .infinity)
+                        RemoteAndroidPane(viewModel: viewModel)
+                            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                case .sharedFolders:
+                    SharedFoldersSheet(
+                        viewModel: viewModel,
+                        wifiManager: wifiManager,
+                        embedded: true,
+                        onOpenedPhoneFolder: { activeTab = .files }
+                    )
+                case .textBridge:
+                    TextBridgeSheet(
+                        viewModel: viewModel,
+                        wifiManager: wifiManager,
+                        store: textBridgeStore,
+                        embedded: true,
+                        preferredPairId: notificationPairId
+                    )
+                case .transfers:
+                    TransfersPanelSheet(viewModel: viewModel, embedded: true)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.background)
 
             if shouldShowPreviewBar {
@@ -97,7 +128,7 @@ public struct ContentView: View {
                     .frame(height: 1)
                 TransferFooterBar(
                     viewModel: viewModel,
-                    onOpenTransfers: { showingTransfersSheet = true }
+                    onOpenTransfers: { activeTab = .transfers }
                 )
             }
         }
@@ -117,10 +148,14 @@ public struct ContentView: View {
                     viewModel.previewFocusedSelection()
                 },
                 onReturnPressed: {
-                    guard viewModel.activeFileDialog == nil, viewModel.pendingConflictPrompt == nil, !quickLook.isPanelVisible else { return }
+                    guard viewModel.activeFileDialog == nil, viewModel.pendingConflictPrompt == nil, !quickLook.isPanelVisible, activeTab == .files else { return }
                     viewModel.promptRenameSelected()
                 }
             )
+            wifiManager.onOpenTextBridgeFromNotification = { pairId, _ in
+                notificationPairId = pairId
+                activeTab = .textBridge
+            }
         }
         .onChange(of: viewModel.appearancePreference) { _, _ in
             viewModel.applyAppearanceToWindows()
@@ -130,23 +165,8 @@ public struct ContentView: View {
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
-        .sheet(isPresented: $showingTransfersSheet) {
-            TransfersPanelSheet(viewModel: viewModel)
-                .environment(\.dbPalette, palette)
-                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
-        }
         .sheet(isPresented: $showingWiFiPairingSheet) {
             WiFiPairingSheet(wifiManager: wifiManager)
-                .environment(\.dbPalette, palette)
-                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
-        }
-        .sheet(isPresented: $showingSharedFoldersSheet) {
-            SharedFoldersSheet(viewModel: viewModel, wifiManager: wifiManager)
-                .environment(\.dbPalette, palette)
-                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
-        }
-        .sheet(isPresented: $showingTextBridgeSheet) {
-            TextBridgeSheet(viewModel: viewModel, wifiManager: wifiManager, store: wifiManager.textBridgeStore)
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
@@ -301,31 +321,27 @@ private struct TopActionHeader: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject private var transferQueue: TransferQueueCoordinator
     @ObservedObject private var wifiManager: WiFiManager
+    @ObservedObject private var textBridgeStore: TextBridgeStore
+    @Binding var activeTab: DroidBridgeWorkspaceTab
     @Binding var showingSidebar: Bool
-    let onOpenTransfers: () -> Void
     let onOpenWiFiPairing: () -> Void
-    let onOpenSharedFolders: () -> Void
-    let onOpenTextBridge: () -> Void
     let onOpenSettings: () -> Void
     @Environment(\.dbPalette) private var palette
 
     init(
         viewModel: AppViewModel,
+        activeTab: Binding<DroidBridgeWorkspaceTab>,
         showingSidebar: Binding<Bool>,
-        onOpenTransfers: @escaping () -> Void,
         onOpenWiFiPairing: @escaping () -> Void,
-        onOpenSharedFolders: @escaping () -> Void,
-        onOpenTextBridge: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
     ) {
         self.viewModel = viewModel
         self._transferQueue = ObservedObject(wrappedValue: viewModel.transferQueue)
         self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
+        self._textBridgeStore = ObservedObject(wrappedValue: viewModel.wifiManager.textBridgeStore)
+        self._activeTab = activeTab
         self._showingSidebar = showingSidebar
-        self.onOpenTransfers = onOpenTransfers
         self.onOpenWiFiPairing = onOpenWiFiPairing
-        self.onOpenSharedFolders = onOpenSharedFolders
-        self.onOpenTextBridge = onOpenTextBridge
         self.onOpenSettings = onOpenSettings
     }
 
@@ -393,14 +409,56 @@ private struct TopActionHeader: View {
                 wifiConnected: selectedPeerConnected
             )
 
-            Spacer(minLength: DroidBridgeSpacing.md)
+            Spacer(minLength: DroidBridgeSpacing.sm)
+
+            HStack(spacing: 4) {
+                let targetPair = viewModel.activeWiFiTargetPairID
+                let sharedCount = targetPair.map {
+                    wifiManager.macGrants(for: $0).count + wifiManager.androidGrants(for: $0).count
+                } ?? 0
+                ForEach(DroidBridgeWorkspaceTab.allCases) { tab in
+                    let isSelected = activeTab == tab
+                    let badgeCount: Int = switch tab {
+                    case .files: 0
+                    case .sharedFolders: sharedCount
+                    case .textBridge: textBridgeStore.unreadCount
+                    case .transfers: activeQueueCount
+                    }
+                    Button {
+                        activeTab = tab
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: tabSymbol(tab))
+                                .font(.caption)
+                            Text(badgeCount > 0 ? "\(tab.rawValue) (\(badgeCount))" : tab.rawValue)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                                .fill(isSelected ? palette.selectedSurface : Color.clear)
+                        )
+                        .foregroundStyle(isSelected ? palette.primaryAccent : palette.primaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(2)
+            .background(
+                RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
+                    .fill(palette.surface)
+            )
+
+            Spacer(minLength: DroidBridgeSpacing.sm)
 
             HStack(spacing: DroidBridgeSpacing.xs) {
                 Button(action: onOpenWiFiPairing) {
                     HStack(spacing: 4) {
                         Image(systemName: wifiManager.isEnabled ? "wifi" : "wifi.slash")
                             .foregroundStyle(wifiManager.trustedDevices.isEmpty ? palette.primaryText : palette.success)
-                        Text(wifiManager.trustedDevices.isEmpty ? "Wi-Fi Pair" : "Wi-Fi (\(wifiManager.trustedDevices.count))")
+                        Text(wifiManager.trustedDevices.isEmpty ? "Pair" : "Pair (\(wifiManager.trustedDevices.count))")
                             .lineLimit(1)
                     }
                 }
@@ -409,100 +467,58 @@ private struct TopActionHeader: View {
                 .help("Pair or manage trusted Android devices over Wi-Fi")
                 .accessibilityLabel("Wi-Fi Pairing")
 
-                if wifiManager.isEnabled {
-                    let targetPair = viewModel.activeWiFiTargetPairID
-                    let sharedCount = targetPair.map {
-                        wifiManager.macGrants(for: $0).count + wifiManager.androidGrants(for: $0).count
-                    } ?? 0
-                    Button(action: onOpenSharedFolders) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder.badge.person.crop")
-                                .foregroundStyle(sharedCount > 0 ? palette.primaryAccent : palette.primaryText)
-                            Text(sharedCount > 0 ? "Shared Folders (\(sharedCount))" : "Shared Folders")
-                                .lineLimit(1)
+                if activeTab == .files {
+                    let uploadIsPrimary = viewModel.canUpload && (viewModel.focusedPane == .mac || !viewModel.canDownload)
+                    let downloadIsPrimary = viewModel.canDownload && (viewModel.focusedPane == .android || !viewModel.canUpload)
+
+                    Group {
+                        if uploadIsPrimary {
+                            Button {
+                                Task { await viewModel.uploadSelectedLocalItems() }
+                            } label: {
+                                Label(sendTitle, systemImage: "arrow.right")
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(DroidBridgePrimaryButtonStyle())
+                        } else {
+                            Button {
+                                Task { await viewModel.uploadSelectedLocalItems() }
+                            } label: {
+                                Label(sendTitle, systemImage: "arrow.right")
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(DroidBridgeSecondaryButtonStyle())
                         }
                     }
-                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
                     .fixedSize(horizontal: true, vertical: false)
-                    .help("Manage Mac and Android shared folders for wireless browsing")
-                    .accessibilityLabel("Shared Folders")
+                    .disabled(!viewModel.canUpload)
+                    .help("Copy selected Mac files or folders to your phone")
+                    .accessibilityLabel(sendTitle)
 
-                    Button(action: onOpenTextBridge) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "text.bubble")
-                                .foregroundStyle(palette.primaryText)
-                            Text("Text Bridge")
-                                .lineLimit(1)
+                    Group {
+                        if downloadIsPrimary {
+                            Button {
+                                Task { await viewModel.downloadSelectedRemoteItems() }
+                            } label: {
+                                Label(receiveTitle, systemImage: "arrow.left")
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(DroidBridgePrimaryButtonStyle())
+                        } else {
+                            Button {
+                                Task { await viewModel.downloadSelectedRemoteItems() }
+                            } label: {
+                                Label(receiveTitle, systemImage: "arrow.left")
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(DroidBridgeSecondaryButtonStyle())
                         }
                     }
-                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
                     .fixedSize(horizontal: true, vertical: false)
-                    .help("Send and receive text snippets wirelessly")
-                    .accessibilityLabel("Text Bridge")
+                    .disabled(!viewModel.canDownload)
+                    .help("Copy selected phone files or folders to your Mac")
+                    .accessibilityLabel(receiveTitle)
                 }
-
-                Button(action: onOpenTransfers) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.arrow.down.circle")
-                        Text(activeQueueCount > 0 ? "Transfers (\(activeQueueCount))" : "Transfers")
-                            .lineLimit(1)
-                    }
-                }
-                .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                .fixedSize(horizontal: true, vertical: false)
-                .help("View transfer queue and history")
-                .accessibilityLabel("Transfers")
-
-                let uploadIsPrimary = viewModel.canUpload && (viewModel.focusedPane == .mac || !viewModel.canDownload)
-                let downloadIsPrimary = viewModel.canDownload && (viewModel.focusedPane == .android || !viewModel.canUpload)
-
-                Group {
-                    if uploadIsPrimary {
-                        Button {
-                            Task { await viewModel.uploadSelectedLocalItems() }
-                        } label: {
-                            Label(sendTitle, systemImage: "arrow.right")
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(DroidBridgePrimaryButtonStyle())
-                    } else {
-                        Button {
-                            Task { await viewModel.uploadSelectedLocalItems() }
-                        } label: {
-                            Label(sendTitle, systemImage: "arrow.right")
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(!viewModel.canUpload)
-                .help("Copy selected Mac files or folders to your phone")
-                .accessibilityLabel(sendTitle)
-
-                Group {
-                    if downloadIsPrimary {
-                        Button {
-                            Task { await viewModel.downloadSelectedRemoteItems() }
-                        } label: {
-                            Label(receiveTitle, systemImage: "arrow.left")
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(DroidBridgePrimaryButtonStyle())
-                    } else {
-                        Button {
-                            Task { await viewModel.downloadSelectedRemoteItems() }
-                        } label: {
-                            Label(receiveTitle, systemImage: "arrow.left")
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(!viewModel.canDownload)
-                .help("Copy selected phone files or folders to your Mac")
-                .accessibilityLabel(receiveTitle)
 
                 if viewModel.needsRecovery {
                     Button {
@@ -540,6 +556,15 @@ private struct TopActionHeader: View {
         .padding(.horizontal, DroidBridgeSpacing.md)
         .padding(.vertical, DroidBridgeSpacing.sm)
         .background(palette.navigationSurface)
+    }
+
+    private func tabSymbol(_ tab: DroidBridgeWorkspaceTab) -> String {
+        switch tab {
+        case .files: return "folder"
+        case .sharedFolders: return "folder.badge.person.crop"
+        case .textBridge: return "text.bubble"
+        case .transfers: return "arrow.up.arrow.down.circle"
+        }
     }
 }
 
@@ -1289,7 +1314,7 @@ private struct RemoteAndroidPane: View {
         let items = viewModel.displayedRemoteItems
         if case .wifi = viewModel.selectedTransport, !viewModel.isWiFiBrowsingActive {
             wifiTargetPaneView(pairId: viewModel.resolvedWiFiTargetPairID)
-        } else if viewModel.needsRecovery {
+        } else if !viewModel.isUsingWiFiTransport && viewModel.needsRecovery {
             PaneNoticeView(
                 icon: "arrow.triangle.2.circlepath",
                 tone: .warning,
@@ -1298,7 +1323,7 @@ private struct RemoteAndroidPane: View {
                 actionTitle: "Recover Connection",
                 action: { Task { await viewModel.recoverSession() } }
             )
-        } else if case .disconnected = viewModel.connectionStatus {
+        } else if !viewModel.isUsingWiFiTransport, case .disconnected = viewModel.connectionStatus {
             PaneNoticeView(
                 icon: "cable.connector.slash",
                 tone: .neutral,
@@ -1307,7 +1332,7 @@ private struct RemoteAndroidPane: View {
                 actionTitle: "Check Again",
                 action: { Task { await viewModel.connectToDeviceIfAvailable() } }
             )
-        } else if case .lockedOrStorageUnavailable(let msg) = viewModel.connectionStatus {
+        } else if !viewModel.isUsingWiFiTransport, case .lockedOrStorageUnavailable(let msg) = viewModel.connectionStatus {
             PaneNoticeView(
                 icon: "lock.iphone",
                 tone: .warning,
@@ -1316,7 +1341,7 @@ private struct RemoteAndroidPane: View {
                 actionTitle: "Try Again",
                 action: { Task { await viewModel.connectToDeviceIfAvailable() } }
             )
-        } else if case .error(let msg) = viewModel.connectionStatus {
+        } else if !viewModel.isUsingWiFiTransport, case .error(let msg) = viewModel.connectionStatus {
             PaneNoticeView(
                 icon: "exclamationmark.triangle",
                 tone: .error,

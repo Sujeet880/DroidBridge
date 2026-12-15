@@ -70,6 +70,15 @@ public final class TextBridgeStore: ObservableObject {
 
     @Published public private(set) var messages: [TextBridgeMessage] = []
     @Published public var lastErrorMessage: String?
+    @Published public private(set) var unreadCount: Int = 0
+    @Published public var isWorkspaceVisible: Bool = false {
+        didSet {
+            if isWorkspaceVisible {
+                unreadCount = 0
+            }
+        }
+    }
+    @Published public var highlightedMessageID: UUID?
 
     public init() {}
 
@@ -136,9 +145,10 @@ public final class TextBridgeStore: ObservableObject {
         }
     }
 
-    public func recordIncomingMessage(id: UUID = UUID(), pairId: UUID, senderName: String, text: String, timestamp: Date = Date()) {
-        guard case .success(let validText) = Self.validateOutgoingText(text) else { return }
-        guard !messages.contains(where: { $0.id == id && $0.pairId == pairId }) else { return }
+    @discardableResult
+    public func recordIncomingMessage(id: UUID = UUID(), pairId: UUID, senderName: String, text: String, timestamp: Date = Date()) -> Bool {
+        guard case .success(let validText) = Self.validateOutgoingText(text) else { return false }
+        guard !messages.contains(where: { $0.id == id && $0.pairId == pairId }) else { return false }
         let msg = TextBridgeMessage(
             id: id,
             pairId: pairId,
@@ -149,19 +159,29 @@ public final class TextBridgeStore: ObservableObject {
             deliveryState: .delivered
         )
         appendBounded(msg)
+        if !isWorkspaceVisible {
+            unreadCount += 1
+        }
+        return true
     }
 
     public func deleteMessage(id: UUID) {
         messages.removeAll { $0.id == id }
+        if highlightedMessageID == id {
+            highlightedMessageID = nil
+        }
     }
 
     public func clearMessages(for pairId: UUID) {
         messages.removeAll { $0.pairId == pairId }
+        unreadCount = 0
     }
 
     public func clearAll() {
         messages.removeAll()
         lastErrorMessage = nil
+        unreadCount = 0
+        highlightedMessageID = nil
     }
 
     private func appendBounded(_ message: TextBridgeMessage) {

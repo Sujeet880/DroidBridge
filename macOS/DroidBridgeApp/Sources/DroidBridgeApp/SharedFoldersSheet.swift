@@ -5,11 +5,25 @@ import SwiftUI
 struct SharedFoldersSheet: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var wifiManager: WiFiManager
+    let embedded: Bool
+    let onOpenedPhoneFolder: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dbPalette) private var palette
 
     @State private var selectedPairId: UUID?
     @State private var sharingError: String?
+
+    init(
+        viewModel: AppViewModel,
+        wifiManager: WiFiManager,
+        embedded: Bool = false,
+        onOpenedPhoneFolder: (() -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.wifiManager = wifiManager
+        self.embedded = embedded
+        self.onOpenedPhoneFolder = onOpenedPhoneFolder
+    }
 
     private var activeDevice: TrustedDeviceSummary? {
         if let selectedPairId,
@@ -70,7 +84,13 @@ struct SharedFoldersSheet: View {
             }
         }
         .padding(DroidBridgeSpacing.lg)
-        .frame(width: 560, height: 520)
+        .frame(
+            minWidth: embedded ? nil : 560,
+            maxWidth: .infinity,
+            minHeight: embedded ? nil : 520,
+            maxHeight: .infinity,
+            alignment: .topLeading
+        )
         .background(palette.background)
         .onAppear {
             selectedPairId = viewModel.activeWiFiTargetPairID ?? wifiManager.preferredReachablePeer()?.pairId ?? wifiManager.trustedDevices.first?.pairId
@@ -96,9 +116,11 @@ struct SharedFoldersSheet: View {
                 }
             }
             Spacer()
-            Button("Done") { dismiss() }
-                .buttonStyle(DroidBridgeSecondaryButtonStyle())
-                .keyboardShortcut(.cancelAction)
+            if !embedded {
+                Button("Done") { dismiss() }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+            }
         }
     }
 
@@ -247,7 +269,11 @@ struct SharedFoldersSheet: View {
                             Button("Open") {
                                 Task {
                                     await viewModel.openWiFiRemoteGrant(grantId: grant.grantId, pairId: device.pairId)
-                                    dismiss()
+                                    if embedded {
+                                        onOpenedPhoneFolder?()
+                                    } else {
+                                        dismiss()
+                                    }
                                 }
                             }
                             .buttonStyle(DroidBridgeSecondaryButtonStyle())

@@ -2162,5 +2162,13 @@ struct TextBridgeLocalStoreTests {
 
         store.clearMessages(for: pairB)
         #expect(store.messages(for: pairB).isEmpty)
+
+        store.isWorkspaceVisible = false
+        let newId = UUID()
+        #expect(store.recordIncomingMessage(id: newId, pairId: pairA, senderName: "Infinix", text: "Ping") == true)
+        #expect(store.recordIncomingMessage(id: newId, pairId: pairA, senderName: "Infinix", text: "Ping") == false)
+        #expect(store.unreadCount == 1)
+        store.isWorkspaceVisible = true
+        #expect(store.unreadCount == 0)
     }
 }

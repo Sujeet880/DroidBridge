@@ -10,8 +10,11 @@ public struct TransfersPanelSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dbPalette) private var palette
 
-    public init(viewModel: AppViewModel) {
+    private let embedded: Bool
+
+    public init(viewModel: AppViewModel, embedded: Bool = false) {
         self.viewModel = viewModel
+        self.embedded = embedded
         self._queue = ObservedObject(wrappedValue: viewModel.transferQueue)
         self._wifiManager = ObservedObject(wrappedValue: viewModel.wifiManager)
     }
@@ -54,11 +57,13 @@ public struct TransfersPanelSheet: View {
                     .buttonStyle(DroidBridgeSecondaryButtonStyle())
                 }
 
-                Button("Done") {
-                    dismiss()
+                if !embedded {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .buttonStyle(DroidBridgePrimaryButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 }
-                .buttonStyle(DroidBridgePrimaryButtonStyle())
-                .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, DroidBridgeSpacing.md)
             .padding(.vertical, DroidBridgeSpacing.sm)
