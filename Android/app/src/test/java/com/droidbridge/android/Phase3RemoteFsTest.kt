@@ -438,4 +438,23 @@ class Phase3RemoteFsTest {
         )
         assertTrue(readWriteWithFlag.toDto().allowDelete)
     }
+
+    @Test
+    fun folderGrantStore_persistsGrantsAcrossStoreReload() {
+        val tempFile = java.io.File.createTempFile("grants_reload", ".json")
+        tempFile.deleteOnExit()
+        val store1 = com.droidbridge.android.data.remotefs.AndroidFolderGrantStore(tempFile)
+        val added = store1.addGrantByUriString(
+            pairId = "pair-mac-air",
+            treeUriString = "content://com.android.externalstorage.documents/tree/primary%3ADCIM",
+            displayName = "DCIM",
+        )
+
+        val store2 = com.droidbridge.android.data.remotefs.AndroidFolderGrantStore(tempFile)
+        val reloaded = store2.grantsForPair("pair-mac-air")
+        assertEquals(1, reloaded.size)
+        assertEquals(added.grantId, reloaded.first().grantId)
+        assertEquals("DCIM", reloaded.first().name)
+        assertEquals("read_only", reloaded.first().access)
+    }
 }

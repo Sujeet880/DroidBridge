@@ -88,7 +88,7 @@ fun PhoneStorageAccessScreen(
     }
 
     val activeMac = pairedMacs.firstOrNull { it.id == selectedMacId }
-    val macGrants = remember(uiState.folderGrants, activeMac, uiState.pairedMacs) {
+    val macGrants = remember(uiState.folderGrants, activeMac, uiState.pairedMacs, uiState.pairIdsByMacId) {
         if (activeMac == null) {
             emptyList()
         } else {
@@ -230,6 +230,16 @@ fun PhoneStorageAccessScreen(
                             color = colors.secondaryText,
                         )
                     }
+                }
+            }
+
+            uiState.storageErrorMessage?.let { err ->
+                item {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error,
+                    )
                 }
             }
 

@@ -125,8 +125,10 @@ class WifiTransferCoordinator(
                     syncedRelayPeers.retainAll(activeKeys)
                     for (peer in peers) {
                         val key = peer.pairId.lowercase()
-                        if (syncedRelayPeers.add(key)) {
-                            remoteFsRelay.syncGrantsForPeer(peer)
+                        if (key !in syncedRelayPeers) {
+                            if (remoteFsRelay.syncGrantsForPeer(peer)) {
+                                syncedRelayPeers.add(key)
+                            }
                         }
                         remoteFsRelay.pollAndHandleOnce(peer, waitMs = 2_000L)
                     }

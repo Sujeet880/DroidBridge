@@ -377,6 +377,7 @@ data class SettingsUiState(
     val folderGrants: List<AndroidFolderGrant> = emptyList(),
     val pairedMacs: List<MacDevice> = emptyList(),
     val pairIdsByMacId: Map<String, String> = emptyMap(),
+    val storageErrorMessage: String? = null,
 )
 
 class SettingsViewModel(
@@ -388,23 +389,33 @@ class SettingsViewModel(
     private val androidRemoteFsRelay: AndroidRemoteFsRelay? = null,
 ) : ViewModel() {
 
+    private val _storageErrorMessage = MutableStateFlow<String?>(null)
+
+    private fun buildPairIdMap(devices: List<MacDevice>): Map<String, String> =
+        devices.mapNotNull { dev ->
+            wifiDeviceRepository?.trustedPeerFor(dev.id)?.pairId?.let { dev.id to it }
+        }.toMap()
+
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.localDeviceName,
         settingsRepository.themeMode,
         settingsRepository.safDestinationTreeUri,
         folderGrantStore.grants,
         deviceRepository.devices,
-    ) { name, theme, safUri, grants, devices ->
-        val pairMap = devices.mapNotNull { dev ->
-            wifiDeviceRepository?.trustedPeerFor(dev.id)?.pairId?.let { dev.id to it }
-        }.toMap()
+        _storageErrorMessage,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val devices = values[4] as List<MacDevice>
+        @Suppress("UNCHECKED_CAST")
+        val grants = values[3] as List<AndroidFolderGrant>
         SettingsUiState(
-            localDeviceName = name,
-            themeMode = theme,
-            safDestinationTreeUri = safUri,
+            localDeviceName = values[0] as String,
+            themeMode = values[1] as ThemeMode,
+            safDestinationTreeUri = values[2] as String?,
             folderGrants = grants,
             pairedMacs = devices,
-            pairIdsByMacId = pairMap,
+            pairIdsByMacId = buildPairIdMap(devices),
+            storageErrorMessage = values[5] as String?,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -415,6 +426,7 @@ class SettingsViewModel(
             safDestinationTreeUri = settingsRepository.safDestinationTreeUri.value,
             folderGrants = folderGrantStore.grants.value,
             pairedMacs = deviceRepository.devices.value,
+            pairIdsByMacId = buildPairIdMap(deviceRepository.devices.value),
         ),
     )
 
@@ -426,7 +438,11 @@ class SettingsViewModel(
         settingsRepository.updateSafDestinationTreeUri(uriString)
 
     fun addFolderGrant(macId: String, treeUri: Uri) {
-        val peer = wifiDeviceRepository?.trustedPeerFor(macId) ?: return
+        val peer = wifiDeviceRepository?.trustedPeerFor(macId) ?: run {
+            _storageErrorMessage.value = "Selected MacBook is not paired. Pair it first to share folders."
+            return
+        }
+        _storageErrorMessage.value = null
         folderGrantStore.addGrant(pairId = peer.pairId, treeUri = treeUri)
         wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
     }
