@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.LruCache
 import com.droidbridge.android.data.AuthenticatedPeerConnection
 import com.droidbridge.android.data.LocalTransferRepository
+import com.droidbridge.android.data.SharedStreamBudget
 import com.droidbridge.android.data.WifiDeviceRepository
 import com.droidbridge.android.model.TransferDirection
 import com.droidbridge.android.model.TransferStatus
@@ -48,6 +49,7 @@ class RemoteBrowseRepository(
     private val localTransferRepository: LocalTransferRepository,
     private val remoteFsApiClient: RemoteFsApiClient,
     private val stagingRoot: File,
+    private val sharedStreamBudget: SharedStreamBudget = SharedStreamBudget(),
 ) {
     private val appContext = context.applicationContext
     private val thumbnailCache = LruCache<String, ByteArray>(48)
@@ -342,7 +344,8 @@ class RemoteBrowseRepository(
             initialStatus = TransferStatus.IN_PROGRESS,
             initialSpeedLabel = "Downloading…",
         ) { sessionId ->
-            val downloadRes = remoteFsApiClient.downloadMacFile(
+            val downloadRes = sharedStreamBudget.withStreamPermit(peer.pairId) {
+                remoteFsApiClient.downloadMacFile(
                 host = peer.host,
                 port = peer.port,
                 expectedSpki = peer.spkiSha256,
@@ -363,6 +366,7 @@ class RemoteBrowseRepository(
                         localTransferRepository.updateTransferProgress(sessionId, prog.bytesTransferred, "Downloading…")
                     },
                 )
+            }
             }
             when (downloadRes) {
                 is W2ApiResult.Success -> {
@@ -417,7 +421,8 @@ class RemoteBrowseRepository(
                 totalBytes = prepared.sizeBytes,
                 speedLabel = "Uploading…",
             )
-            val uploadRes = remoteFsApiClient.uploadMacFile(
+            val uploadRes = sharedStreamBudget.withStreamPermit(peer.pairId) {
+                remoteFsApiClient.uploadMacFile(
                 host = peer.host,
                 port = peer.port,
                 expectedSpki = peer.spkiSha256,
@@ -440,6 +445,7 @@ class RemoteBrowseRepository(
                     localTransferRepository.updateTransferProgress(sessionId, sent, "Uploading…")
                 },
             )
+            }
             when (uploadRes) {
                 is W2ApiResult.Success -> localTransferRepository.completeTransfer(sessionId)
                 is W2ApiResult.HttpError -> throw IllegalStateException(uploadRes.message)

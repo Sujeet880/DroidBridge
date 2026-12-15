@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Phase 3 Security Hardening & Production Gate (`0.4.2`, `versionCode = 15` — **All Security Gates & Automated Fixtures Passing; Installed on Physical Phone**)
+- **Current Milestone:** Phase 3 Final Closure & Phase 4 Readiness (`0.4.3`, `versionCode = 16` — **Shared Stream Budget, Snapshot Cursor, & Phase 4 Lifecycle Readiness Verified; Installed on Physical Phone**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN` into `main`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -12,24 +12,26 @@
 - **Startup Hardening Checkpoint:** `11e4710` (`0.3.2`, `versionCode = 12`)
 - **Phase 3 R1–R3 Initial Checkpoint:** `4c6c255` (`0.4.0`, `versionCode = 13`)
 - **Phase 3 Complete Experience Checkpoint:** `c5fef95` (`0.4.1`, `versionCode = 14`)
+- **Phase 3 Security Hardening Checkpoint:** `b16d14f` (`0.4.2`, `versionCode = 15`)
 
-## Security & Engine Hardening (`0.4.2`)
+## Phase 3 Final Closure & Phase 4 Readiness (`0.4.3`)
 
-- **Production Remote Mutation Gate (`RemoteFsSecurityGate.kt`):** Enforced `REMOTE_MUTATIONS_ENABLED = false` across both engine (`AndroidRemoteFsRelay`, `RemoteBrowseRepository`) and UI (`BrowseMacScreen`, `SettingsScreen`) until PR #2 merges to `main` and physical R4 macOS interoperability is verified.
-- **Cursor Isolation, Revocation Cancellation, Concurrency & SAF Flags (`AndroidRemoteFsRelay.kt`, `AppContainer.kt`, `DroidBridgeViewModels.kt`):**
-  - Bound pagination cursors to `(pairId, grantId, path, query)` via SHA-256 scope tag + 5-minute TTL (`410 EXPIRED` on mismatch/expiry).
-  - Added active relay job cancellation (`cancelOperationsForGrant`, `cancelOperationsForPair`) on immediate grant/pairing revocation.
-  - Enforced per-pair `Semaphore(2)` stream concurrency budget on relay downloads/uploads and checked `DocumentsContract.Document.FLAG_SUPPORTS_RENAME` / `FLAG_SUPPORTS_DELETE` SAF provider flags.
-- **Shared Fixtures Verification (`Phase3RemoteFsTest.kt`):** Executed `Shared/REMOTE_V1_1_FIXTURES.json` vectors directly in automated unit tests alongside `RemoteFsSecurityGate` tests.
+- **Shared Stream Concurrency Budget (`SharedStreamBudget.kt`, `WifiTransferCoordinator.kt`, `AndroidRemoteFsRelay.kt`, `RemoteBrowseRepository.kt`, `AppContainer.kt`):** Enforced a single shared concurrency budget (`maxPerPair = 2`, `maxDeviceWide = 2`) across both W2 batch transfers and Phase 3 remote filesystem streams (`download`/`upload`), verified with `sharedStreamBudget_enforcesSharedLimitAcrossW2AndRemoteFs`.
+- **Directory Snapshot Cursor Binding (`AndroidRemoteFsRelay.kt`):** Bound pagination cursors to `(pairId, grantId, path, query)` plus a SHA-256 directory snapshot digest (`size`, `name`, `sizeBytes`, `modifiedAtEpochMs`) so mid-pagination directory changes cleanly return `410 EXPIRED`.
+- **Phase 4 Readiness (`ReceivingLifecycleReadiness.kt`):** Prepared Android-only notification channel (`droidbridge_transfers`), Android 13+ `POST_NOTIFICATIONS` check, battery-optimization exemption status, and API 29+ foreground-service data-sync capability check without registering an active service or inventing Phase 4 shared contracts.
+- **Production Mutation Gate:** `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` remains enforced in both engine and UI until PR #2 merges to `main` and physical R4 macOS interoperability passes.
 
-## Automated & Physical Verification (`0.4.2`)
+## Automated & Physical Verification (`0.4.3`)
 
-- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`46` unit tests run, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`47` unit tests run, `0` failed, `0` skipped; `0` lint errors).
 - `./gradlew connectedDebugAndroidTest` (API 37 `Medium_Phone_API_37.0` / `emulator-5554`): **PASSED** (`17` instrumentation tests run, `0` failed, `0` skipped).
 - **Physical Phone (`Infinix X6871`, `1206931477134931`):**
-  - `0.4.2` (`versionCode = 15`) installed in place (`adb install -r` -> `Success`), preserving app data, paired MacBook, SAF permissions, and transfer history.
-  - Cold-start (`am start -S -W`): `1517 ms` (initial post-install) / `1168 ms` (steady cold launch).
-- **Exported APK:** `~/Desktop/DroidBridge-Phase3-Test-v0.4.2.apk` (`41M`, SHA-256 `c8dd7d0582c589de3b5f7ef1237f3a2d7bc7f2ef2c17d5ea575bd8a8a3956c8a`, `minSdkVersion = 26`, `targetSdkVersion = 36`, debug-signed).
+  - `0.4.3` (`versionCode = 16`) installed in place (`adb install -r` -> `Success`), preserving app data, paired MacBook, SAF permissions, and transfer history.
+  - Cold-start (`am start -S -W`): `1741 ms` (initial post-install) / `1159 ms` (steady cold launch).
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.3.apk` (`41M`, SHA-256 `e3cccd283d6ebfba08487f23d3edd50bbaa9e0220598d30959091b4041ea5e2e`)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.2.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 - **User-Confirmed Physical Baseline (`0.3.0`–`0.3.2`):** W1 pairing/reconnect, bidirectional W2 transfers, macOS drag-and-drop, and Gallery Share Menu.
 
 ## Remaining Blockers

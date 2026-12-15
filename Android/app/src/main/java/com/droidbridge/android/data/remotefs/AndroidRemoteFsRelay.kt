@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.util.Size
 import com.droidbridge.android.data.AuthenticatedPeerConnection
+import com.droidbridge.android.data.SharedStreamBudget
 import com.droidbridge.android.network.api.RemoteFsApiClient
 import com.droidbridge.android.network.api.W2ApiResult
 import com.droidbridge.android.network.protocol.AndroidRemoteCommandDto
@@ -52,12 +53,12 @@ class AndroidRemoteFsRelay(
     private val grantStore: AndroidFolderGrantStore,
     private val remoteFsApiClient: RemoteFsApiClient,
     private val stagingDir: File,
+    private val sharedStreamBudget: SharedStreamBudget = SharedStreamBudget(),
 ) {
     private val contentResolver: ContentResolver = context.applicationContext.contentResolver
     private val handledDedupeKeys = LinkedHashMap<String, AndroidRemoteCommandResponseDto>(256, 0.75f, true)
     private val dedupeLock = Any()
     private val activeRelayJobs = ConcurrentHashMap<String, MutableSet<Job>>()
-    private val pairStreamSemaphores = ConcurrentHashMap<String, Semaphore>()
 
     suspend fun syncGrantsForPeer(peer: AuthenticatedPeerConnection): Boolean {
         if (!peer.supportsRemoteFs) return false
@@ -153,14 +154,14 @@ class AndroidRemoteFsRelay(
             "list" -> handleList(peer, cmd, grant, path)
             "stat" -> handleStat(peer, cmd, grant, path)
             "thumbnail" -> handleThumbnail(peer, cmd, grant, path)
-            "download" -> pairStreamSemaphores.computeIfAbsent(peer.pairId.lowercase()) { Semaphore(2) }
-                .withPermit { handleDownload(peer, cmd, grant, path) }
+            "download" -> sharedStreamBudget.withStreamPermit(peer.pairId) { handleDownload(peer, cmd, grant, path) }
             "upload" -> {
                 if (!RemoteFsSecurityGate.isRemoteMutationsEnabled()) {
                     postError(peer, cmd.requestId, "DENIED", "Remote mutations are disabled until Phase 3 acceptance")
                 } else {
-                    pairStreamSemaphores.computeIfAbsent(peer.pairId.lowercase()) { Semaphore(2) }
-                        .withPermit { handleUpload(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey) }
+                    sharedStreamBudget.withStreamPermit(peer.pairId) {
+                        handleUpload(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+                    }
                 }
             }
             "mkdir" -> {
@@ -220,7 +221,7 @@ class AndroidRemoteFsRelay(
                 }
             }
             .sortedWith(compareBy<SafDocNode>({ !it.isDirectory }, { it.name.lowercase() }))
-        val scopeTag = cursorScopeTag(peer.pairId, grant.grantId, path, queryFilter)
+        val scopeTag = cursorScopeTag(peer.pairId, grant.grantId, path, queryFilter, allChildren)
         val offset = parseCursorOffset(cmd.cursor, scopeTag)
         if (cmd.cursor != null && offset == null) {
             postError(peer, cmd.requestId, "EXPIRED", "Listing cursor expired or out of scope")
@@ -688,10 +689,14 @@ class AndroidRemoteFsRelay(
         grantId: String,
         path: List<String>,
         query: String?,
+        children: List<SafDocNode>,
     ): String {
-        val raw = "${pairId.lowercase()}|${grantId.lowercase()}|${path.joinToString("/")}|${query.orEmpty()}"
-        return MessageDigest.getInstance("SHA-256")
-            .digest(raw.toByteArray(Charsets.UTF_8))
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("${pairId.lowercase()}|${grantId.lowercase()}|${path.joinToString("/")}|${query.orEmpty()}|${children.size}".toByteArray(Charsets.UTF_8))
+        children.forEach { node ->
+            digest.update("|${node.name}:${node.sizeBytes}:${node.modifiedAtEpochMs}".toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest()
             .take(8)
             .joinToString("") { "%02x".format(it) }
     }

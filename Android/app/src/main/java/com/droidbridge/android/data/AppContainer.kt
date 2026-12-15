@@ -66,6 +66,7 @@ class AppContainer(context: Context) {
     )
 
     val localTransferRepository = LocalTransferRepository(transferHistoryStore)
+    val sharedStreamBudget = SharedStreamBudget()
 
     val remoteFsApiClient = RemoteFsApiClient(apiClient)
     val androidRemoteFsRelay = AndroidRemoteFsRelay(
@@ -73,6 +74,7 @@ class AppContainer(context: Context) {
         grantStore = androidFolderGrantStore,
         remoteFsApiClient = remoteFsApiClient,
         stagingDir = File(appContext.cacheDir, "w2_transfer_staging/relay"),
+        sharedStreamBudget = sharedStreamBudget,
     ).also { relayRef = it }
 
     val wifiTransferCoordinator = WifiTransferCoordinator(
@@ -82,6 +84,7 @@ class AppContainer(context: Context) {
         apiClient = apiClient,
         diagnosticLog = w1DiagnosticLog,
         remoteFsRelay = androidRemoteFsRelay,
+        sharedStreamBudget = sharedStreamBudget,
     )
 
     val remoteBrowseRepository = RemoteBrowseRepository(
@@ -90,6 +93,7 @@ class AppContainer(context: Context) {
         localTransferRepository = localTransferRepository,
         remoteFsApiClient = remoteFsApiClient,
         stagingRoot = File(appContext.cacheDir, "w2_transfer_staging"),
+        sharedStreamBudget = sharedStreamBudget,
     )
 
     val deviceRepository: DeviceRepository = wifiDeviceRepository

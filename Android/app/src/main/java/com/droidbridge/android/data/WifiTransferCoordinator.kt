@@ -74,6 +74,7 @@ class WifiTransferCoordinator(
     private val apiClient: DroidBridgeApiClient,
     private val diagnosticLog: W1DiagnosticLog = W1DiagnosticLog(),
     private val remoteFsRelay: AndroidRemoteFsRelay? = null,
+    private val sharedStreamBudget: SharedStreamBudget = SharedStreamBudget(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private val appContext = context.applicationContext
@@ -304,7 +305,8 @@ class WifiTransferCoordinator(
 
         try {
             for (file in files) {
-                val downloadResult = apiClient.downloadFile(
+                val downloadResult = sharedStreamBudget.withStreamPermit(peer.pairId) {
+                    apiClient.downloadFile(
                     host = peer.host,
                     port = peer.port,
                     expectedSpki = peer.spkiSha256,
@@ -330,6 +332,7 @@ class WifiTransferCoordinator(
                             )
                         }
                     }
+                }
                 }
 
                 handleControlError(peer.macId, downloadResult)
@@ -508,7 +511,8 @@ class WifiTransferCoordinator(
                 localFilePreparer.streamPreparedFile(file) { _, _ ->
                     // streamPreparedFile validates source accessibility; openStream lambda opens fresh per request
                 }
-                uploadResult = apiClient.uploadFile(
+                uploadResult = sharedStreamBudget.withStreamPermit(peer.pairId) {
+                    apiClient.uploadFile(
                     host = peer.host,
                     port = peer.port,
                     expectedSpki = peer.spkiSha256,
@@ -541,6 +545,7 @@ class WifiTransferCoordinator(
                         }
                     },
                 )
+                }
 
                 handleControlError(peer.macId, uploadResult)
                 val verifiedDto = (uploadResult as W2ApiResult.Success<com.droidbridge.android.network.protocol.FileVerifiedResponseDto>).data

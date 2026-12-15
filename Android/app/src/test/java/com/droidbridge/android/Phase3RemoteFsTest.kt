@@ -13,6 +13,7 @@ import com.droidbridge.android.network.protocol.RemoteFsJsonParser
 import com.droidbridge.android.network.protocol.RemoteGrantDto
 import com.droidbridge.android.network.protocol.RemotePathValidator
 import com.droidbridge.android.transfer.StreamingEngine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -350,5 +351,43 @@ class Phase3RemoteFsTest {
             com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.testOverride = null
         }
         assertFalse(com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled())
+    }
+
+    @Test
+    fun sharedStreamBudget_enforcesSharedLimitAcrossW2AndRemoteFs() = runBlocking {
+        val budget = com.droidbridge.android.data.SharedStreamBudget(maxPerPair = 2, maxDeviceWide = 2)
+        val gate1 = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate2 = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val thirdStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val job1 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            budget.withStreamPermit("pair-1") { gate1.await() }
+        }
+        val job2 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            budget.withStreamPermit("pair-2") { gate2.await() }
+        }
+        var attempts = 0
+        while (budget.currentActiveStreams() < 2 && attempts < 50) {
+            kotlinx.coroutines.delay(10)
+            attempts++
+        }
+        assertEquals(2, budget.currentActiveStreams())
+
+        val job3 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            budget.withStreamPermit("pair-1") {
+                thirdStarted.set(true)
+            }
+        }
+        kotlinx.coroutines.delay(40)
+        assertFalse(thirdStarted.get())
+
+        gate1.complete(Unit)
+        job1.join()
+        job3.join()
+        assertTrue(thirdStarted.get())
+
+        gate2.complete(Unit)
+        job2.join()
+        assertEquals(0, budget.currentActiveStreams())
     }
 }
