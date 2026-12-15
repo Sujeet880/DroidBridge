@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,19 +29,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -47,6 +55,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,10 +81,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droidbridge.android.data.UriFileMetadataReader
 import com.droidbridge.android.data.remotefs.RemoteBrowseRepository
+import com.droidbridge.android.data.remotefs.RemoteFsSecurityGate
 import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.network.protocol.RemoteEntryDto
 import com.droidbridge.android.network.protocol.RemoteGrantDto
 import com.droidbridge.android.ui.BrowseMacUiState
+import com.droidbridge.android.ui.BrowseSortBy
+import com.droidbridge.android.ui.BrowseViewMode
 import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
@@ -87,6 +100,7 @@ import java.util.Date
 fun BrowseMacScreen(
     uiState: BrowseMacUiState,
     onChangeDevice: () -> Unit,
+    onSwitchDevice: (String) -> Unit = {},
     onRefresh: () -> Unit,
     onOpenGrant: (RemoteGrantDto) -> Unit,
     onOpenDirectory: (String) -> Unit,
@@ -97,6 +111,12 @@ fun BrowseMacScreen(
     onUploadFile: (uri: android.net.Uri, displayName: String, sizeBytes: Long?) -> Unit,
     onCreateFolder: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit = {},
+    onSetViewMode: (BrowseViewMode) -> Unit = {},
+    onSetSortBy: (BrowseSortBy) -> Unit = {},
+    onToggleSelection: (String) -> Unit = {},
+    onSelectAllFiles: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
+    onDownloadSelected: () -> Unit = {},
     onRenameEntry: (RemoteEntryDto, String) -> Unit = { _, _ -> },
     onDeleteEntry: (RemoteEntryDto) -> Unit = {},
     onOpenPreview: (RemoteEntryDto) -> Unit = {},
@@ -112,6 +132,8 @@ fun BrowseMacScreen(
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<RemoteEntryDto?>(null) }
     var largePreviewTarget by remember { mutableStateOf<RemoteEntryDto?>(null) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -124,8 +146,13 @@ fun BrowseMacScreen(
         }
     }
 
-    BackHandler(enabled = uiState.selectedGrant != null) {
-        onNavigateUp()
+    BackHandler(enabled = selectionMode || uiState.selectedEntryNames.isNotEmpty() || uiState.selectedGrant != null) {
+        if (selectionMode || uiState.selectedEntryNames.isNotEmpty()) {
+            selectionMode = false
+            onClearSelection()
+        } else {
+            onNavigateUp()
+        }
     }
 
     LazyColumn(
@@ -158,6 +185,29 @@ fun BrowseMacScreen(
                 )
             }
             return@LazyColumn
+        }
+
+        if (uiState.connectedMacs.size > 1) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    uiState.connectedMacs.forEach { mac ->
+                        FilterChip(
+                            selected = mac.id == device.id,
+                            onClick = { onSwitchDevice(mac.id) },
+                            label = { Text(mac.name) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.selectedSurface,
+                                selectedLabelColor = colors.primaryAccent,
+                            ),
+                        )
+                    }
+                }
+            }
         }
 
         item {
@@ -205,8 +255,77 @@ fun BrowseMacScreen(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled() &&
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (uiState.selectedGrant != null) {
+                        IconButton(
+                            onClick = {
+                                val next = if (uiState.viewMode == BrowseViewMode.LIST) {
+                                    BrowseViewMode.GRID
+                                } else {
+                                    BrowseViewMode.LIST
+                                }
+                                onSetViewMode(next)
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.viewMode == BrowseViewMode.LIST) {
+                                    Icons.Outlined.GridView
+                                } else {
+                                    Icons.AutoMirrored.Outlined.ViewList
+                                },
+                                contentDescription = "Toggle View",
+                                tint = colors.primaryText,
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { sortMenuExpanded = true }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Sort,
+                                    contentDescription = "Sort",
+                                    tint = colors.primaryText,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Name${if (uiState.sortBy == BrowseSortBy.NAME) " ✓" else ""}") },
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onSetSortBy(BrowseSortBy.NAME)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Size${if (uiState.sortBy == BrowseSortBy.SIZE) " ✓" else ""}") },
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onSetSortBy(BrowseSortBy.SIZE)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Date${if (uiState.sortBy == BrowseSortBy.DATE) " ✓" else ""}") },
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onSetSortBy(BrowseSortBy.DATE)
+                                    },
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                selectionMode = !selectionMode
+                                if (!selectionMode) onClearSelection()
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SelectAll,
+                                contentDescription = "Select Files",
+                                tint = if (selectionMode) colors.primaryAccent else colors.primaryText,
+                            )
+                        }
+                    }
+                    if (RemoteFsSecurityGate.isRemoteMutationsEnabled() &&
                         uiState.selectedGrant?.access == "read_write"
                     ) {
                         IconButton(onClick = { showNewFolderDialog = true }) {
@@ -230,6 +349,54 @@ fun BrowseMacScreen(
                             contentDescription = "Refresh",
                             tint = colors.primaryText,
                         )
+                    }
+                }
+            }
+        }
+
+        if (uiState.selectedGrant != null && (selectionMode || uiState.selectedEntryNames.isNotEmpty())) {
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.selectedSurface,
+                    border = BorderStroke(1.dp, colors.primaryAccent.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "${uiState.selectedEntryNames.size} selected",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primaryText,
+                        )
+                        Row {
+                            TextButton(onClick = onSelectAllFiles) {
+                                Text("All", color = colors.primaryAccent)
+                            }
+                            if (uiState.selectedEntryNames.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        onDownloadSelected()
+                                        selectionMode = false
+                                    },
+                                ) {
+                                    Text("Download", color = colors.primaryAccent)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    selectionMode = false
+                                    onClearSelection()
+                                },
+                            ) {
+                                Text("Cancel", color = colors.secondaryText)
+                            }
+                        }
                     }
                 }
             }
@@ -387,20 +554,55 @@ fun BrowseMacScreen(
                         },
                     )
                 }
+            } else if (uiState.viewMode == BrowseViewMode.GRID) {
+                val rows = uiState.entries.chunked(2)
+                items(rows, key = { row -> row.joinToString("|") { "${it.kind}:${it.name}" } }) { rowEntries ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
+                    ) {
+                        rowEntries.forEach { entry ->
+                            val thumbKey = "${uiState.selectedGrant.grantId}|${(uiState.currentPath + entry.name).joinToString("/")}"
+                            RemoteEntryGridTile(
+                                entry = entry,
+                                thumbnailBytes = uiState.thumbnails[thumbKey],
+                                selectionMode = selectionMode,
+                                isSelected = entry.name in uiState.selectedEntryNames,
+                                onToggleSelect = { onToggleSelection(entry.name) },
+                                onOpenDir = { onOpenDirectory(entry.name) },
+                                onPreview = {
+                                    if (entry.sizeBytes > RemoteBrowseRepository.PREVIEW_CONFIRM_THRESHOLD_BYTES) {
+                                        largePreviewTarget = entry
+                                    } else {
+                                        onOpenPreview(entry)
+                                    }
+                                },
+                                onDownload = { onDownloadFile(entry) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (rowEntries.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
             } else {
                 items(
                     items = uiState.entries,
                     key = { "${it.kind}:${it.name}" },
                 ) { entry ->
                     val thumbKey = "${uiState.selectedGrant.grantId}|${(uiState.currentPath + entry.name).joinToString("/")}"
-                    val mutationsAllowed = com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled()
+                    val mutationsAllowed = RemoteFsSecurityGate.isRemoteMutationsEnabled()
                     val canRename = mutationsAllowed && entry.canWrite && uiState.selectedGrant.access == "read_write"
                     val canDelete = mutationsAllowed && entry.canDelete && uiState.selectedGrant.allowDelete
                     RemoteEntryRow(
                         entry = entry,
                         thumbnailBytes = uiState.thumbnails[thumbKey],
+                        selectionMode = selectionMode,
+                        isSelected = entry.name in uiState.selectedEntryNames,
                         canRename = canRename,
                         canDelete = canDelete,
+                        onToggleSelect = { onToggleSelection(entry.name) },
                         onOpenDir = { onOpenDirectory(entry.name) },
                         onPreview = {
                             if (entry.sizeBytes > RemoteBrowseRepository.PREVIEW_CONFIRM_THRESHOLD_BYTES) {
@@ -417,15 +619,15 @@ fun BrowseMacScreen(
                         onDelete = { deleteTarget = entry },
                     )
                 }
-                if (uiState.nextCursor != null) {
-                    item {
-                        SecondaryActionButton(
-                            label = if (uiState.isLoadingMore) "Loading…" else "Load More",
-                            onClick = onLoadMore,
-                            enabled = !uiState.isLoadingMore,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+            }
+            if (uiState.nextCursor != null) {
+                item {
+                    SecondaryActionButton(
+                        label = if (uiState.isLoadingMore) "Loading…" else "Load More",
+                        onClick = onLoadMore,
+                        enabled = !uiState.isLoadingMore,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -576,6 +778,113 @@ fun BrowseMacScreen(
 }
 
 @Composable
+private fun RemoteEntryGridTile(
+    entry: RemoteEntryDto,
+    thumbnailBytes: ByteArray?,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    onOpenDir: () -> Unit,
+    onPreview: () -> Unit,
+    onDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = DroidBridgeTheme.colors
+    val context = LocalContext.current
+    val isDir = entry.kind == "directory"
+    val bitmap = remember(thumbnailBytes) {
+        thumbnailBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+
+    Card(
+        modifier = modifier.clickable {
+            when {
+                isDir -> onOpenDir()
+                selectionMode -> onToggleSelect()
+                entry.canRead && entry.sizeBytes <= RemoteBrowseRepository.MAX_PREVIEW_BYTES -> onPreview()
+            }
+        },
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) colors.selectedSurface else colors.surface,
+        ),
+        border = BorderStroke(1.dp, if (isSelected) colors.primaryAccent else colors.border),
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(colors.elevatedSurface),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = remoteEntryIcon(entry),
+                        contentDescription = null,
+                        tint = if (isDir) colors.mutedGold else colors.secondaryText,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+                if (selectionMode && !isDir) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (isSelected) colors.primaryAccent else colors.secondaryText,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(20.dp),
+                    )
+                }
+            }
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.primaryText,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (isDir) "Folder" else Formatter.formatShortFileSize(context, entry.sizeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.secondaryText,
+                )
+                if (!isDir && entry.canRead && !selectionMode) {
+                    IconButton(onClick = onDownload, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = "Download ${entry.name}",
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun RemoteFilePreviewDialog(
     entry: RemoteEntryDto,
     file: File,
@@ -717,7 +1026,7 @@ private fun RemoteGrantCard(
                 Icon(
                     imageVector = Icons.Outlined.Folder,
                     contentDescription = null,
-                    tint = colors.primaryAccent,
+                    tint = colors.mutedGold,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -748,8 +1057,11 @@ private fun RemoteGrantCard(
 private fun RemoteEntryRow(
     entry: RemoteEntryDto,
     thumbnailBytes: ByteArray?,
+    selectionMode: Boolean,
+    isSelected: Boolean,
     canRename: Boolean,
     canDelete: Boolean,
+    onToggleSelect: () -> Unit,
     onOpenDir: () -> Unit,
     onPreview: () -> Unit,
     onDownload: () -> Unit,
@@ -776,18 +1088,18 @@ private fun RemoteEntryRow(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (isDir) {
-                    Modifier.clickable(onClick = onOpenDir)
-                } else if (entry.canRead && entry.sizeBytes <= RemoteBrowseRepository.MAX_PREVIEW_BYTES) {
-                    Modifier.clickable(onClick = onPreview)
-                } else {
-                    Modifier
-                },
-            ),
+            .clickable {
+                when {
+                    isDir -> onOpenDir()
+                    selectionMode -> onToggleSelect()
+                    entry.canRead && entry.sizeBytes <= RemoteBrowseRepository.MAX_PREVIEW_BYTES -> onPreview()
+                }
+            },
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, colors.border),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) colors.selectedSurface else colors.surface,
+        ),
+        border = BorderStroke(1.dp, if (isSelected) colors.primaryAccent else colors.border),
     ) {
         Row(
             modifier = Modifier
@@ -796,6 +1108,14 @@ private fun RemoteEntryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
         ) {
+            if (selectionMode && !isDir) {
+                Icon(
+                    imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (isSelected) colors.primaryAccent else colors.secondaryText,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -814,7 +1134,7 @@ private fun RemoteEntryRow(
                     Icon(
                         imageVector = remoteEntryIcon(entry),
                         contentDescription = null,
-                        tint = if (isDir) colors.primaryAccent else colors.secondaryText,
+                        tint = if (isDir) colors.mutedGold else colors.secondaryText,
                     )
                 }
             }
@@ -839,7 +1159,7 @@ private fun RemoteEntryRow(
                     )
                 }
             }
-            if (!isDir && entry.canRead) {
+            if (!isDir && entry.canRead && !selectionMode) {
                 IconButton(onClick = onDownload) {
                     Icon(
                         imageVector = Icons.Outlined.Download,
@@ -848,7 +1168,7 @@ private fun RemoteEntryRow(
                     )
                 }
             }
-            if (!isDir || canRename || canDelete) {
+            if ((!isDir || canRename || canDelete) && !selectionMode) {
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(

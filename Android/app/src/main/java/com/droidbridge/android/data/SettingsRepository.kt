@@ -35,6 +35,28 @@ class SettingsRepository(context: Context) {
     )
     val selectedMacId: StateFlow<String?> = _selectedMacId.asStateFlow()
 
+    private val _browseViewMode = MutableStateFlow(
+        prefs.getString(KEY_BROWSE_VIEW_MODE, "list") ?: "list",
+    )
+    val browseViewMode: StateFlow<String> = _browseViewMode.asStateFlow()
+
+    private val _browseSortBy = MutableStateFlow(
+        prefs.getString(KEY_BROWSE_SORT_BY, "name") ?: "name",
+    )
+    val browseSortBy: StateFlow<String> = _browseSortBy.asStateFlow()
+
+    fun updateBrowseViewMode(mode: String) {
+        val normalized = if (mode == "grid") "grid" else "list"
+        prefs.edit().putString(KEY_BROWSE_VIEW_MODE, normalized).apply()
+        _browseViewMode.value = normalized
+    }
+
+    fun updateBrowseSortBy(sortBy: String) {
+        val normalized = if (sortBy in setOf("name", "size", "date")) sortBy else "name"
+        prefs.edit().putString(KEY_BROWSE_SORT_BY, normalized).apply()
+        _browseSortBy.value = normalized
+    }
+
     fun updateSelectedMacId(macId: String?) {
         if (macId.isNullOrBlank()) {
             prefs.edit().remove(KEY_SELECTED_MAC_ID).apply()
@@ -75,5 +97,7 @@ class SettingsRepository(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_SAF_TREE_URI = "saf_destination_tree_uri"
         const val KEY_SELECTED_MAC_ID = "selected_mac_id"
+        const val KEY_BROWSE_VIEW_MODE = "browse_view_mode"
+        const val KEY_BROWSE_SORT_BY = "browse_sort_by"
     }
 }

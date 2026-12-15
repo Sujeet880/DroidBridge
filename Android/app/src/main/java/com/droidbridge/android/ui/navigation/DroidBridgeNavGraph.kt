@@ -59,6 +59,7 @@ import com.droidbridge.android.ui.screens.DevicesScreen
 import com.droidbridge.android.ui.screens.HistoryScreen
 import com.droidbridge.android.ui.screens.HomeScreen
 import com.droidbridge.android.ui.screens.IncomingTransferOfferCard
+import com.droidbridge.android.ui.screens.PhoneStorageAccessScreen
 import com.droidbridge.android.ui.screens.QrPairingScreen
 import com.droidbridge.android.ui.screens.SendFilesScreen
 import com.droidbridge.android.ui.screens.SettingsScreen
@@ -76,6 +77,7 @@ sealed class DroidBridgeRoute(
     data object QrPairing : DroidBridgeRoute("qr_pairing", "Pair Mac")
     data object SendFiles : DroidBridgeRoute("send_files", "Send Files")
     data object BrowseMac : DroidBridgeRoute("browse_mac", "Browse Mac")
+    data object PhoneStorageAccess : DroidBridgeRoute("phone_storage_access", "Phone Storage Access")
 }
 
 private val bottomDestinations = listOf(
@@ -94,7 +96,8 @@ fun DroidBridgeApp(container: AppContainer) {
     val currentDestination = navBackStackEntry?.destination
     val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route ||
         currentDestination?.route == DroidBridgeRoute.SendFiles.route ||
-        currentDestination?.route == DroidBridgeRoute.BrowseMac.route
+        currentDestination?.route == DroidBridgeRoute.BrowseMac.route ||
+        currentDestination?.route == DroidBridgeRoute.PhoneStorageAccess.route
     val colors = DroidBridgeTheme.colors
     val pendingOffers by container.wifiTransferCoordinator.pendingOffers.collectAsStateWithLifecycle()
     val offerError by container.wifiTransferCoordinator.offerErrorMessage.collectAsStateWithLifecycle()
@@ -236,6 +239,11 @@ fun DroidBridgeApp(container: AppContainer) {
                             launchSingleTop = true
                         }
                     },
+                    onSharePhoneStorage = {
+                        navController.navigate(DroidBridgeRoute.PhoneStorageAccess.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onSafFolderSelected = vm::onSafFolderSelected,
                     onAcceptOffer = vm::acceptOffer,
                     onRejectOffer = vm::rejectOffer,
@@ -290,6 +298,11 @@ fun DroidBridgeApp(container: AppContainer) {
                     onSelectDevice = vm::selectDevice,
                     onVerifyDevice = vm::verifyTrustedDevice,
                     onUnpairDevice = vm::unpairDevice,
+                    onOpenStorageAccess = {
+                        navController.navigate(DroidBridgeRoute.PhoneStorageAccess.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onDismissStatusMessage = vm::dismissStatusMessage,
                 )
             }
@@ -317,6 +330,7 @@ fun DroidBridgeApp(container: AppContainer) {
                 BrowseMacScreen(
                     uiState = uiState,
                     onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onSwitchDevice = vm::switchDevice,
                     onRefresh = vm::refreshCurrent,
                     onOpenGrant = vm::openGrant,
                     onOpenDirectory = vm::openDirectory,
@@ -327,11 +341,31 @@ fun DroidBridgeApp(container: AppContainer) {
                     onUploadFile = vm::uploadFile,
                     onCreateFolder = vm::createFolder,
                     onSearchQueryChange = vm::updateSearchQuery,
+                    onSetViewMode = vm::setViewMode,
+                    onSetSortBy = vm::setSortBy,
+                    onToggleSelection = vm::toggleSelection,
+                    onSelectAllFiles = vm::selectAllFiles,
+                    onClearSelection = vm::clearSelection,
+                    onDownloadSelected = vm::downloadSelected,
                     onRenameEntry = vm::renameEntry,
                     onDeleteEntry = vm::deleteEntry,
                     onOpenPreview = vm::openPreview,
                     onDismissPreview = vm::dismissPreview,
                     onClearStatusMessage = vm::clearStatusMessage,
+                )
+            }
+
+            composable(DroidBridgeRoute.PhoneStorageAccess.route) {
+                val vm: SettingsViewModel = viewModel(factory = factory)
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                PhoneStorageAccessScreen(
+                    uiState = uiState,
+                    onAddFolderGrant = vm::addFolderGrant,
+                    onToggleGrantAccess = vm::toggleGrantAccess,
+                    onToggleGrantAllowDelete = vm::toggleGrantAllowDelete,
+                    onRevokeFolderGrant = vm::revokeFolderGrant,
+                    onRevokeAllForMac = vm::revokeAllGrantsForMac,
+                    onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                 )
             }
 
@@ -345,10 +379,11 @@ fun DroidBridgeApp(container: AppContainer) {
                     onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                     onSafFolderSelected = { uri -> vm.updateSafDestinationTreeUri(uri.toString()) },
                     onClearSafFolder = { vm.updateSafDestinationTreeUri(null) },
-                    onAddFolderGrant = vm::addFolderGrant,
-                    onToggleGrantAccess = vm::toggleGrantAccess,
-                    onToggleGrantAllowDelete = vm::toggleGrantAllowDelete,
-                    onRevokeFolderGrant = vm::revokeFolderGrant,
+                    onOpenPhoneStorageAccess = {
+                        navController.navigate(DroidBridgeRoute.PhoneStorageAccess.route) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
         }

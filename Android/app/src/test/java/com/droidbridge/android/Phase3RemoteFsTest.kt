@@ -390,4 +390,52 @@ class Phase3RemoteFsTest {
         job2.join()
         assertEquals(0, budget.currentActiveStreams())
     }
+
+    @Test
+    fun folderGrantStore_revokeAllForPairIsolatesPeersAndPreservesReadOnlyDefault() {
+        val tempFile = java.io.File.createTempFile("grants_isolation", ".json")
+        tempFile.deleteOnExit()
+        val store = com.droidbridge.android.data.remotefs.AndroidFolderGrantStore(tempFile)
+        val grantA = store.addGrantByUriString(
+            pairId = "pair-mac-a",
+            treeUriString = "content://com.android.externalstorage.documents/tree/primary%3ADocuments",
+            displayName = "Documents",
+        )
+        val grantB = store.addGrantByUriString(
+            pairId = "pair-mac-b",
+            treeUriString = "content://com.android.externalstorage.documents/tree/primary%3ADownload",
+            displayName = "Download",
+        )
+        assertEquals(
+            com.droidbridge.android.data.remotefs.AndroidFolderGrant.ACCESS_READ_ONLY,
+            grantA.access,
+        )
+        assertFalse(grantA.allowDelete)
+
+        val revoked = store.revokeAllForPair("pair-mac-a")
+        assertEquals(1, revoked.size)
+        assertEquals(grantA.grantId, revoked.first().grantId)
+        assertTrue(store.grantsForPair("pair-mac-a").isEmpty())
+        assertEquals(listOf(grantB.grantId), store.grantsForPair("pair-mac-b").map { it.grantId })
+    }
+
+    @Test
+    fun folderGrant_toDtoCapsDeletePermissionWhenReadOnly() {
+        val readOnlyWithFlag = com.droidbridge.android.data.remotefs.AndroidFolderGrant(
+            grantId = "g1",
+            pairId = "pair-a",
+            treeUri = "content://tree/1",
+            name = "Docs",
+            access = com.droidbridge.android.data.remotefs.AndroidFolderGrant.ACCESS_READ_ONLY,
+            allowDelete = true,
+            createdAtEpochMs = 1L,
+        )
+        assertFalse(readOnlyWithFlag.toDto().allowDelete)
+
+        val readWriteWithFlag = readOnlyWithFlag.copy(
+            access = com.droidbridge.android.data.remotefs.AndroidFolderGrant.ACCESS_READ_WRITE,
+            allowDelete = true,
+        )
+        assertTrue(readWriteWithFlag.toDto().allowDelete)
+    }
 }

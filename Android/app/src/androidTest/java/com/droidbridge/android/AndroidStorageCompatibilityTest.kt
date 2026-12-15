@@ -51,4 +51,20 @@ class AndroidStorageCompatibilityTest {
         staging.deleteRecursively()
         Unit
     }
+
+    @Test
+    fun settingsRepository_persistsBrowseViewModeAndSortBy() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repo1 = com.droidbridge.android.data.SettingsRepository(context)
+        repo1.updateBrowseViewMode("grid")
+        repo1.updateBrowseSortBy("size")
+
+        val repo2 = com.droidbridge.android.data.SettingsRepository(context)
+        assertEquals("grid", repo2.browseViewMode.value)
+        assertEquals("size", repo2.browseSortBy.value)
+
+        // Restore defaults so shared prefs stay clean
+        repo2.updateBrowseViewMode("list")
+        repo2.updateBrowseSortBy("name")
+    }
 }

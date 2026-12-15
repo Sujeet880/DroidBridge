@@ -55,6 +55,7 @@ fun DevicesScreen(
     onSelectDevice: (String) -> Unit,
     onVerifyDevice: (String, String?, Int?) -> Unit,
     onUnpairDevice: (String) -> Unit,
+    onOpenStorageAccess: (String) -> Unit = {},
     onDismissStatusMessage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -239,6 +240,13 @@ fun DevicesScreen(
                                 onDismissRequest = { menuExpanded = false },
                                 containerColor = colors.elevatedSurface,
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Phone Storage Access", color = colors.primaryText) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onOpenStorageAccess(device.id)
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Enter Address", color = colors.primaryText) },
                                     onClick = {

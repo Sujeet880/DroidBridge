@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Global Incoming Transfer Dialog, Notifications, & Browse Mac Capability Fix (`0.4.6`, `versionCode = 19` — **Implemented & 48/48 Unit + 17/17 API 26/29/37 Instrumentation Tests Passing; Physical `adb install -r` Pending Phone Reconnection**)
+- **Current Milestone:** Production File Manager & Phone Storage Access UX (`0.4.7`, `versionCode = 20` — **Implemented & 50/50 Unit + 18/18 API 26/29/37 Instrumentation Tests Passing; Physical `adb install -r` Pending Phone Reconnection**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN` into `main`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -16,6 +16,30 @@
 - **Phase 3 Closure & Phase 4 Readiness Checkpoint:** `0864b63` (`0.4.3`, `versionCode = 16`)
 - **API 26–29 TLS Fix Checkpoint:** `c15e43e` (`0.4.4`, `versionCode = 17`)
 - **Scoped-IPv6 Pairing Fix Checkpoint:** `150f5bc` (`0.4.5`, `versionCode = 18`)
+- **Global Incoming UX & Capability Fix Checkpoint:** `47bb3d9` (`0.4.6`, `versionCode = 19`)
+
+## Production File Manager & Phone Storage Access (`0.4.7`)
+
+- **Browse Mac File Manager (`BrowseMacScreen.kt`, `BrowseMacViewModel.kt`, `SettingsRepository.kt`):** Added connected Mac device switcher chips, persisted List/Grid view toggle (`browseViewMode`), persisted `Name`/`Size`/`Date` sorting (`browseSortBy`), multi-selection mode with bulk `Download` bar, 2-column grid tiles (`RemoteEntryGridTile`), and `mutedGold` folder icons while preserving `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` and existing preview/search/pagination/thumbnail flows.
+- **Dedicated Phone Storage Access (`PhoneStorageAccessScreen.kt`, `DroidBridgeViewModels.kt`, `DroidBridgeNavGraph.kt`, `HomeScreen.kt`, `DevicesScreen.kt`, `SettingsScreen.kt`):** Replaced the inline Shared Folders subsection with a dedicated `Phone Storage Access` route reachable from `Home`, `Devices` overflow menu, and `Settings`. Supports per-Mac SAF folder management (`Add Folder`, `Guided Multi-Folder`, `Remove`, `Revoke All`), Android SAF restriction guidance, `read_only` default, and mutation-gated write/delete toggles.
+
+## Automated & Device Verification (`0.4.7`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`50` unit tests run, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`18` instrumentation tests run, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`18` instrumentation tests run, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`18` instrumentation tests run, `0` failed, `0` skipped).
+- **Emulator UI Verification (`emulator-5554`, `v0.4.7`):** Installed via `adb install -r` and verified `Home`, `Settings`, and `Phone Storage Access` layouts via screenshots.
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.7.apk` (`41M`, SHA-256 `a173278c756e516ede9f1f83e9863c3b8a8b390e390ac518d3cdf399128bb821`, `versionCode = 20`, `versionName = "0.4.7"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.6.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
+
+## Remaining Blockers
+
+- **Physical Phone Disconnected (`1206931477134931`):** `Infinix X6871` disconnected from ADB before `v0.4.7` export; `adb install -r` of `v0.4.7` and physical verification of Browse Mac, Phone Storage Access, global incoming dialog, and notifications await phone reconnection.
+- **PR #2 Merge & Phase 4:** `PR #2` (`f8e846b`) remains `OPEN` into `main`; Phase 4 specification is not yet published in `Docs/`.
 
 ## Global Incoming UX, Notifications, & Capability Fix (`0.4.6`)
 

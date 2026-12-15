@@ -376,6 +376,7 @@ data class SettingsUiState(
     val safDestinationTreeUri: String? = null,
     val folderGrants: List<AndroidFolderGrant> = emptyList(),
     val pairedMacs: List<MacDevice> = emptyList(),
+    val pairIdsByMacId: Map<String, String> = emptyMap(),
 )
 
 class SettingsViewModel(
@@ -394,12 +395,16 @@ class SettingsViewModel(
         folderGrantStore.grants,
         deviceRepository.devices,
     ) { name, theme, safUri, grants, devices ->
+        val pairMap = devices.mapNotNull { dev ->
+            wifiDeviceRepository?.trustedPeerFor(dev.id)?.pairId?.let { dev.id to it }
+        }.toMap()
         SettingsUiState(
             localDeviceName = name,
             themeMode = theme,
             safDestinationTreeUri = safUri,
             folderGrants = grants,
             pairedMacs = devices,
+            pairIdsByMacId = pairMap,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -448,6 +453,13 @@ class SettingsViewModel(
         androidRemoteFsRelay?.cancelOperationsForGrant(grantId)
         val removed = folderGrantStore.revokeGrant(grantId) ?: return
         wifiTransferCoordinator?.syncRemoteGrantsNow(removed.pairId)
+    }
+
+    fun revokeAllGrantsForMac(macId: String) {
+        val peer = wifiDeviceRepository?.trustedPeerFor(macId) ?: return
+        androidRemoteFsRelay?.cancelOperationsForPair(peer.pairId)
+        folderGrantStore.revokeAllForPair(peer.pairId)
+        wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
     }
 }
 

@@ -51,25 +51,12 @@ fun SettingsScreen(
     onOpenDevices: () -> Unit,
     onSafFolderSelected: (Uri) -> Unit = {},
     onClearSafFolder: () -> Unit = {},
-    onAddFolderGrant: (macId: String, Uri) -> Unit = { _, _ -> },
-    onToggleGrantAccess: (grantId: String) -> Unit = {},
-    onToggleGrantAllowDelete: (grantId: String) -> Unit = {},
-    onRevokeFolderGrant: (grantId: String) -> Unit = {},
+    onOpenPhoneStorageAccess: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
     val context = LocalContext.current
     val supportsMediaStore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-    var pendingGrantMacId by remember { mutableStateOf<String?>(null) }
-    val shareFolderLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri: Uri? ->
-        val targetMac = pendingGrantMacId
-        pendingGrantMacId = null
-        if (treeUri != null && targetMac != null) {
-            onAddFolderGrant(targetMac, treeUri)
-        }
-    }
     val hasValidSaf = SafDestinationHelper.hasValidPersistedTreePermission(
         context.contentResolver,
         uiState.safDestinationTreeUri,
@@ -234,85 +221,24 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.related),
                 ) {
                     Text(
-                        text = "Shared Folders (for Mac)",
+                        text = "Phone Storage Access",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.primaryText,
                     )
                     Text(
-                        text = "Allow paired MacBooks to browse authorized Android folders while the app is open.",
+                        text = if (uiState.folderGrants.isEmpty()) {
+                            "No Android folders shared with paired Macs."
+                        } else {
+                            "${uiState.folderGrants.size} folder grant(s) authorized across paired Macs."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.secondaryText,
                     )
-                    if (uiState.pairedMacs.isEmpty()) {
-                        Text(
-                            text = "Pair a MacBook first to authorize shared folders.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.tertiaryText,
-                        )
-                    } else {
-                        uiState.pairedMacs.forEach { mac ->
-                            SecondaryActionButton(
-                                label = "Share Folder with ${mac.name}",
-                                onClick = {
-                                    pendingGrantMacId = mac.id
-                                    shareFolderLauncher.launch(null)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    val mutationsEnabled = com.droidbridge.android.data.remotefs.RemoteFsSecurityGate.isRemoteMutationsEnabled()
-                    uiState.folderGrants.forEach { grant ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = grant.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = colors.primaryText,
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            append(if (grant.access == "read_write") "Read & write" else "Read-only")
-                                            if (grant.access == "read_write" && grant.allowDelete) {
-                                                append(" • Delete allowed")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.secondaryText,
-                                    )
-                                }
-                                if (mutationsEnabled) {
-                                    TextButton(onClick = { onToggleGrantAccess(grant.grantId) }) {
-                                        Text(
-                                            text = if (grant.access == "read_write") "Set Read-only" else "Allow Write",
-                                            color = colors.primaryAccent,
-                                        )
-                                    }
-                                }
-                                TextButton(onClick = { onRevokeFolderGrant(grant.grantId) }) {
-                                    Text("Revoke", color = colors.error)
-                                }
-                            }
-                            if (mutationsEnabled && grant.access == "read_write") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    TextButton(onClick = { onToggleGrantAllowDelete(grant.grantId) }) {
-                                        Text(
-                                            text = if (grant.allowDelete) "Disable Delete" else "Allow Delete",
-                                            color = if (grant.allowDelete) colors.warning else colors.secondaryText,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    SecondaryActionButton(
+                        label = "Manage Phone Storage Access",
+                        onClick = onOpenPhoneStorageAccess,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }

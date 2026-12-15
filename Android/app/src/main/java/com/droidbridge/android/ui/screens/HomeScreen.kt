@@ -53,6 +53,7 @@ fun HomeScreen(
     onDismissTransfer: (String) -> Unit,
     onSendFiles: () -> Unit = {},
     onBrowseMac: () -> Unit = {},
+    onSharePhoneStorage: () -> Unit = {},
     onSafFolderSelected: (Uri) -> Unit = {},
     onAcceptOffer: (IncomingWifiOffer, ReceivingDestinationMode) -> Unit = { _, _ -> },
     onRejectOffer: (IncomingWifiOffer) -> Unit = {},
@@ -126,8 +127,8 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             SecondaryActionButton(
-                                label = "Switch Mac",
-                                onClick = onChangeDevice,
+                                label = "Phone Storage",
+                                onClick = onSharePhoneStorage,
                                 modifier = Modifier.weight(1f),
                             )
                         }

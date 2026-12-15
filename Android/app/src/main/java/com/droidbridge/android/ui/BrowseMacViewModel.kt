@@ -21,12 +21,19 @@ import kotlinx.coroutines.launch
 
 import java.io.File
 
+enum class BrowseViewMode { LIST, GRID }
+enum class BrowseSortBy { NAME, SIZE, DATE }
+
 data class BrowseMacUiState(
     val selectedDevice: MacDevice? = null,
+    val connectedMacs: List<MacDevice> = emptyList(),
     val grants: List<RemoteGrantDto> = emptyList(),
     val selectedGrant: RemoteGrantDto? = null,
     val currentPath: List<String> = emptyList(),
     val searchQuery: String = "",
+    val viewMode: BrowseViewMode = BrowseViewMode.LIST,
+    val sortBy: BrowseSortBy = BrowseSortBy.NAME,
+    val selectedEntryNames: Set<String> = emptySet(),
     val entries: List<RemoteEntryDto> = emptyList(),
     val nextCursor: String? = null,
     val isLoading: Boolean = false,
@@ -47,11 +54,21 @@ class BrowseMacViewModel(
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        BrowseMacUiState(selectedDevice = deviceRepository.selectedDevice.value),
+        BrowseMacUiState(
+            selectedDevice = deviceRepository.selectedDevice.value,
+            viewMode = if (settingsRepository.browseViewMode.value == "grid") BrowseViewMode.GRID else BrowseViewMode.LIST,
+            sortBy = parseSortBy(settingsRepository.browseSortBy.value),
+        ),
     )
     val uiState: StateFlow<BrowseMacUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            deviceRepository.devices.collect { allDevices ->
+                val connected = allDevices.filter { it.connectionState == DeviceConnectionState.CONNECTED }
+                _uiState.update { it.copy(connectedMacs = connected) }
+            }
+        }
         viewModelScope.launch {
             deviceRepository.selectedDevice.collect { device ->
                 val previousId = _uiState.value.selectedDevice?.id
@@ -63,6 +80,7 @@ class BrowseMacViewModel(
                             grants = if (changedDevice) emptyList() else state.grants,
                             selectedGrant = if (changedDevice) null else state.selectedGrant,
                             currentPath = if (changedDevice) emptyList() else state.currentPath,
+                            selectedEntryNames = emptySet(),
                             entries = if (changedDevice) emptyList() else state.entries,
                             nextCursor = if (changedDevice) null else state.nextCursor,
                             errorMessage = null,
@@ -78,6 +96,69 @@ class BrowseMacViewModel(
                     loadGrants()
                 }
             }
+        }
+    }
+
+    fun switchDevice(macId: String) {
+        deviceRepository.selectDevice(macId)
+    }
+
+    fun setViewMode(mode: BrowseViewMode) {
+        settingsRepository.updateBrowseViewMode(if (mode == BrowseViewMode.GRID) "grid" else "list")
+        _uiState.update { it.copy(viewMode = mode) }
+    }
+
+    fun setSortBy(sortBy: BrowseSortBy) {
+        val raw = when (sortBy) {
+            BrowseSortBy.NAME -> "name"
+            BrowseSortBy.SIZE -> "size"
+            BrowseSortBy.DATE -> "date"
+        }
+        settingsRepository.updateBrowseSortBy(raw)
+        _uiState.update { state ->
+            state.copy(
+                sortBy = sortBy,
+                entries = sortEntries(state.entries, sortBy),
+            )
+        }
+    }
+
+    fun toggleSelection(entryName: String) {
+        _uiState.update { state ->
+            val next = if (entryName in state.selectedEntryNames) {
+                state.selectedEntryNames - entryName
+            } else {
+                state.selectedEntryNames + entryName
+            }
+            state.copy(selectedEntryNames = next)
+        }
+    }
+
+    fun selectAllFiles() {
+        _uiState.update { state ->
+            state.copy(
+                selectedEntryNames = state.entries
+                    .filter { it.kind == "file" && it.canRead }
+                    .map { it.name }
+                    .toSet(),
+            )
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedEntryNames = emptySet()) }
+    }
+
+    fun downloadSelected() {
+        val state = _uiState.value
+        val selected = state.entries.filter { it.name in state.selectedEntryNames && it.kind == "file" && it.canRead }
+        if (selected.isEmpty()) return
+        selected.forEach { downloadFile(it) }
+        _uiState.update {
+            it.copy(
+                selectedEntryNames = emptySet(),
+                statusMessage = "Queued ${selected.size} file(s) for download…",
+            )
         }
     }
 
@@ -392,9 +473,11 @@ class BrowseMacViewModel(
                 is RemoteFsResult.Success -> {
                     val newEntries = res.data.entries
                     _uiState.update { state ->
+                        val merged = if (append) state.entries + newEntries else newEntries
                         state.copy(
                             currentPath = path,
-                            entries = if (append) state.entries + newEntries else newEntries,
+                            selectedEntryNames = emptySet(),
+                            entries = sortEntries(merged, state.sortBy),
                             nextCursor = res.data.nextCursor,
                             isLoading = false,
                             isLoadingMore = false,
@@ -440,4 +523,19 @@ class BrowseMacViewModel(
 
     fun entryKey(grantId: String, path: List<String>, name: String): String =
         "$grantId|${(path + name).joinToString("/")}"
+
+    private fun parseSortBy(raw: String): BrowseSortBy = when (raw) {
+        "size" -> BrowseSortBy.SIZE
+        "date" -> BrowseSortBy.DATE
+        else -> BrowseSortBy.NAME
+    }
+
+    private fun sortEntries(entries: List<RemoteEntryDto>, sortBy: BrowseSortBy): List<RemoteEntryDto> {
+        val comparator = when (sortBy) {
+            BrowseSortBy.NAME -> compareBy<RemoteEntryDto>({ it.kind != "directory" }, { it.name.lowercase() })
+            BrowseSortBy.SIZE -> compareBy<RemoteEntryDto>({ it.kind != "directory" }, { -it.sizeBytes }, { it.name.lowercase() })
+            BrowseSortBy.DATE -> compareBy<RemoteEntryDto>({ it.kind != "directory" }, { -it.modifiedAtEpochMs }, { it.name.lowercase() })
+        }
+        return entries.sortedWith(comparator)
+    }
 }
