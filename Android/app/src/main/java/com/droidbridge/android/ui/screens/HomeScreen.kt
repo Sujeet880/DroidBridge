@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.TextSnippet
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
@@ -35,10 +38,12 @@ import androidx.compose.ui.unit.dp
 import com.droidbridge.android.data.IncomingWifiOffer
 import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.ui.HomeUiState
+import com.droidbridge.android.ui.components.ActionTile
 import com.droidbridge.android.ui.components.DeviceCard
 import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
+import com.droidbridge.android.ui.components.SectionHeader
 import com.droidbridge.android.ui.components.TransferProgressCard
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
 import com.droidbridge.android.ui.theme.DroidBridgeTheme
@@ -118,31 +123,31 @@ fun HomeScreen(
                             onClick = onSendFiles,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        SecondaryActionButton(
-                            label = "Text Bridge",
+                        ActionTile(
+                            title = "Text Bridge",
+                            subtitle = "Send & receive text, links, and code",
+                            icon = Icons.AutoMirrored.Outlined.TextSnippet,
+                            iconTint = colors.primaryAccent,
                             onClick = onOpenTextBridge,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text(
-                            text = "File Access",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.secondaryText,
-                        )
-                        Row(
+                        SectionHeader(title = "File Access")
+                        ActionTile(
+                            title = "Browse Mac",
+                            subtitle = "Access folders shared by ${selectedDevice.name}",
+                            icon = Icons.Outlined.Folder,
+                            iconTint = colors.mutedGold,
+                            onClick = onBrowseMac,
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
-                        ) {
-                            SecondaryActionButton(
-                                label = "Browse Mac",
-                                onClick = onBrowseMac,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SecondaryActionButton(
-                                label = "Share Folders",
-                                onClick = onSharePhoneStorage,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        )
+                        ActionTile(
+                            title = "Share Folders",
+                            subtitle = "Choose phone folders ${selectedDevice.name} can browse",
+                            icon = Icons.Outlined.FolderShared,
+                            iconTint = colors.primaryAccent,
+                            onClick = onSharePhoneStorage,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 } else {
                     EmptyStateView(

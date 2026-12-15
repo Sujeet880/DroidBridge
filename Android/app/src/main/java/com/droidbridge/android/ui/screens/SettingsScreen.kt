@@ -299,6 +299,11 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.secondaryText,
                     )
+                    Text(
+                        text = "Availability: Stays connected while DroidBridge is open in the foreground. Reopening DroidBridge restores Wi-Fi connectivity automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.tertiaryText,
+                    )
                 }
             }
         }

@@ -53,6 +53,7 @@ import com.droidbridge.android.ui.SettingsUiState
 import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.PrimaryActionButton
 import com.droidbridge.android.ui.components.SecondaryActionButton
+import com.droidbridge.android.ui.components.StatusPill
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
 import com.droidbridge.android.ui.theme.DroidBridgeTheme
 
@@ -193,6 +194,11 @@ fun PhoneStorageAccessScreen(
                                     },
                                 )
                             }
+                            StatusPill(
+                                label = if (macGrants.isEmpty()) "No Access" else "Selected Folders",
+                                containerColor = if (macGrants.isEmpty()) colors.elevatedSurface else colors.selectedSurface,
+                                contentColor = if (macGrants.isEmpty()) colors.secondaryText else colors.primaryAccent,
+                            )
                             if (mac.connectionState == DeviceConnectionState.CONNECTED &&
                                 syncStatus?.state == GrantSyncState.FAILED
                             ) {

@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -96,6 +98,7 @@ class WifiTransferCoordinator(
     private val handledOfferKeys = ConcurrentHashMap.newKeySet<String>()
     private val lastReverifyMs = ConcurrentHashMap<String, Long>()
     private val syncedRelayPeers = ConcurrentHashMap.newKeySet<String>()
+    private val grantSyncMutex = Mutex()
     private var pollingJob: Job? = null
     private var relayPollingJob: Job? = null
     private var textPollingJob: Job? = null
@@ -126,8 +129,12 @@ class WifiTransferCoordinator(
                     for (peer in peers) {
                         val endpointKey = endpointSyncKey(peer)
                         if (endpointKey !in syncedRelayPeers) {
-                            if (remoteFsRelay.syncGrantsForPeer(peer)) {
-                                syncedRelayPeers.add(endpointKey)
+                            grantSyncMutex.withLock {
+                                if (endpointKey !in syncedRelayPeers) {
+                                    if (remoteFsRelay.syncGrantsForPeer(peer)) {
+                                        syncedRelayPeers.add(endpointKey)
+                                    }
+                                }
                             }
                         }
                         val pollOk = remoteFsRelay.pollAndHandleOnce(peer, waitMs = 2_000L)
@@ -158,18 +165,20 @@ class WifiTransferCoordinator(
         val prefix = "${pairId.lowercase()}@"
         syncedRelayPeers.removeAll { it.startsWith(prefix) }
         scope.launch {
-            val peer = wifiDeviceRepository.getAuthenticatedPeers()
-                .firstOrNull { it.pairId.equals(pairId, ignoreCase = true) && it.supportsRemoteFs }
-            if (peer != null) {
-                if (relay.syncGrantsForPeer(peer)) {
-                    syncedRelayPeers.add(endpointSyncKey(peer))
-                }
-            } else {
-                val macId = wifiDeviceRepository.devices.value.firstOrNull { dev ->
-                    wifiDeviceRepository.trustedPeerFor(dev.id)?.pairId.equals(pairId, ignoreCase = true)
-                }?.id
-                if (macId != null) {
-                    wifiDeviceRepository.verifyTrustedDevice(macId)
+            grantSyncMutex.withLock {
+                val peer = wifiDeviceRepository.getAuthenticatedPeers()
+                    .firstOrNull { it.pairId.equals(pairId, ignoreCase = true) && it.supportsRemoteFs }
+                if (peer != null) {
+                    if (relay.syncGrantsForPeer(peer)) {
+                        syncedRelayPeers.add(endpointSyncKey(peer))
+                    }
+                } else {
+                    val macId = wifiDeviceRepository.devices.value.firstOrNull { dev ->
+                        wifiDeviceRepository.trustedPeerFor(dev.id)?.pairId.equals(pairId, ignoreCase = true)
+                    }?.id
+                    if (macId != null) {
+                        wifiDeviceRepository.verifyTrustedDevice(macId)
+                    }
                 }
             }
         }

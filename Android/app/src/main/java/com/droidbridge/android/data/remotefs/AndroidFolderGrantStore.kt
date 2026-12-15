@@ -193,12 +193,11 @@ class AndroidFolderGrantStore(
 
     private fun takePersistablePermission(treeUri: Uri, access: String) {
         val resolver = contentResolver ?: return
-        val flags = if (access == AndroidFolderGrant.ACCESS_READ_WRITE) {
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        } else {
-            Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val fullFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val attempted = runCatching { resolver.takePersistableUriPermission(treeUri, fullFlags) }
+        if (attempted.isFailure || access == AndroidFolderGrant.ACCESS_READ_ONLY) {
+            runCatching { resolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
-        runCatching { resolver.takePersistableUriPermission(treeUri, flags) }
     }
 
     private fun releasePersistablePermission(treeUri: Uri) {

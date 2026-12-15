@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Production UX Overhaul, Share Menu Fix, Folder Sync `encodeDefaults` Fix & Idle Reconnect (`0.4.11`, `versionCode = 24` — **Implemented, 55/55 Unit + 21/21 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with Live `Synced with Mac` Verified**)
+- **Current Milestone:** High-Fidelity Production UX, Real-Time Grant Sync Mutex & SAF Write Prep (`0.4.12`, `versionCode = 25` — **Implemented, 55/55 Unit + 21/21 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) with `2 folders shared • Synced with Mac` Verified**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -21,6 +21,26 @@
 - **Text Bridge Checkpoint:** `2aedc4b` (`0.4.8`, `versionCode = 21`)
 - **Core Transfer Fix & Text Notifications Checkpoint:** `73f63a2` (`0.4.9`, `versionCode = 22`)
 - **Phone Storage UI Filter Checkpoint:** `a0fdc0d` (`0.4.10`, `versionCode = 23`)
+- **Share Menu & `encodeDefaults` Grant Sync Checkpoint:** `4dfcb45` (`0.4.11`, `versionCode = 24`)
+
+## High-Fidelity Production UX, Grant Sync Mutex & SAF Write Prep (`0.4.12`)
+
+- **Real-Time Grant Sync Ordering (`WifiTransferCoordinator.kt`):** Added `grantSyncMutex` serializing `syncRemoteGrantsNow(pairId)` and `relayPollingJob`'s `syncGrantsForPeer(peer)` so rapid add/remove/toggle updates never race out of order on `PUT /v1/fs/android/grants`.
+- **SAF Write Permission Prep (`AndroidFolderGrantStore.kt`, `RemoteFsSecurityGate.kt`):** Updated `takePersistablePermission` to persist both `FLAG_GRANT_READ_URI_PERMISSION` and `FLAG_GRANT_WRITE_URI_PERMISSION` when offered by the SAF provider while keeping `access = "read_only"` and `allowDelete = false` by default (`RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED` remains `false` while `PR #2` is `OPEN`).
+- **High-Fidelity Production Components & UX (`DroidBridgeComponents.kt`, `HomeScreen.kt`, `PhoneStorageAccessScreen.kt`, `SettingsScreen.kt`):** Added reusable `SectionHeader`, `StatusPill`, and `ActionTile` design components; upgraded `Home` with `Text Bridge` and `File Access` (`Browse Mac` | `Share Folders`) action tiles; added `No Access` / `Selected Folders` `StatusPill` to `Phone Storage Access`; added foreground-availability explanation to `Settings` (explaining 3–4 min background disconnect occurs because `ON_STOP` stops foreground polling and Phase 4 background service is not yet published/authorized).
+
+## Automated & Physical Verification (`0.4.12`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`55` unit tests, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`21` tests, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`21` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`21` tests, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.12` (`versionCode = 25`) in place via `adb install -r` (`1878 ms` cold launch); visually verified `Home`, `Phone Storage Access` (`2 folders shared • Synced with Mac`, `Selected Folders` pill, `media` & `DCIM`), `Devices`, `History`, and `Settings` screenshots.
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.12.apk` (`41M`, SHA-256 `f6b19eaf203e21b107805d03d8796f6c99da7d21885a2c58674be20678bd3401`, `versionCode = 25`, `versionName = "0.4.12"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.11.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Production UX Overhaul, Share Menu Fix, Folder Sync & Connectivity (`0.4.11`)
 
