@@ -1083,6 +1083,111 @@ struct BrowserFeaturesTests {
         #expect(vm.pendingConflictPrompt == nil)
         #expect(vm.transferPhase == .cancelled)
     }
+
+    @Test("M3-B2 Conflict dialog uses 'File already exists', shows proposed Keep Both name, hides Apply-to-all on single-file, and sets 'Waiting for your choice'")
+    @MainActor
+    func refinedConflictDialogPresentationAndStates() async throws {
+        let rawRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DB_M3B2_Dialog_\(UUID().uuidString)", isDirectory: true)
+        let localDir = rawRoot.appendingPathComponent("MyDest", isDirectory: true)
+        let stagingDir = rawRoot.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rawRoot) }
+
+        let existingLocal = localDir.appendingPathComponent("Report.pdf")
+        try Data("existing-pdf".utf8).write(to: existingLocal)
+        try Data("existing-pdf-1".utf8).write(to: localDir.appendingPathComponent("Report (1).pdf"))
+
+        let uploadSrc = stagingDir.appendingPathComponent("Report.pdf")
+        try Data("incoming-upload".utf8).write(to: uploadSrc)
+
+        let session = ThumbnailStubSession()
+        let rReport = RemoteItem(id: RemoteItemID("rRep"), storageID: StorageID("s1"), parentID: nil, name: "Report.pdf", isDirectory: false, size: 15, mediaKind: .document)
+        let rExtra = RemoteItem(id: RemoteItemID("rExt"), storageID: StorageID("s1"), parentID: nil, name: "Extra.pdf", isDirectory: false, size: 8, mediaKind: .document)
+        session.items = [rReport, rExtra]
+        session.downloadPayloadByID[rReport.id] = Data("remote-report-v".utf8)
+        session.downloadPayloadByID[rExtra.id] = Data("remote-extra-bytes".utf8)
+
+        let queue = TransferQueueCoordinator(historyStore: TransferHistoryStore(fileURL: rawRoot.appendingPathComponent("hist.json")))
+        let vm = AppViewModel(
+            engine: ThumbnailStubEngine(session: session),
+            initialLocalDirectory: localDir.standardizedFileURL.resolvingSymlinksInPath(),
+            startUSBMonitor: false,
+            transferQueue: queue
+        )
+        await vm.startup()
+
+        // 1) Friendly relative date helper
+        let cal = Calendar.current
+        let now = Date()
+        let yesterday = try #require(cal.date(byAdding: .day, value: -1, to: now))
+        let lastWeek = try #require(cal.date(byAdding: .day, value: -7, to: now))
+        #expect(TransferConflictInfo.friendlyDateString(now, now: now, calendar: cal).hasPrefix("Today, "))
+        #expect(TransferConflictInfo.friendlyDateString(yesterday, now: now, calendar: cal).hasPrefix("Yesterday, "))
+        #expect(!TransferConflictInfo.friendlyDateString(lastWeek, now: now, calendar: cal).hasPrefix("Today"))
+        #expect(!TransferConflictInfo.friendlyDateString(lastWeek, now: now, calendar: cal).hasPrefix("Yesterday"))
+
+        // 2) Single-file Android -> Mac conflict: hides Apply-to-all, shows 'File already exists', proposed name 'Report (2).pdf', and 'Waiting for your choice'
+        let singleDlTask = Task {
+            await vm.handleRemoteDropToLocal(
+                payload: RemoteDragBatchPayload(sessionToken: try #require(vm.activeSessionToken), deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [rReport.id]),
+                targetFolderURL: localDir,
+                deduplicate: false
+            )
+        }
+        for _ in 0..<50 where vm.pendingConflictPrompt == nil {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let singleConflict = try #require(vm.pendingConflictPrompt)
+        #expect(singleConflict.dialogTitle == "File already exists")
+        #expect(!singleConflict.dialogMessage.contains("Report.pdf"))
+        #expect(singleConflict.dialogMessage.contains("MyDest"))
+        #expect(singleConflict.proposedKeepBothName == "Report (2).pdf")
+        #expect(singleConflict.showsApplyToAllOption == false)
+        #expect(vm.transferPhase == .awaitingConflictResolution)
+        #expect(vm.transferPhase.displayTitle == "Waiting for your choice")
+        #expect(vm.transferPresentation?.phase == .awaitingConflictResolution)
+
+        vm.resolveActiveConflict(action: .keepBoth, applyToAll: false)
+        #expect(try await singleDlTask.value == true)
+        #expect(try Data(contentsOf: localDir.appendingPathComponent("Report (2).pdf")) == Data("remote-report-v".utf8))
+
+        // 3) Batch Android -> Mac conflict shows Apply-to-all checkbox; Cancel via dialog preserves destination cleanly
+        let batchDlTask = Task {
+            await vm.handleRemoteDropToLocal(
+                payload: RemoteDragBatchPayload(sessionToken: try #require(vm.activeSessionToken), deviceID: session.deviceInfo.id, storageID: StorageID("s1"), itemIDs: [rReport.id, rExtra.id]),
+                targetFolderURL: localDir,
+                deduplicate: false
+            )
+        }
+        for _ in 0..<50 where vm.pendingConflictPrompt == nil {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let batchConflict = try #require(vm.pendingConflictPrompt)
+        #expect(batchConflict.showsApplyToAllOption == true)
+        #expect(batchConflict.proposedKeepBothName == "Report (3).pdf")
+        vm.resolveActiveConflict(action: .cancel, applyToAll: false)
+        #expect(try await batchDlTask.value == false)
+        #expect(vm.transferPhase == .cancelled)
+        #expect(!FileManager.default.fileExists(atPath: localDir.appendingPathComponent("Report (3).pdf").path))
+
+        // 4) Single-file Mac -> Android conflict shows 'Report (1).pdf' and completes on Keep Both
+        let singleUpTask = Task {
+            await vm.handleLocalDropToRemote(rawURLs: [uploadSrc], targetFolder: nil, deduplicate: false)
+        }
+        for _ in 0..<50 where vm.pendingConflictPrompt == nil {
+            try await Task.sleep(nanoseconds: 15_000_000)
+        }
+        let upConflict = try #require(vm.pendingConflictPrompt)
+        #expect(upConflict.dialogTitle == "File already exists")
+        #expect(upConflict.proposedKeepBothName == "Report (1).pdf")
+        #expect(upConflict.showsApplyToAllOption == false)
+        #expect(vm.transferPresentation?.phase == .awaitingConflictResolution)
+        vm.resolveActiveConflict(action: .keepBoth, applyToAll: false)
+        #expect(await singleUpTask.value == true)
+        #expect(session.items.contains(where: { $0.name == "Report (1).pdf" }))
+    }
 }
 
 @MainActor

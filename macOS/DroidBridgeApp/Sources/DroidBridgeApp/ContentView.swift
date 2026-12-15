@@ -142,6 +142,7 @@ public struct ContentView: View {
             TransferConflictDialog(conflict: conflict) { action, applyToAll in
                 viewModel.resolveActiveConflict(action: action, applyToAll: applyToAll)
             }
+            .id(conflict.id)
             .environment(\.dbPalette, palette)
             .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
@@ -2363,6 +2364,7 @@ private struct TransferFooterBar: View {
         HStack(spacing: DroidBridgeSpacing.sm) {
             if let info = viewModel.transferPresentation {
                 let batch = queue.batchSummary
+                let displayedPhase = viewModel.transferPhase == .awaitingConflictResolution ? .awaitingConflictResolution : info.phase
                 VStack(alignment: .leading, spacing: DroidBridgeSpacing.xxs) {
                     HStack(spacing: DroidBridgeSpacing.xs) {
                         Text("\(info.direction.rawValue): \(info.fileName)")
@@ -2380,19 +2382,21 @@ private struct TransferFooterBar: View {
 
                         Spacer(minLength: DroidBridgeSpacing.xs)
 
-                        Text(statusLabel(for: info.phase))
+                        Text(statusLabel(for: displayedPhase))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(badgeColor(for: info.phase))
+                            .foregroundStyle(badgeColor(for: displayedPhase))
 
-                        Text(metricsText(for: info, eta: batch?.estimatedSecondsRemaining))
-                            .font(.caption)
-                            .foregroundStyle(palette.secondaryText)
-                            .monospacedDigit()
+                        if displayedPhase != .awaitingConflictResolution {
+                            Text(metricsText(for: info, eta: batch?.estimatedSecondsRemaining))
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                                .monospacedDigit()
+                        }
                     }
 
                     DroidBridgeLinearProgressView(fractionCompleted: batch?.fractionCompleted ?? info.fractionCompleted)
 
-                    if info.phase == .cancelling {
+                    if displayedPhase == .cancelling {
                         Text("Waiting for phone to finish cancelling…")
                             .font(.caption)
                             .foregroundStyle(palette.secondaryText)
@@ -2490,47 +2494,69 @@ private struct TransferConflictDialog: View {
     @Environment(\.dbPalette) private var palette
     @State private var applyToAll = false
 
-    private var itemKindWord: String {
-        conflict.isDirectory ? "folder" : "file"
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: DroidBridgeSpacing.md) {
-            HStack(spacing: DroidBridgeSpacing.sm) {
+            HStack(alignment: .top, spacing: DroidBridgeSpacing.sm) {
                 Image(systemName: conflict.isDirectory ? "folder.badge.questionmark" : "doc.on.doc")
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(palette.warning)
+                    .padding(.top, 2)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Duplicate \(itemKindWord.capitalized) in Destination")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(conflict.dialogTitle)
                         .font(.headline)
                         .foregroundStyle(palette.primaryText)
-                    Text("\(conflict.directionLabel) • \"\(conflict.destinationFolderName)\"")
-                        .font(.caption)
+                    Text(conflict.dialogMessage)
+                        .font(.callout)
                         .foregroundStyle(palette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            Text("\"\(conflict.incomingName)\" already exists in \"\(conflict.destinationFolderName)\". Choose how to handle this \(itemKindWord) without overwriting the existing copy.")
-                .font(.callout)
-                .foregroundStyle(palette.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: DroidBridgeSpacing.xs) {
+                HStack(spacing: DroidBridgeSpacing.xs) {
+                    Image(systemName: conflict.isDirectory ? "folder" : "doc")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.secondaryText)
+                    Text(conflict.incomingName)
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(conflict.incomingName)
+                }
 
-            VStack(spacing: DroidBridgeSpacing.xs) {
-                conflictDetailRow(
+                Divider()
+                    .background(palette.border)
+
+                conflictComparisonRow(
                     label: "Existing",
-                    name: conflict.existingName,
                     size: conflict.existingSize,
                     modifiedAt: conflict.existingModifiedAt
                 )
-                Divider()
-                    .background(palette.border)
-                conflictDetailRow(
+                conflictComparisonRow(
                     label: "Incoming",
-                    name: conflict.incomingName,
                     size: conflict.incomingSize,
                     modifiedAt: conflict.incomingModifiedAt
                 )
+
+                Divider()
+                    .background(palette.border)
+
+                HStack(alignment: .firstTextBaseline, spacing: DroidBridgeSpacing.sm) {
+                    Text("Save new copy as")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 108, alignment: .leading)
+
+                    Text(conflict.proposedKeepBothName)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(palette.primaryAccent)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(conflict.proposedKeepBothName)
+                    Spacer(minLength: 0)
+                }
             }
             .padding(DroidBridgeSpacing.sm)
             .background(
@@ -2542,13 +2568,8 @@ private struct TransferConflictDialog: View {
                     )
             )
 
-            if conflict.remainingQueuedCount > 0 {
-                Toggle("Apply to all remaining conflicts in this batch (\(conflict.remainingQueuedCount) remaining)", isOn: $applyToAll)
-                    .toggleStyle(.checkbox)
-                    .font(.callout)
-                    .foregroundStyle(palette.primaryText)
-            } else {
-                Toggle("Apply to all remaining conflicts in this batch", isOn: $applyToAll)
+            if conflict.showsApplyToAllOption {
+                Toggle("Apply to all conflicts in this transfer", isOn: $applyToAll)
                     .toggleStyle(.checkbox)
                     .font(.callout)
                     .foregroundStyle(palette.primaryText)
@@ -2576,42 +2597,41 @@ private struct TransferConflictDialog: View {
             }
         }
         .padding(DroidBridgeSpacing.lg)
-        .frame(width: 450)
+        .frame(width: 440)
         .background(palette.background)
         .interactiveDismissDisabled()
     }
 
     @ViewBuilder
-    private func conflictDetailRow(label: String, name: String, size: UInt64?, modifiedAt: Date?) -> some View {
+    private func conflictComparisonRow(label: String, size: UInt64?, modifiedAt: Date?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: DroidBridgeSpacing.sm) {
             Text(label)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.secondaryText)
-                .frame(width: 58, alignment: .leading)
+                .frame(width: 108, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            Text(metadataSummary(size: size, modifiedAt: modifiedAt))
+                .font(.callout)
+                .foregroundStyle(palette.primaryText)
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.tail)
 
-                HStack(spacing: 6) {
-                    if let size {
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
-                            .monospacedDigit()
-                    } else if conflict.isDirectory {
-                        Text("Folder")
-                    }
-                    if let modifiedAt {
-                        Text("•")
-                        Text(modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(palette.secondaryText)
-            }
-            Spacer()
+            Spacer(minLength: 0)
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func metadataSummary(size: UInt64?, modifiedAt: Date?) -> String {
+        var parts: [String] = []
+        if let size {
+            parts.append(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
+        } else if conflict.isDirectory {
+            parts.append("Folder")
+        }
+        if let modifiedAt {
+            parts.append(TransferConflictInfo.friendlyDateString(modifiedAt))
+        }
+        return parts.isEmpty ? "Details unavailable" : parts.joined(separator: " • ")
     }
 }

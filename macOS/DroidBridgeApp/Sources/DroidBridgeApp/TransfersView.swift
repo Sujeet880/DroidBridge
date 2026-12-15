@@ -144,31 +144,37 @@ public struct TransfersPanelSheet: View {
 
             DroidBridgeLinearProgressView(fractionCompleted: item.fractionCompleted)
 
-            HStack {
-                let doneStr = ByteCountFormatter.string(fromByteCount: Int64(clamping: item.bytesTransferred), countStyle: .file)
-                let totStr = ByteCountFormatter.string(fromByteCount: Int64(clamping: item.bytesTotal), countStyle: .file)
-                Text("\(doneStr) / \(totStr)")
+            if item.status == .waitingForConflictResolution {
+                Text("Waiting for your choice before starting")
                     .font(.caption)
                     .foregroundStyle(palette.secondaryText)
-                    .monospacedDigit()
-                if item.mebibytesPerSecond > 0.01 {
-                    Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
+            } else {
+                HStack {
+                    let doneStr = ByteCountFormatter.string(fromByteCount: Int64(clamping: item.bytesTransferred), countStyle: .file)
+                    let totStr = ByteCountFormatter.string(fromByteCount: Int64(clamping: item.bytesTotal), countStyle: .file)
+                    Text("\(doneStr) / \(totStr)")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                         .monospacedDigit()
-                }
-                if let eta = summary?.estimatedSecondsRemaining ?? item.estimatedSecondsRemaining, eta >= 1 {
-                    Text("• \(formatETA(eta)) left")
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                        .monospacedDigit()
-                }
-                Spacer()
-                if let summary, summary.totalItemCount > 1 {
-                    Text("Batch: \(Int(summary.fractionCompleted * 100))%")
-                        .font(.caption)
-                        .foregroundStyle(palette.secondaryText)
-                        .monospacedDigit()
+                    if item.mebibytesPerSecond > 0.01 {
+                        Text(String(format: "• %.2f MiB/s", item.mebibytesPerSecond))
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    if let eta = summary?.estimatedSecondsRemaining ?? item.estimatedSecondsRemaining, eta >= 1 {
+                        Text("• \(formatETA(eta)) left")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
+                    Spacer()
+                    if let summary, summary.totalItemCount > 1 {
+                        Text("Batch: \(Int(summary.fractionCompleted * 100))%")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .monospacedDigit()
+                    }
                 }
             }
         }
@@ -304,7 +310,7 @@ public struct TransfersPanelSheet: View {
     private func statusBadgeTitle(for status: TransferItemStatus) -> String {
         switch status {
         case .cancelling: return "Cancelling…"
-        case .waitingForConflictResolution: return "Duplicate Conflict…"
+        case .waitingForConflictResolution: return "Waiting for your choice"
         default: return "Transferring"
         }
     }

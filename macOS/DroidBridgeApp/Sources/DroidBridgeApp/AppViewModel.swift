@@ -63,7 +63,7 @@ public enum AppTransferPhase: Equatable, Sendable {
         case .ready:
             return "Completed"
         case .awaitingConflictResolution:
-            return "Duplicate File"
+            return "Waiting for your choice"
         case .transferring:
             return "Transferring"
         case .cancellationRequested:
@@ -1980,14 +1980,55 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
             return await override(conflict)
         }
         let previousPhase = transferPhase
+        let previousPresentation = transferPresentation
         transferPhase = .awaitingConflictResolution
+        if let cur = previousPresentation {
+            transferPresentation = ActiveTransferPresentation(
+                fileName: conflict.incomingName,
+                direction: cur.direction,
+                peerName: cur.peerName,
+                bytesTransferred: cur.bytesTransferred,
+                totalBytes: cur.totalBytes,
+                fractionCompleted: cur.fractionCompleted,
+                mebibytesPerSecond: 0,
+                phase: .awaitingConflictResolution
+            )
+        }
         let result = await withCheckedContinuation { continuation in
             pendingConflictPrompt = conflict
             conflictContinuation = continuation
         }
         pendingConflictPrompt = nil
-        if transferPhase == .awaitingConflictResolution {
+        if result.action == .cancel {
+            if transferPhase == .awaitingConflictResolution {
+                transferPhase = .cancelled
+            }
+            if transferPresentation?.phase == .awaitingConflictResolution, let prev = previousPresentation {
+                transferPresentation = ActiveTransferPresentation(
+                    fileName: conflict.incomingName,
+                    direction: prev.direction,
+                    peerName: prev.peerName,
+                    bytesTransferred: prev.bytesTransferred,
+                    totalBytes: prev.totalBytes,
+                    fractionCompleted: prev.fractionCompleted,
+                    mebibytesPerSecond: 0,
+                    phase: .cancelled
+                )
+            }
+        } else if transferPhase == .awaitingConflictResolution {
             transferPhase = previousPhase == .awaitingConflictResolution ? .transferring : previousPhase
+            if transferPresentation?.phase == .awaitingConflictResolution, let prev = previousPresentation {
+                transferPresentation = ActiveTransferPresentation(
+                    fileName: conflict.incomingName,
+                    direction: prev.direction,
+                    peerName: prev.peerName,
+                    bytesTransferred: prev.bytesTransferred,
+                    totalBytes: prev.totalBytes,
+                    fractionCompleted: prev.fractionCompleted,
+                    mebibytesPerSecond: prev.mebibytesPerSecond,
+                    phase: transferPhase
+                )
+            }
         }
         return result
     }
@@ -2016,10 +2057,17 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
                     if let saved = applyAllAction {
                         action = saved
                     } else {
+                        let itemIsDir = srcIsDir || exIsDir
+                        let proposedName = CollisionResolver.uniqueName(
+                            baseName: targetName,
+                            existingNames: Set(existingNames),
+                            isDirectory: itemIsDir
+                        )
                         let conflict = TransferConflictInfo(
                             existingName: matchedExisting,
                             incomingName: targetName,
-                            isDirectory: srcIsDir || exIsDir,
+                            proposedKeepBothName: proposedName,
+                            isDirectory: itemIsDir,
                             directionLabel: "Mac → Mac",
                             destinationFolderName: destinationDir.lastPathComponent,
                             existingSize: exIsDir ? nil : UInt64(max(0, exAttrs?.fileSize ?? 0)),

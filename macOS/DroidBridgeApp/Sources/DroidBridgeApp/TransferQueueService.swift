@@ -708,17 +708,25 @@ public final class TransferQueueCoordinator: ObservableObject {
                         let existing = try await session.listItems(in: storageID, parent: parentID)
                         if let collision = existing.first(where: { CollisionResolver.namesEqual($0.name, targetRemoteName) }) {
                             let localAttrs = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                            let itemIsDir = next.isDirectory || collision.isDirectory
+                            let proposedName = CollisionResolver.uniqueName(
+                                baseName: targetRemoteName,
+                                existingNames: Set(existing.map(\.name)),
+                                isDirectory: itemIsDir
+                            )
+                            let remainingInTransfer = pendingItems.filter { $0.batchID == next.batchID }.count
                             let conflict = TransferConflictInfo(
                                 existingName: collision.name,
                                 incomingName: targetRemoteName,
-                                isDirectory: next.isDirectory || collision.isDirectory,
+                                proposedKeepBothName: proposedName,
+                                isDirectory: itemIsDir,
                                 directionLabel: TransferDirection.macToAndroid.rawValue,
                                 destinationFolderName: destLabel,
                                 existingSize: collision.isDirectory ? nil : collision.size,
                                 incomingSize: next.isDirectory ? nil : UInt64(max(0, localAttrs?.fileSize ?? Int(clamping: next.bytesTotal))),
                                 existingModifiedAt: collision.modifiedAt,
                                 incomingModifiedAt: localAttrs?.contentModificationDate,
-                                remainingQueuedCount: pendingItems.count
+                                remainingQueuedCount: remainingInTransfer
                             )
                             let action = await resolveConflictAction(for: conflict, item: &next, onResolveConflict: onResolveConflict)
                             if action == .skip {
@@ -805,17 +813,25 @@ public final class TransferQueueCoordinator: ObservableObject {
                             let existingURL = destinationDir.appendingPathComponent(matchedExisting)
                             let existingAttrs = try? existingURL.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
                             let existingIsDir = existingAttrs?.isDirectory == true
+                            let itemIsDir = remoteItem.isDirectory || existingIsDir
+                            let proposedName = CollisionResolver.uniqueName(
+                                baseName: targetLocalName,
+                                existingNames: Set(existingNames),
+                                isDirectory: itemIsDir
+                            )
+                            let remainingInTransfer = pendingItems.filter { $0.batchID == next.batchID }.count
                             let conflict = TransferConflictInfo(
                                 existingName: matchedExisting,
                                 incomingName: targetLocalName,
-                                isDirectory: remoteItem.isDirectory || existingIsDir,
+                                proposedKeepBothName: proposedName,
+                                isDirectory: itemIsDir,
                                 directionLabel: TransferDirection.androidToMac.rawValue,
                                 destinationFolderName: destinationDir.lastPathComponent,
                                 existingSize: existingIsDir ? nil : UInt64(max(0, existingAttrs?.fileSize ?? 0)),
                                 incomingSize: remoteItem.isDirectory ? nil : remoteItem.size,
                                 existingModifiedAt: existingAttrs?.contentModificationDate,
                                 incomingModifiedAt: remoteItem.modifiedAt,
-                                remainingQueuedCount: pendingItems.count
+                                remainingQueuedCount: remainingInTransfer
                             )
                             let action = await resolveConflictAction(for: conflict, item: &next, onResolveConflict: onResolveConflict)
                             if action == .skip {
