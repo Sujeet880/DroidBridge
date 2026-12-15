@@ -21,12 +21,14 @@ data class AndroidFolderGrant(
     val treeUri: String,
     val name: String,
     val access: String = ACCESS_READ_ONLY,
+    val allowDelete: Boolean = false,
     val createdAtEpochMs: Long,
 ) {
     fun toDto(): RemoteGrantDto = RemoteGrantDto(
         grantId = grantId,
         name = name,
         access = access,
+        allowDelete = access == ACCESS_READ_WRITE && allowDelete,
         createdAtEpochMs = createdAtEpochMs,
     )
 
@@ -129,10 +131,24 @@ class AndroidFolderGrantStore(
             if (contentResolver != null) {
                 runCatching { takePersistablePermission(Uri.parse(target.treeUri), normalizedAccess) }
             }
-            val updated = target.copy(access = normalizedAccess)
+            val updated = target.copy(
+                access = normalizedAccess,
+                allowDelete = if (normalizedAccess == AndroidFolderGrant.ACCESS_READ_WRITE) target.allowDelete else false,
+            )
             persist(_grants.value.map { if (it.grantId == target.grantId) updated else it })
             updated
         }
+    }
+
+    fun setGrantAllowDelete(grantId: String, allowDelete: Boolean): AndroidFolderGrant? = synchronized(lock) {
+        val target = _grants.value.firstOrNull { it.grantId.equals(grantId, ignoreCase = true) }
+            ?: return@synchronized null
+        if (target.access != AndroidFolderGrant.ACCESS_READ_WRITE && allowDelete) {
+            return@synchronized target
+        }
+        val updated = target.copy(allowDelete = allowDelete)
+        persist(_grants.value.map { if (it.grantId == target.grantId) updated else it })
+        updated
     }
 
     fun revokeGrant(grantId: String): AndroidFolderGrant? {

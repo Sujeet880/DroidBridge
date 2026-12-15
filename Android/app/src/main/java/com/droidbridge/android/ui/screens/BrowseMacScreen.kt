@@ -15,19 +15,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Description
@@ -35,14 +35,18 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LaptopMac
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droidbridge.android.data.UriFileMetadataReader
+import com.droidbridge.android.data.remotefs.RemoteBrowseRepository
 import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.network.protocol.RemoteEntryDto
 import com.droidbridge.android.network.protocol.RemoteGrantDto
@@ -74,6 +79,7 @@ import com.droidbridge.android.ui.components.EmptyStateView
 import com.droidbridge.android.ui.components.SecondaryActionButton
 import com.droidbridge.android.ui.theme.DroidBridgeSpacing
 import com.droidbridge.android.ui.theme.DroidBridgeTheme
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
@@ -90,6 +96,11 @@ fun BrowseMacScreen(
     onDownloadFile: (RemoteEntryDto) -> Unit,
     onUploadFile: (uri: android.net.Uri, displayName: String, sizeBytes: Long?) -> Unit,
     onCreateFolder: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit = {},
+    onRenameEntry: (RemoteEntryDto, String) -> Unit = { _, _ -> },
+    onDeleteEntry: (RemoteEntryDto) -> Unit = {},
+    onOpenPreview: (RemoteEntryDto) -> Unit = {},
+    onDismissPreview: () -> Unit = {},
     onClearStatusMessage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -97,6 +108,10 @@ fun BrowseMacScreen(
     val context = LocalContext.current
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var renameTarget by remember { mutableStateOf<RemoteEntryDto?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<RemoteEntryDto?>(null) }
+    var largePreviewTarget by remember { mutableStateOf<RemoteEntryDto?>(null) }
 
     val uploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -176,7 +191,12 @@ fun BrowseMacScreen(
                         )
                         Text(
                             text = if (uiState.selectedGrant != null) {
-                                if (uiState.selectedGrant.access == "read_write") "Read & write" else "Read-only"
+                                buildString {
+                                    append(if (uiState.selectedGrant.access == "read_write") "Read & write" else "Read-only")
+                                    if (uiState.selectedGrant.access == "read_write" && uiState.selectedGrant.allowDelete) {
+                                        append(" • Delete allowed")
+                                    }
+                                }
                             } else {
                                 "Authorized Mac folders"
                             },
@@ -242,6 +262,34 @@ fun BrowseMacScreen(
                     }
                 }
             }
+
+            item {
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("Search in folder…") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = colors.secondaryText,
+                        )
+                    },
+                    trailingIcon = {
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Clear search",
+                                    tint = colors.secondaryText,
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         uiState.statusMessage?.let { msg ->
@@ -291,18 +339,18 @@ fun BrowseMacScreen(
             }
         }
 
-        if (uiState.isLoading) {
+        if (uiState.isLoading || uiState.isPreviewLoading) {
             item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 32.dp),
+                        .padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(color = colors.primaryAccent)
                 }
             }
-            return@LazyColumn
+            if (uiState.isLoading) return@LazyColumn
         }
 
         if (uiState.selectedGrant == null) {
@@ -329,8 +377,12 @@ fun BrowseMacScreen(
                 item {
                     EmptyStateView(
                         icon = Icons.Outlined.Folder,
-                        title = "Folder Is Empty",
-                        description = "No files or subfolders in this directory.",
+                        title = if (uiState.searchQuery.isNotEmpty()) "No Matches" else "Folder Is Empty",
+                        description = if (uiState.searchQuery.isNotEmpty()) {
+                            "No files or folders match \"${uiState.searchQuery}\"."
+                        } else {
+                            "No files or subfolders in this directory."
+                        },
                     )
                 }
             } else {
@@ -339,11 +391,27 @@ fun BrowseMacScreen(
                     key = { "${it.kind}:${it.name}" },
                 ) { entry ->
                     val thumbKey = "${uiState.selectedGrant.grantId}|${(uiState.currentPath + entry.name).joinToString("/")}"
+                    val canRename = entry.canWrite && uiState.selectedGrant.access == "read_write"
+                    val canDelete = entry.canDelete && uiState.selectedGrant.allowDelete
                     RemoteEntryRow(
                         entry = entry,
                         thumbnailBytes = uiState.thumbnails[thumbKey],
+                        canRename = canRename,
+                        canDelete = canDelete,
                         onOpenDir = { onOpenDirectory(entry.name) },
+                        onPreview = {
+                            if (entry.sizeBytes > RemoteBrowseRepository.PREVIEW_CONFIRM_THRESHOLD_BYTES) {
+                                largePreviewTarget = entry
+                            } else {
+                                onOpenPreview(entry)
+                            }
+                        },
                         onDownload = { onDownloadFile(entry) },
+                        onRename = {
+                            renameTarget = entry
+                            renameText = entry.name
+                        },
+                        onDelete = { deleteTarget = entry },
                     )
                 }
                 if (uiState.nextCursor != null) {
@@ -392,6 +460,203 @@ fun BrowseMacScreen(
             },
         )
     }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = colors.elevatedSurface,
+            title = { Text("Rename", color = colors.primaryText) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("New name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameEntry(target, renameText)
+                        renameTarget = null
+                    },
+                ) {
+                    Text("Rename", color = colors.primaryAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel", color = colors.secondaryText)
+                }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = colors.elevatedSurface,
+            title = { Text("Delete \"${target.name}\"?", color = colors.primaryText) },
+            text = {
+                Text(
+                    text = if (target.kind == "directory") {
+                        "This permanently deletes the empty folder on your Mac."
+                    } else {
+                        "This permanently deletes the file on your Mac. This cannot be undone."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondaryText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteEntry(target)
+                        deleteTarget = null
+                    },
+                ) {
+                    Text("Delete", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancel", color = colors.secondaryText)
+                }
+            },
+        )
+    }
+
+    largePreviewTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { largePreviewTarget = null },
+            containerColor = colors.elevatedSurface,
+            title = { Text("Preview Large File?", color = colors.primaryText) },
+            text = {
+                Text(
+                    text = "\"${target.name}\" is ${Formatter.formatShortFileSize(context, target.sizeBytes)}. Previewing downloads it temporarily over Wi-Fi.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.secondaryText,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onOpenPreview(target)
+                        largePreviewTarget = null
+                    },
+                ) {
+                    Text("Preview", color = colors.primaryAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { largePreviewTarget = null }) {
+                    Text("Cancel", color = colors.secondaryText)
+                }
+            },
+        )
+    }
+
+    val previewEntry = uiState.previewEntry
+    val previewFile = uiState.previewFile
+    if (previewEntry != null && previewFile != null) {
+        RemoteFilePreviewDialog(
+            entry = previewEntry,
+            file = previewFile,
+            onDownload = {
+                onDismissPreview()
+                onDownloadFile(previewEntry)
+            },
+            onDismiss = onDismissPreview,
+        )
+    }
+}
+
+@Composable
+private fun RemoteFilePreviewDialog(
+    entry: RemoteEntryDto,
+    file: File,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = DroidBridgeTheme.colors
+    val lowerMime = entry.mimeType?.lowercase().orEmpty()
+    val ext = entry.name.substringAfterLast('.', "").lowercase()
+    val isImage = lowerMime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif")
+    val isText = lowerMime.startsWith("text/") || ext in setOf("txt", "md", "json", "csv", "log", "xml")
+    val imageBitmap = remember(file.absolutePath) {
+        if (isImage) {
+            runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+        } else {
+            null
+        }
+    }
+    val textSnippet = remember(file.absolutePath) {
+        if (isText && file.length() <= 64 * 1024L) {
+            runCatching { file.readText() }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.elevatedSurface,
+        title = {
+            Text(
+                text = entry.name,
+                color = colors.primaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    imageBitmap != null -> {
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = entry.name,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                        )
+                    }
+                    textSnippet != null -> {
+                        Text(
+                            text = textSnippet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.primaryText,
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "Preview is ready (${file.length()} bytes). Save this file to your receiving folder to open it in a dedicated app.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.secondaryText,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDownload) {
+                Text("Save Copy", color = colors.primaryAccent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = colors.secondaryText)
+            }
+        },
+    )
 }
 
 @Composable
@@ -462,7 +727,12 @@ private fun RemoteGrantCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (grant.access == "read_write") "Read & write" else "Read-only",
+                    text = buildString {
+                        append(if (grant.access == "read_write") "Read & write" else "Read-only")
+                        if (grant.access == "read_write" && grant.allowDelete) {
+                            append(" • Delete allowed")
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.secondaryText,
                 )
@@ -475,12 +745,18 @@ private fun RemoteGrantCard(
 private fun RemoteEntryRow(
     entry: RemoteEntryDto,
     thumbnailBytes: ByteArray?,
+    canRename: Boolean,
+    canDelete: Boolean,
     onOpenDir: () -> Unit,
+    onPreview: () -> Unit,
     onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val colors = DroidBridgeTheme.colors
     val context = LocalContext.current
     val isDir = entry.kind == "directory"
+    var menuExpanded by remember { mutableStateOf(false) }
     val bitmap = remember(thumbnailBytes) {
         thumbnailBytes?.let { bytes ->
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
@@ -497,7 +773,15 @@ private fun RemoteEntryRow(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (isDir) Modifier.clickable(onClick = onOpenDir) else Modifier),
+            .then(
+                if (isDir) {
+                    Modifier.clickable(onClick = onOpenDir)
+                } else if (entry.canRead && entry.sizeBytes <= RemoteBrowseRepository.MAX_PREVIEW_BYTES) {
+                    Modifier.clickable(onClick = onPreview)
+                } else {
+                    Modifier
+                },
+            ),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = colors.surface),
         border = BorderStroke(1.dp, colors.border),
@@ -559,6 +843,58 @@ private fun RemoteEntryRow(
                         contentDescription = "Download ${entry.name}",
                         tint = colors.primaryAccent,
                     )
+                }
+            }
+            if (!isDir || canRename || canDelete) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "More actions",
+                            tint = colors.secondaryText,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        if (!isDir && entry.canRead && entry.sizeBytes <= RemoteBrowseRepository.MAX_PREVIEW_BYTES) {
+                            DropdownMenuItem(
+                                text = { Text("Preview") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPreview()
+                                },
+                            )
+                        }
+                        if (!isDir && entry.canRead) {
+                            DropdownMenuItem(
+                                text = { Text("Download") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDownload()
+                                },
+                            )
+                        }
+                        if (canRename) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onRename()
+                                },
+                            )
+                        }
+                        if (canDelete) {
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = colors.error) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

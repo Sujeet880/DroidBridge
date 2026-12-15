@@ -435,6 +435,13 @@ class SettingsViewModel(
         wifiTransferCoordinator?.syncRemoteGrantsNow(current.pairId)
     }
 
+    fun toggleGrantAllowDelete(grantId: String) {
+        val current = folderGrantStore.grants.value.firstOrNull { it.grantId == grantId } ?: return
+        if (current.access != AndroidFolderGrant.ACCESS_READ_WRITE) return
+        folderGrantStore.setGrantAllowDelete(grantId, !current.allowDelete)
+        wifiTransferCoordinator?.syncRemoteGrantsNow(current.pairId)
+    }
+
     fun revokeFolderGrant(grantId: String) {
         val removed = folderGrantStore.revokeGrant(grantId) ?: return
         wifiTransferCoordinator?.syncRemoteGrantsNow(removed.pairId)

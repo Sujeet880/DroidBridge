@@ -25,7 +25,11 @@ import java.util.UUID
 
 sealed interface RemoteFsResult<out T> {
     data class Success<T>(val data: T) : RemoteFsResult<T>
-    data class Error(val message: String, val isUnsupported: Boolean = false) : RemoteFsResult<Nothing>
+    data class Error(
+        val message: String,
+        val isUnsupported: Boolean = false,
+        val isCursorExpired: Boolean = false,
+    ) : RemoteFsResult<Nothing>
 }
 
 data class RemoteDirectoryPage(
@@ -88,6 +92,7 @@ class RemoteBrowseRepository(
         macId: String,
         grantId: String,
         path: List<String>,
+        query: String? = null,
         cursor: String? = null,
         limit: Int = 100,
     ): RemoteFsResult<RemoteDirectoryPage> {
@@ -101,6 +106,7 @@ class RemoteBrowseRepository(
                 bearerToken = peer.bearerToken,
                 grantId = grantId,
                 path = path,
+                query = query,
                 cursor = cursor,
                 limit = limit,
             )
@@ -112,11 +118,139 @@ class RemoteBrowseRepository(
                     truncated = res.data.truncated,
                 ),
             )
-            is W2ApiResult.HttpError -> RemoteFsResult.Error(res.message)
+            is W2ApiResult.HttpError -> RemoteFsResult.Error(
+                message = res.message,
+                isCursorExpired = res.httpCode == 410,
+            )
             is W2ApiResult.Unauthorized -> RemoteFsResult.Error("Authentication expired.")
             is W2ApiResult.CertificateMismatch -> RemoteFsResult.Error("Device verification failed.")
             is W2ApiResult.NetworkError -> RemoteFsResult.Error("Could not reach ${peer.displayName}.")
         }
+    }
+
+    suspend fun renameEntry(
+        macId: String,
+        grantId: String,
+        path: List<String>,
+        newName: String,
+        expectedModifiedAtEpochMs: Long?,
+    ): RemoteFsResult<Unit> {
+        val peer = resolveConnectedPeer(macId)
+            ?: return RemoteFsResult.Error("MacBook is not connected.")
+        return when (
+            val res = remoteFsApiClient.renameMacEntry(
+                host = peer.host,
+                port = peer.port,
+                expectedSpki = peer.spkiSha256,
+                bearerToken = peer.bearerToken,
+                grantId = grantId,
+                path = path,
+                newName = newName,
+                expectedModifiedAtEpochMs = expectedModifiedAtEpochMs,
+                idempotencyKey = UUID.randomUUID().toString(),
+            )
+        ) {
+            is W2ApiResult.Success -> RemoteFsResult.Success(Unit)
+            is W2ApiResult.HttpError -> RemoteFsResult.Error(res.message)
+            is W2ApiResult.Unauthorized -> RemoteFsResult.Error("Authentication expired.")
+            is W2ApiResult.CertificateMismatch -> RemoteFsResult.Error("Device verification failed.")
+            is W2ApiResult.NetworkError -> RemoteFsResult.Error("Connection interrupted. Refresh the folder to verify whether the rename completed.")
+        }
+    }
+
+    suspend fun deleteEntry(
+        macId: String,
+        grantId: String,
+        path: List<String>,
+        expectedModifiedAtEpochMs: Long?,
+    ): RemoteFsResult<Unit> {
+        val peer = resolveConnectedPeer(macId)
+            ?: return RemoteFsResult.Error("MacBook is not connected.")
+        return when (
+            val res = remoteFsApiClient.deleteMacEntry(
+                host = peer.host,
+                port = peer.port,
+                expectedSpki = peer.spkiSha256,
+                bearerToken = peer.bearerToken,
+                grantId = grantId,
+                path = path,
+                expectedModifiedAtEpochMs = expectedModifiedAtEpochMs,
+                idempotencyKey = UUID.randomUUID().toString(),
+            )
+        ) {
+            is W2ApiResult.Success -> RemoteFsResult.Success(Unit)
+            is W2ApiResult.HttpError -> RemoteFsResult.Error(res.message)
+            is W2ApiResult.Unauthorized -> RemoteFsResult.Error("Authentication expired.")
+            is W2ApiResult.CertificateMismatch -> RemoteFsResult.Error("Device verification failed.")
+            is W2ApiResult.NetworkError -> RemoteFsResult.Error("Connection interrupted. Refresh the folder to verify whether the item was deleted.")
+        }
+    }
+
+    suspend fun preparePreviewFile(
+        macId: String,
+        grantId: String,
+        path: List<String>,
+        entry: RemoteEntryDto,
+    ): RemoteFsResult<File> = withContext(Dispatchers.IO) {
+        if (entry.sizeBytes > MAX_PREVIEW_BYTES) {
+            return@withContext RemoteFsResult.Error("Files larger than 128 MiB cannot be previewed in-app. Download the file instead.")
+        }
+        val peer = resolveConnectedPeer(macId)
+            ?: return@withContext RemoteFsResult.Error("MacBook is not connected.")
+        val previewDir = File(stagingRoot, "remote_previews").apply { mkdirs() }
+        previewDir.listFiles()?.forEach { old ->
+            if (System.currentTimeMillis() - old.lastModified() > 300_000L) old.delete()
+        }
+        val safeLeaf = entry.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val target = File(previewDir, "${UUID.randomUUID()}-$safeLeaf")
+        val downloadRes = remoteFsApiClient.downloadMacFile(
+            host = peer.host,
+            port = peer.port,
+            expectedSpki = peer.spkiSha256,
+            bearerToken = peer.bearerToken,
+            grantId = grantId,
+            path = path,
+        ) { stream, contentLength, headerSha ->
+            if ((contentLength ?: entry.sizeBytes) > MAX_PREVIEW_BYTES) {
+                throw IllegalStateException("Preview exceeds 128 MiB limit")
+            }
+            val result = target.outputStream().use { out ->
+                com.droidbridge.android.transfer.StreamingEngine.copyAndHash(
+                    input = stream,
+                    output = out,
+                    totalBytes = contentLength ?: entry.sizeBytes,
+                    maxBytes = MAX_PREVIEW_BYTES,
+                )
+            }
+            if (headerSha != null && !result.sha256Hex.equals(headerSha, ignoreCase = true)) {
+                throw IllegalStateException("Preview integrity verification failed")
+            }
+            target
+        }
+        when (downloadRes) {
+            is W2ApiResult.Success -> RemoteFsResult.Success(downloadRes.data)
+            is W2ApiResult.HttpError -> {
+                target.delete()
+                RemoteFsResult.Error(downloadRes.message)
+            }
+            is W2ApiResult.Unauthorized -> {
+                target.delete()
+                RemoteFsResult.Error("Authentication expired.")
+            }
+            is W2ApiResult.CertificateMismatch -> {
+                target.delete()
+                RemoteFsResult.Error("Device verification failed.")
+            }
+            is W2ApiResult.NetworkError -> {
+                target.delete()
+                RemoteFsResult.Error(downloadRes.message)
+            }
+        }
+    }
+
+    companion object {
+        const val PREVIEW_CONFIRM_THRESHOLD_BYTES = 25L * 1024L * 1024L
+        const val MAX_PREVIEW_BYTES = 128L * 1024L * 1024L
     }
 
     suspend fun loadThumbnail(

@@ -46,6 +46,8 @@ class AndroidRemoteFsRelay(
     private val stagingDir: File,
 ) {
     private val contentResolver: ContentResolver = context.applicationContext.contentResolver
+    private val handledDedupeKeys = LinkedHashMap<String, AndroidRemoteCommandResponseDto>(256, 0.75f, true)
+    private val dedupeLock = Any()
 
     suspend fun syncGrantsForPeer(peer: AuthenticatedPeerConnection): Boolean {
         if (!peer.supportsRemoteFs) return false
@@ -81,6 +83,26 @@ class AndroidRemoteFsRelay(
         peer: AuthenticatedPeerConnection,
         cmd: AndroidRemoteCommandDto,
     ) {
+        val requestDedupeKey = "${peer.pairId}|req|${cmd.requestId}"
+        val idempotencyDedupeKey = cmd.idempotencyKey?.let { "${peer.pairId}|idem|$it" }
+        synchronized(dedupeLock) {
+            val cached = handledDedupeKeys[requestDedupeKey]
+                ?: idempotencyDedupeKey?.let { handledDedupeKeys[it] }
+            if (cached != null) {
+                return@synchronized cached
+            }
+            null
+        }?.let { cached ->
+            remoteFsApiClient.postAndroidCommandResponse(
+                host = peer.host,
+                port = peer.port,
+                expectedSpki = peer.spkiSha256,
+                bearerToken = peer.bearerToken,
+                response = cached.copy(requestId = cmd.requestId),
+            )
+            return
+        }
+
         val expires = cmd.expiresAtEpochMs
         if (expires != null && System.currentTimeMillis() > expires) {
             postError(peer, cmd.requestId, "EXPIRED", "Remote browse request expired")
@@ -103,8 +125,10 @@ class AndroidRemoteFsRelay(
             "stat" -> handleStat(peer, cmd, grant, path)
             "thumbnail" -> handleThumbnail(peer, cmd, grant, path)
             "download" -> handleDownload(peer, cmd, grant, path)
-            "upload" -> handleUpload(peer, cmd, grant, path)
-            "mkdir" -> handleMkdir(peer, cmd, grant, path)
+            "upload" -> handleUpload(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+            "mkdir" -> handleMkdir(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+            "rename" -> handleRename(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
+            "delete" -> handleDelete(peer, cmd, grant, path, requestDedupeKey, idempotencyDedupeKey)
             else -> postError(peer, cmd.requestId, "INVALID_REQUEST", "Unsupported operation")
         }
     }
@@ -116,19 +140,42 @@ class AndroidRemoteFsRelay(
         path: List<String>,
     ) = withContext(Dispatchers.IO) {
         val treeUri = Uri.parse(grant.treeUri)
-        val target = resolveNode(treeUri, path)
+        val resolution = resolveNodeCheckingDuplicates(treeUri, path)
+        if (resolution.isAmbiguous) {
+            postError(peer, cmd.requestId, "CONFLICT", "Ambiguous duplicate entry name")
+            return@withContext
+        }
+        val target = resolution.node
         if (target == null || !target.isDirectory) {
             postError(peer, cmd.requestId, "NOT_FOUND", "Directory not found")
             return@withContext
         }
+        val queryFilter = cmd.query?.trim()?.takeIf { it.isNotEmpty() }
         val allChildren = listChildren(treeUri, target.docId)
+            .let { children ->
+                if (queryFilter != null) {
+                    children.filter { it.name.contains(queryFilter, ignoreCase = true) }
+                } else {
+                    children
+                }
+            }
             .sortedWith(compareBy<SafDocNode>({ !it.isDirectory }, { it.name.lowercase() }))
-        val offset = cmd.cursor?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val offset = parseCursorOffset(cmd.cursor)
+        if (cmd.cursor != null && offset == null) {
+            postError(peer, cmd.requestId, "EXPIRED", "Listing cursor expired")
+            return@withContext
+        }
+        val startOffset = (offset ?: 0).coerceAtLeast(0)
         val limit = (cmd.limit ?: 100).coerceIn(1, 500)
-        val page = allChildren.drop(offset).take(limit)
-        val nextOffset = offset + page.size
-        val nextCursor = if (nextOffset < allChildren.size) nextOffset.toString() else null
+        val page = allChildren.drop(startOffset).take(limit)
+        val nextOffset = startOffset + page.size
+        val nextCursor = if (nextOffset < allChildren.size) {
+            "$nextOffset:${System.currentTimeMillis() + 300_000L}"
+        } else {
+            null
+        }
         val canWriteGrant = grant.access == AndroidFolderGrant.ACCESS_READ_WRITE
+        val canDeleteGrant = canWriteGrant && grant.allowDelete
         remoteFsApiClient.postAndroidCommandResponse(
             host = peer.host,
             port = peer.port,
@@ -138,7 +185,7 @@ class AndroidRemoteFsRelay(
                 v = 1,
                 requestId = cmd.requestId,
                 ok = true,
-                entries = page.map { it.toEntryDto(canWriteGrant) },
+                entries = page.map { it.toEntryDto(canWriteGrant, canDeleteGrant) },
                 nextCursor = nextCursor,
                 truncated = nextCursor != null,
             ),
@@ -152,12 +199,18 @@ class AndroidRemoteFsRelay(
         path: List<String>,
     ) = withContext(Dispatchers.IO) {
         val treeUri = Uri.parse(grant.treeUri)
-        val target = resolveNode(treeUri, path)
+        val resolution = resolveNodeCheckingDuplicates(treeUri, path)
+        if (resolution.isAmbiguous) {
+            postError(peer, cmd.requestId, "CONFLICT", "Ambiguous duplicate entry name")
+            return@withContext
+        }
+        val target = resolution.node
         if (target == null) {
             postError(peer, cmd.requestId, "NOT_FOUND", "Entry not found")
             return@withContext
         }
         val canWriteGrant = grant.access == AndroidFolderGrant.ACCESS_READ_WRITE
+        val canDeleteGrant = canWriteGrant && grant.allowDelete
         remoteFsApiClient.postAndroidCommandResponse(
             host = peer.host,
             port = peer.port,
@@ -167,7 +220,7 @@ class AndroidRemoteFsRelay(
                 v = 1,
                 requestId = cmd.requestId,
                 ok = true,
-                entry = target.toEntryDto(canWriteGrant),
+                entry = target.toEntryDto(canWriteGrant, canDeleteGrant),
             ),
         )
     }
@@ -271,6 +324,8 @@ class AndroidRemoteFsRelay(
         cmd: AndroidRemoteCommandDto,
         grant: AndroidFolderGrant,
         path: List<String>,
+        requestDedupeKey: String,
+        idempotencyDedupeKey: String?,
     ) = withContext(Dispatchers.IO) {
         if (grant.access != AndroidFolderGrant.ACCESS_READ_WRITE) {
             postError(peer, cmd.requestId, "DENIED", "Folder grant is read-only")
@@ -335,17 +390,19 @@ class AndroidRemoteFsRelay(
                 postError(peer, cmd.requestId, "INTERNAL", "Could not publish file into authorized folder")
                 return@withContext
             }
+            val resp = AndroidRemoteCommandResponseDto(
+                v = 1,
+                requestId = cmd.requestId,
+                ok = true,
+                created = true,
+            )
+            recordDedupe(requestDedupeKey, idempotencyDedupeKey, resp)
             remoteFsApiClient.postAndroidCommandResponse(
                 host = peer.host,
                 port = peer.port,
                 expectedSpki = peer.spkiSha256,
                 bearerToken = peer.bearerToken,
-                response = AndroidRemoteCommandResponseDto(
-                    v = 1,
-                    requestId = cmd.requestId,
-                    ok = true,
-                    created = true,
-                ),
+                response = resp,
             )
         } finally {
             stagedPart.delete()
@@ -357,6 +414,8 @@ class AndroidRemoteFsRelay(
         cmd: AndroidRemoteCommandDto,
         grant: AndroidFolderGrant,
         path: List<String>,
+        requestDedupeKey: String,
+        idempotencyDedupeKey: String?,
     ) = withContext(Dispatchers.IO) {
         if (grant.access != AndroidFolderGrant.ACCESS_READ_WRITE) {
             postError(peer, cmd.requestId, "DENIED", "Folder grant is read-only")
@@ -406,18 +465,164 @@ class AndroidRemoteFsRelay(
             postError(peer, cmd.requestId, "INTERNAL", "Failed to create directory")
             return@withContext
         }
+        val resp = AndroidRemoteCommandResponseDto(
+            v = 1,
+            requestId = cmd.requestId,
+            ok = true,
+            created = true,
+        )
+        recordDedupe(requestDedupeKey, idempotencyDedupeKey, resp)
         remoteFsApiClient.postAndroidCommandResponse(
             host = peer.host,
             port = peer.port,
             expectedSpki = peer.spkiSha256,
             bearerToken = peer.bearerToken,
-            response = AndroidRemoteCommandResponseDto(
-                v = 1,
-                requestId = cmd.requestId,
-                ok = true,
-                created = true,
-            ),
+            response = resp,
         )
+    }
+
+    private suspend fun handleRename(
+        peer: AuthenticatedPeerConnection,
+        cmd: AndroidRemoteCommandDto,
+        grant: AndroidFolderGrant,
+        path: List<String>,
+        requestDedupeKey: String,
+        idempotencyDedupeKey: String?,
+    ) = withContext(Dispatchers.IO) {
+        if (grant.access != AndroidFolderGrant.ACCESS_READ_WRITE) {
+            postError(peer, cmd.requestId, "DENIED", "Folder grant is read-only")
+            return@withContext
+        }
+        val newName = cmd.newName
+        if (path.isEmpty() || newName == null || !RemotePathValidator.isValidSegment(newName)) {
+            postError(peer, cmd.requestId, "INVALID_REQUEST", "Valid target path and newName are required")
+            return@withContext
+        }
+        val treeUri = Uri.parse(grant.treeUri)
+        val parentRes = resolveNodeCheckingDuplicates(treeUri, path.dropLast(1))
+        if (parentRes.isAmbiguous) {
+            postError(peer, cmd.requestId, "CONFLICT", "Ambiguous duplicate entry name")
+            return@withContext
+        }
+        val parent = parentRes.node
+        if (parent == null || !parent.isDirectory) {
+            postError(peer, cmd.requestId, "NOT_FOUND", "Parent directory not found")
+            return@withContext
+        }
+        val children = listChildren(treeUri, parent.docId)
+        val matching = children.filter { it.name == path.last() }
+        if (matching.size > 1) {
+            postError(peer, cmd.requestId, "CONFLICT", "Ambiguous duplicate entry name")
+            return@withContext
+        }
+        val target = matching.firstOrNull()
+        if (target == null) {
+            postError(peer, cmd.requestId, "NOT_FOUND", "Entry not found")
+            return@withContext
+        }
+        if (cmd.expectedModifiedAtEpochMs != null && target.modifiedAtEpochMs != cmd.expectedModifiedAtEpochMs) {
+            postError(peer, cmd.requestId, "INVALID_STATE", "Item was modified; refresh and try again")
+            return@withContext
+        }
+        if (children.any { it.name == newName }) {
+            postError(peer, cmd.requestId, "CONFLICT", "An item named \"$newName\" already exists")
+            return@withContext
+        }
+        val renamedUri = runCatching {
+            DocumentsContract.renameDocument(contentResolver, target.uri, newName)
+        }.getOrNull()
+        if (renamedUri == null) {
+            postError(peer, cmd.requestId, "INTERNAL", "Failed to rename item")
+            return@withContext
+        }
+        val resp = AndroidRemoteCommandResponseDto(v = 1, requestId = cmd.requestId, ok = true)
+        recordDedupe(requestDedupeKey, idempotencyDedupeKey, resp)
+        remoteFsApiClient.postAndroidCommandResponse(
+            host = peer.host,
+            port = peer.port,
+            expectedSpki = peer.spkiSha256,
+            bearerToken = peer.bearerToken,
+            response = resp,
+        )
+    }
+
+    private suspend fun handleDelete(
+        peer: AuthenticatedPeerConnection,
+        cmd: AndroidRemoteCommandDto,
+        grant: AndroidFolderGrant,
+        path: List<String>,
+        requestDedupeKey: String,
+        idempotencyDedupeKey: String?,
+    ) = withContext(Dispatchers.IO) {
+        if (grant.access != AndroidFolderGrant.ACCESS_READ_WRITE || !grant.allowDelete) {
+            postError(peer, cmd.requestId, "DENIED", "Delete permission is disabled for this folder")
+            return@withContext
+        }
+        if (path.isEmpty()) {
+            postError(peer, cmd.requestId, "INVALID_REQUEST", "Cannot delete grant root")
+            return@withContext
+        }
+        val treeUri = Uri.parse(grant.treeUri)
+        val resolution = resolveNodeCheckingDuplicates(treeUri, path)
+        if (resolution.isAmbiguous) {
+            postError(peer, cmd.requestId, "CONFLICT", "Ambiguous duplicate entry name")
+            return@withContext
+        }
+        val target = resolution.node
+        if (target == null) {
+            postError(peer, cmd.requestId, "NOT_FOUND", "Entry not found")
+            return@withContext
+        }
+        if (cmd.expectedModifiedAtEpochMs != null && target.modifiedAtEpochMs != cmd.expectedModifiedAtEpochMs) {
+            postError(peer, cmd.requestId, "INVALID_STATE", "Item was modified; refresh and try again")
+            return@withContext
+        }
+        if (target.isDirectory && listChildren(treeUri, target.docId).isNotEmpty()) {
+            postError(peer, cmd.requestId, "CONFLICT", "Directory is not empty")
+            return@withContext
+        }
+        val deleted = runCatching { DocumentsContract.deleteDocument(contentResolver, target.uri) }.getOrDefault(false)
+        if (!deleted) {
+            postError(peer, cmd.requestId, "INTERNAL", "Failed to delete item")
+            return@withContext
+        }
+        val resp = AndroidRemoteCommandResponseDto(v = 1, requestId = cmd.requestId, ok = true)
+        recordDedupe(requestDedupeKey, idempotencyDedupeKey, resp)
+        remoteFsApiClient.postAndroidCommandResponse(
+            host = peer.host,
+            port = peer.port,
+            expectedSpki = peer.spkiSha256,
+            bearerToken = peer.bearerToken,
+            response = resp,
+        )
+    }
+
+    private fun recordDedupe(
+        requestDedupeKey: String,
+        idempotencyDedupeKey: String?,
+        response: AndroidRemoteCommandResponseDto,
+    ) {
+        synchronized(dedupeLock) {
+            if (handledDedupeKeys.size >= 256) {
+                val oldest = handledDedupeKeys.keys.firstOrNull()
+                if (oldest != null) handledDedupeKeys.remove(oldest)
+            }
+            handledDedupeKeys[requestDedupeKey] = response
+            if (idempotencyDedupeKey != null) {
+                handledDedupeKeys[idempotencyDedupeKey] = response
+            }
+        }
+    }
+
+    private fun parseCursorOffset(cursor: String?): Int? {
+        if (cursor == null) return 0
+        val parts = cursor.split(':')
+        val offset = parts.firstOrNull()?.toIntOrNull() ?: return null
+        if (parts.size >= 2) {
+            val expiresAt = parts[1].toLongOrNull() ?: return null
+            if (System.currentTimeMillis() > expiresAt) return null
+        }
+        return offset
     }
 
     private suspend fun postError(
@@ -441,18 +646,27 @@ class AndroidRemoteFsRelay(
         )
     }
 
-    private fun resolveNode(treeUri: Uri, path: List<String>): SafDocNode? {
+    private data class NodeResolution(
+        val node: SafDocNode? = null,
+        val isAmbiguous: Boolean = false,
+    )
+
+    private fun resolveNodeCheckingDuplicates(treeUri: Uri, path: List<String>): NodeResolution {
         var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        var currentNode = queryNode(treeUri, currentDocId) ?: return null
+        var currentNode = queryNode(treeUri, currentDocId) ?: return NodeResolution()
         for (segment in path) {
-            if (!currentNode.isDirectory) return null
-            val child = listChildren(treeUri, currentDocId).firstOrNull { it.name == segment }
-                ?: return null
+            if (!currentNode.isDirectory) return NodeResolution()
+            val matches = listChildren(treeUri, currentDocId).filter { it.name == segment }
+            if (matches.size > 1) return NodeResolution(isAmbiguous = true)
+            val child = matches.firstOrNull() ?: return NodeResolution()
             currentDocId = child.docId
             currentNode = child
         }
-        return currentNode
+        return NodeResolution(node = currentNode)
     }
+
+    private fun resolveNode(treeUri: Uri, path: List<String>): SafDocNode? =
+        resolveNodeCheckingDuplicates(treeUri, path).node
 
     private fun queryNode(treeUri: Uri, docId: String): SafDocNode? {
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
@@ -516,7 +730,7 @@ class AndroidRemoteFsRelay(
         )
     }
 
-    private fun SafDocNode.toEntryDto(canWriteGrant: Boolean): RemoteEntryDto = RemoteEntryDto(
+    private fun SafDocNode.toEntryDto(canWriteGrant: Boolean, canDeleteGrant: Boolean): RemoteEntryDto = RemoteEntryDto(
         name = name,
         kind = if (isDirectory) "directory" else "file",
         sizeBytes = if (isDirectory) 0L else sizeBytes,
@@ -524,6 +738,7 @@ class AndroidRemoteFsRelay(
         mimeType = mimeType,
         canRead = true,
         canWrite = canWriteGrant,
+        canDelete = canDeleteGrant,
         hasThumbnail = !isDirectory && isVisualMime(mimeType),
     )
 

@@ -53,6 +53,7 @@ fun SettingsScreen(
     onClearSafFolder: () -> Unit = {},
     onAddFolderGrant: (macId: String, Uri) -> Unit = { _, _ -> },
     onToggleGrantAccess: (grantId: String) -> Unit = {},
+    onToggleGrantAllowDelete: (grantId: String) -> Unit = {},
     onRevokeFolderGrant: (grantId: String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -261,31 +262,51 @@ fun SettingsScreen(
                         }
                     }
                     uiState.folderGrants.forEach { grant ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = grant.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.primaryText,
-                                )
-                                Text(
-                                    text = if (grant.access == "read_write") "Read & write" else "Read-only",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.secondaryText,
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = grant.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.primaryText,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(if (grant.access == "read_write") "Read & write" else "Read-only")
+                                            if (grant.access == "read_write" && grant.allowDelete) {
+                                                append(" • Delete allowed")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                    )
+                                }
+                                TextButton(onClick = { onToggleGrantAccess(grant.grantId) }) {
+                                    Text(
+                                        text = if (grant.access == "read_write") "Set Read-only" else "Allow Write",
+                                        color = colors.primaryAccent,
+                                    )
+                                }
+                                TextButton(onClick = { onRevokeFolderGrant(grant.grantId) }) {
+                                    Text("Revoke", color = colors.error)
+                                }
                             }
-                            TextButton(onClick = { onToggleGrantAccess(grant.grantId) }) {
-                                Text(
-                                    text = if (grant.access == "read_write") "Set Read-only" else "Allow Write",
-                                    color = colors.primaryAccent,
-                                )
-                            }
-                            TextButton(onClick = { onRevokeFolderGrant(grant.grantId) }) {
-                                Text("Revoke", color = colors.error)
+                            if (grant.access == "read_write") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(onClick = { onToggleGrantAllowDelete(grant.grantId) }) {
+                                        Text(
+                                            text = if (grant.allowDelete) "Disable Delete" else "Allow Delete",
+                                            color = if (grant.allowDelete) colors.warning else colors.secondaryText,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

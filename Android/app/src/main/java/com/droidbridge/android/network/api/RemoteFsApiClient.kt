@@ -9,6 +9,7 @@ import com.droidbridge.android.network.protocol.RemoteGrantDto
 import com.droidbridge.android.network.protocol.RemoteGrantsResponseDto
 import com.droidbridge.android.network.protocol.RemoteListResponseDto
 import com.droidbridge.android.network.protocol.RemoteMkdirResponseDto
+import com.droidbridge.android.network.protocol.RemoteMutationResponseDto
 import com.droidbridge.android.network.protocol.RemotePathValidator
 import com.droidbridge.android.network.protocol.RemoteStatResponseDto
 import com.droidbridge.android.transfer.SourceChangedException
@@ -73,13 +74,15 @@ class RemoteFsApiClient(
         bearerToken: String,
         grantId: String,
         path: List<String>,
+        query: String? = null,
         cursor: String? = null,
         limit: Int = 100,
     ): W2ApiResult<RemoteListResponseDto> {
         val encodedPath = encodeParam(RemotePathValidator.encodeQueryPath(path))
         val boundedLimit = limit.coerceIn(1, 500)
+        val queryPart = query?.trim()?.takeIf { it.isNotEmpty() }?.let { "&query=${encodeParam(it.take(128))}" }.orEmpty()
         val cursorPart = cursor?.let { "&cursor=${encodeParam(it)}" }.orEmpty()
-        val route = "/v1/fs/mac/list?grantId=${encodeParam(grantId)}&path=$encodedPath&limit=$boundedLimit$cursorPart"
+        val route = "/v1/fs/mac/list?grantId=${encodeParam(grantId)}&path=$encodedPath&limit=$boundedLimit$queryPart$cursorPart"
         return apiClient.executeJsonGet(
             host = host,
             port = port,
@@ -169,15 +172,68 @@ class RemoteFsApiClient(
         bearerToken: String,
         grantId: String,
         path: List<String>,
+        idempotencyKey: String? = null,
     ): W2ApiResult<RemoteMkdirResponseDto> = apiClient.executeJsonPost(
         host = host,
         port = port,
         path = "/v1/fs/mac/mkdir",
         expectedSpki = expectedSpki,
         bearerToken = bearerToken,
-        bodyJson = RemoteFsJsonParser.encodeMkdirRequest(grantId, path),
+        bodyJson = RemoteFsJsonParser.encodeMkdirRequest(grantId, path, idempotencyKey),
         expectedCodes = setOf(200, 201),
         parser = RemoteFsJsonParser::parseMkdirResponse,
+    )
+
+    suspend fun renameMacEntry(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        grantId: String,
+        path: List<String>,
+        newName: String,
+        expectedModifiedAtEpochMs: Long? = null,
+        idempotencyKey: String? = null,
+    ): W2ApiResult<RemoteMutationResponseDto> = apiClient.executeJsonPost(
+        host = host,
+        port = port,
+        path = "/v1/fs/mac/rename",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        bodyJson = RemoteFsJsonParser.encodeRenameRequest(
+            grantId = grantId,
+            path = path,
+            newName = newName,
+            expectedModifiedAtEpochMs = expectedModifiedAtEpochMs,
+            idempotencyKey = idempotencyKey,
+        ),
+        expectedCodes = setOf(200),
+        parser = RemoteFsJsonParser::parseMutationResponse,
+    )
+
+    suspend fun deleteMacEntry(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        grantId: String,
+        path: List<String>,
+        expectedModifiedAtEpochMs: Long? = null,
+        idempotencyKey: String? = null,
+    ): W2ApiResult<RemoteMutationResponseDto> = apiClient.executeJsonPost(
+        host = host,
+        port = port,
+        path = "/v1/fs/mac/delete",
+        expectedSpki = expectedSpki,
+        bearerToken = bearerToken,
+        bodyJson = RemoteFsJsonParser.encodeDeleteRequest(
+            grantId = grantId,
+            path = path,
+            expectedModifiedAtEpochMs = expectedModifiedAtEpochMs,
+            idempotencyKey = idempotencyKey,
+        ),
+        expectedCodes = setOf(200),
+        parser = RemoteFsJsonParser::parseMutationResponse,
     )
 
     suspend fun <T> downloadMacFile(

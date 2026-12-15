@@ -91,7 +91,7 @@ class Phase3RemoteFsTest {
         }
         assertThrows(ProtocolValidationException::class.java) {
             RemoteFsJsonParser.parseAndroidRequestsResponse(
-                """{"v":1,"requests":[{"requestId":"44444444-4444-4444-8444-444444444444","op":"delete","grantId":"33333333-3333-4333-8333-333333333333"}]}""",
+                """{"v":1,"requests":[{"requestId":"44444444-4444-4444-8444-444444444444","op":"chmod","grantId":"33333333-3333-4333-8333-333333333333"}]}""",
             )
         }
         val parsed = RemoteFsJsonParser.parseListResponse(
@@ -113,11 +113,22 @@ class Phase3RemoteFsTest {
         val gB = store.addGrantByUriString(pairId = "pair-b", treeUriString = uriB, displayName = "Docs B")
 
         assertEquals(AndroidFolderGrant.ACCESS_READ_ONLY, gA.access)
+        assertFalse(gA.allowDelete)
         assertEquals(listOf(gA.grantId), store.grantsForPair("pair-a").map { it.grantId })
         assertNull(store.findGrantForPair("pair-b", gA.grantId))
 
+        // allowDelete cannot be enabled while read_only
+        store.setGrantAllowDelete(gA.grantId, true)
+        assertFalse(store.findGrantForPair("pair-a", gA.grantId)!!.allowDelete)
+
         store.setGrantAccess(gA.grantId, AndroidFolderGrant.ACCESS_READ_WRITE)
         assertEquals(AndroidFolderGrant.ACCESS_READ_WRITE, store.findGrantForPair("pair-a", gA.grantId)?.access)
+        store.setGrantAllowDelete(gA.grantId, true)
+        assertTrue(store.findGrantForPair("pair-a", gA.grantId)!!.allowDelete)
+
+        // Switching back to read_only automatically disables allowDelete
+        store.setGrantAccess(gA.grantId, AndroidFolderGrant.ACCESS_READ_ONLY)
+        assertFalse(store.findGrantForPair("pair-a", gA.grantId)!!.allowDelete)
 
         store.revokeAllForPair("pair-a")
         assertTrue(store.grantsForPair("pair-a").isEmpty())
@@ -212,7 +223,7 @@ class Phase3RemoteFsTest {
                 server.port,
                 "0".repeat(64),
                 "tok",
-                listOf(RemoteGrantDto(grantId, "Shared", "read_only", 10L)),
+                listOf(RemoteGrantDto(grantId, "Shared", "read_only", allowDelete = false, createdAtEpochMs = 10L)),
             )
             assertTrue(syncRes is W2ApiResult.Success)
 
@@ -234,6 +245,53 @@ class Phase3RemoteFsTest {
             )
             assertTrue(ackRes is W2ApiResult.Success)
             assertFalse((pollRes.data.requests.single().op == "delete"))
+
+            // 6. search query + 410 EXPIRED cursor + rename + delete
+            server.enqueue(
+                MockResponse().setResponseCode(410).setBody("""{"v":1,"error":{"code":"EXPIRED","message":"Cursor expired"}}"""),
+            )
+            val expiredRes = remoteFs.listMacDirectory(
+                "127.0.0.1",
+                server.port,
+                "0".repeat(64),
+                "tok",
+                grantId,
+                emptyList(),
+                query = "report",
+                cursor = "100:1",
+            )
+            assertTrue(expiredRes is W2ApiResult.HttpError && expiredRes.httpCode == 410)
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody("""{"v":1,"grantId":"$grantId","path":["a.txt"],"ok":true,"newName":"b.txt"}"""),
+            )
+            val renameRes = remoteFs.renameMacEntry(
+                "127.0.0.1",
+                server.port,
+                "0".repeat(64),
+                "tok",
+                grantId,
+                listOf("a.txt"),
+                "b.txt",
+                expectedModifiedAtEpochMs = 1000L,
+                idempotencyKey = reqId,
+            )
+            assertTrue(renameRes is W2ApiResult.Success)
+
+            server.enqueue(
+                MockResponse().setResponseCode(409).setBody("""{"v":1,"error":{"code":"CONFLICT","message":"Directory is not empty"}}"""),
+            )
+            val deleteNonEmptyRes = remoteFs.deleteMacEntry(
+                "127.0.0.1",
+                server.port,
+                "0".repeat(64),
+                "tok",
+                grantId,
+                listOf("nonEmptyDir"),
+                expectedModifiedAtEpochMs = 1000L,
+                idempotencyKey = reqId,
+            )
+            assertTrue(deleteNonEmptyRes is W2ApiResult.HttpError && deleteNonEmptyRes.httpCode == 409)
         } finally {
             server.shutdown()
         }

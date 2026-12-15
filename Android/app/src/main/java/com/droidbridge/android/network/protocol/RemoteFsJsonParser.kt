@@ -9,7 +9,7 @@ import kotlinx.serialization.encodeToString
 object RemoteFsJsonParser {
     private val ALLOWED_ACCESS = setOf("read_only", "read_write")
     private val ALLOWED_KINDS = setOf("file", "directory")
-    private val ALLOWED_OPS = setOf("list", "stat", "thumbnail", "download", "upload", "mkdir")
+    private val ALLOWED_OPS = setOf("list", "stat", "thumbnail", "download", "upload", "mkdir", "rename", "delete")
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
     fun parseGrantsResponse(rawJson: String): RemoteGrantsResponseDto {
@@ -45,6 +45,19 @@ object RemoteFsJsonParser {
         return dto
     }
 
+    fun parseMutationResponse(rawJson: String): RemoteMutationResponseDto {
+        val dto: RemoteMutationResponseDto = ProtocolJsonParser.decodeStrict(rawJson)
+        ProtocolJsonParser.requireVersion(dto.v)
+        ProtocolJsonParser.requireUuid(dto.grantId, "grantId")
+        RemotePathValidator.validateSegments(dto.path)
+        dto.newName?.let {
+            if (!RemotePathValidator.isValidSegment(it)) {
+                throw ProtocolValidationException("Invalid newName")
+            }
+        }
+        return dto
+    }
+
     fun parseAndroidRequestsResponse(rawJson: String): AndroidRemoteRequestsResponseDto {
         val dto: AndroidRemoteRequestsResponseDto = ProtocolJsonParser.decodeStrict(rawJson)
         ProtocolJsonParser.requireVersion(dto.v)
@@ -52,11 +65,56 @@ object RemoteFsJsonParser {
         return dto
     }
 
-    fun encodeMkdirRequest(grantId: String, path: List<String>): String {
+    fun encodeMkdirRequest(grantId: String, path: List<String>, idempotencyKey: String? = null): String {
         ProtocolJsonParser.requireUuid(grantId, "grantId")
         RemotePathValidator.validateSegments(path)
         return ProtocolJsonParser.strictJson.encodeToString(
-            RemoteMkdirRequestDto(v = 1, grantId = grantId, path = path),
+            RemoteMkdirRequestDto(v = 1, grantId = grantId, path = path, idempotencyKey = idempotencyKey),
+        )
+    }
+
+    fun encodeRenameRequest(
+        grantId: String,
+        path: List<String>,
+        newName: String,
+        expectedModifiedAtEpochMs: Long? = null,
+        idempotencyKey: String? = null,
+    ): String {
+        ProtocolJsonParser.requireUuid(grantId, "grantId")
+        RemotePathValidator.validateSegments(path)
+        if (path.isEmpty()) throw ProtocolValidationException("Rename path cannot be empty")
+        if (!RemotePathValidator.isValidSegment(newName)) {
+            throw ProtocolValidationException("Invalid newName")
+        }
+        return ProtocolJsonParser.strictJson.encodeToString(
+            RemoteRenameRequestDto(
+                v = 1,
+                grantId = grantId,
+                path = path,
+                newName = newName,
+                expectedModifiedAtEpochMs = expectedModifiedAtEpochMs,
+                idempotencyKey = idempotencyKey,
+            ),
+        )
+    }
+
+    fun encodeDeleteRequest(
+        grantId: String,
+        path: List<String>,
+        expectedModifiedAtEpochMs: Long? = null,
+        idempotencyKey: String? = null,
+    ): String {
+        ProtocolJsonParser.requireUuid(grantId, "grantId")
+        RemotePathValidator.validateSegments(path)
+        if (path.isEmpty()) throw ProtocolValidationException("Delete path cannot be empty")
+        return ProtocolJsonParser.strictJson.encodeToString(
+            RemoteDeleteRequestDto(
+                v = 1,
+                grantId = grantId,
+                path = path,
+                expectedModifiedAtEpochMs = expectedModifiedAtEpochMs,
+                idempotencyKey = idempotencyKey,
+            ),
         )
     }
 
@@ -103,6 +161,12 @@ object RemoteFsJsonParser {
             throw ProtocolValidationException("Unsupported remote fs op: ${cmd.op}")
         }
         RemotePathValidator.validateSegments(cmd.path)
+        if (cmd.query != null && cmd.query.length > 128) {
+            throw ProtocolValidationException("Search query exceeds 128 characters")
+        }
+        if (cmd.newName != null && !RemotePathValidator.isValidSegment(cmd.newName)) {
+            throw ProtocolValidationException("Invalid newName in command")
+        }
         if (cmd.limit != null && (cmd.limit < 1 || cmd.limit > 500)) {
             throw ProtocolValidationException("Invalid pagination limit: ${cmd.limit}")
         }

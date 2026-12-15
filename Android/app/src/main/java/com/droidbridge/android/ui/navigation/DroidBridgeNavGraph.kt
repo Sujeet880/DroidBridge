@@ -309,6 +309,11 @@ fun DroidBridgeApp(container: AppContainer) {
                     onDownloadFile = vm::downloadFile,
                     onUploadFile = vm::uploadFile,
                     onCreateFolder = vm::createFolder,
+                    onSearchQueryChange = vm::updateSearchQuery,
+                    onRenameEntry = vm::renameEntry,
+                    onDeleteEntry = vm::deleteEntry,
+                    onOpenPreview = vm::openPreview,
+                    onDismissPreview = vm::dismissPreview,
                     onClearStatusMessage = vm::clearStatusMessage,
                 )
             }
@@ -325,6 +330,7 @@ fun DroidBridgeApp(container: AppContainer) {
                     onClearSafFolder = { vm.updateSafDestinationTreeUri(null) },
                     onAddFolderGrant = vm::addFolderGrant,
                     onToggleGrantAccess = vm::toggleGrantAccess,
+                    onToggleGrantAllowDelete = vm::toggleGrantAllowDelete,
                     onRevokeFolderGrant = vm::revokeFolderGrant,
                 )
             }

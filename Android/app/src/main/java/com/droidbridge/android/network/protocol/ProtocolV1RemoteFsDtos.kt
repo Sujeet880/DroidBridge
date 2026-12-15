@@ -12,6 +12,7 @@ data class RemoteGrantDto(
     val grantId: String,
     val name: String,
     val access: String,
+    val allowDelete: Boolean = false,
     val createdAtEpochMs: Long,
 )
 
@@ -30,6 +31,7 @@ data class RemoteEntryDto(
     val mimeType: String? = null,
     val canRead: Boolean = true,
     val canWrite: Boolean = false,
+    val canDelete: Boolean = false,
     val hasThumbnail: Boolean = false,
 )
 
@@ -56,6 +58,35 @@ data class RemoteMkdirRequestDto(
     val v: Int = 1,
     val grantId: String,
     val path: List<String>,
+    val idempotencyKey: String? = null,
+)
+
+@Serializable
+data class RemoteRenameRequestDto(
+    val v: Int = 1,
+    val grantId: String,
+    val path: List<String>,
+    val newName: String,
+    val expectedModifiedAtEpochMs: Long? = null,
+    val idempotencyKey: String? = null,
+)
+
+@Serializable
+data class RemoteDeleteRequestDto(
+    val v: Int = 1,
+    val grantId: String,
+    val path: List<String>,
+    val expectedModifiedAtEpochMs: Long? = null,
+    val idempotencyKey: String? = null,
+)
+
+@Serializable
+data class RemoteMutationResponseDto(
+    val v: Int,
+    val grantId: String,
+    val path: List<String> = emptyList(),
+    val ok: Boolean = true,
+    val newName: String? = null,
 )
 
 @Serializable
@@ -78,10 +109,14 @@ data class AndroidRemoteCommandDto(
     val op: String,
     val grantId: String,
     val path: List<String> = emptyList(),
+    val query: String? = null,
     val cursor: String? = null,
     val limit: Int? = null,
     val maxSize: Int? = null,
     val overwrite: String? = null,
+    val newName: String? = null,
+    val expectedModifiedAtEpochMs: Long? = null,
+    val idempotencyKey: String? = null,
     val expiresAtEpochMs: Long? = null,
     val expectedSizeBytes: Long? = null,
     val expectedSha256: String? = null,

@@ -19,11 +19,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+import java.io.File
+
 data class BrowseMacUiState(
     val selectedDevice: MacDevice? = null,
     val grants: List<RemoteGrantDto> = emptyList(),
     val selectedGrant: RemoteGrantDto? = null,
     val currentPath: List<String> = emptyList(),
+    val searchQuery: String = "",
     val entries: List<RemoteEntryDto> = emptyList(),
     val nextCursor: String? = null,
     val isLoading: Boolean = false,
@@ -32,6 +35,9 @@ data class BrowseMacUiState(
     val isUnsupported: Boolean = false,
     val statusMessage: String? = null,
     val thumbnails: Map<String, ByteArray> = emptyMap(),
+    val isPreviewLoading: Boolean = false,
+    val previewEntry: RemoteEntryDto? = null,
+    val previewFile: File? = null,
 )
 
 class BrowseMacViewModel(
@@ -113,19 +119,28 @@ class BrowseMacViewModel(
             it.copy(
                 selectedGrant = grant,
                 currentPath = emptyList(),
+                searchQuery = "",
                 entries = emptyList(),
                 nextCursor = null,
                 thumbnails = emptyMap(),
                 errorMessage = null,
             )
         }
-        loadDirectory(grant.grantId, emptyList(), cursor = null, append = false)
+        loadDirectory(grant.grantId, emptyList(), query = "", cursor = null, append = false)
     }
 
     fun openDirectory(name: String) {
         val grant = _uiState.value.selectedGrant ?: return
         val nextPath = _uiState.value.currentPath + name
-        loadDirectory(grant.grantId, nextPath, cursor = null, append = false)
+        _uiState.update { it.copy(searchQuery = "") }
+        loadDirectory(grant.grantId, nextPath, query = "", cursor = null, append = false)
+    }
+
+    fun updateSearchQuery(query: String) {
+        val grant = _uiState.value.selectedGrant ?: return
+        val trimmed = query.take(128)
+        _uiState.update { it.copy(searchQuery = trimmed) }
+        loadDirectory(grant.grantId, _uiState.value.currentPath, query = trimmed, cursor = null, append = false)
     }
 
     fun navigateToBreadcrumb(index: Int) {
@@ -135,6 +150,7 @@ class BrowseMacViewModel(
                 it.copy(
                     selectedGrant = null,
                     currentPath = emptyList(),
+                    searchQuery = "",
                     entries = emptyList(),
                     nextCursor = null,
                     errorMessage = null,
@@ -143,19 +159,22 @@ class BrowseMacViewModel(
             return
         }
         val nextPath = _uiState.value.currentPath.take(index)
-        loadDirectory(grant.grantId, nextPath, cursor = null, append = false)
+        _uiState.update { it.copy(searchQuery = "") }
+        loadDirectory(grant.grantId, nextPath, query = "", cursor = null, append = false)
     }
 
     fun navigateUp(): Boolean {
         val state = _uiState.value
         val grant = state.selectedGrant ?: return false
         return if (state.currentPath.isNotEmpty()) {
-            loadDirectory(grant.grantId, state.currentPath.dropLast(1), cursor = null, append = false)
+            _uiState.update { it.copy(searchQuery = "") }
+            loadDirectory(grant.grantId, state.currentPath.dropLast(1), query = "", cursor = null, append = false)
             true
         } else {
             _uiState.update {
                 it.copy(
                     selectedGrant = null,
+                    searchQuery = "",
                     entries = emptyList(),
                     nextCursor = null,
                     errorMessage = null,
@@ -170,7 +189,7 @@ class BrowseMacViewModel(
         val grant = state.selectedGrant ?: return
         val cursor = state.nextCursor ?: return
         if (state.isLoadingMore || state.isLoading) return
-        loadDirectory(grant.grantId, state.currentPath, cursor = cursor, append = true)
+        loadDirectory(grant.grantId, state.currentPath, query = state.searchQuery, cursor = cursor, append = true)
     }
 
     fun refreshCurrent() {
@@ -179,7 +198,7 @@ class BrowseMacViewModel(
         if (grant == null) {
             loadGrants()
         } else {
-            loadDirectory(grant.grantId, state.currentPath, cursor = null, append = false)
+            loadDirectory(grant.grantId, state.currentPath, query = state.searchQuery, cursor = null, append = false)
         }
     }
 
@@ -246,11 +265,99 @@ class BrowseMacViewModel(
             when (val res = remoteBrowseRepository.createDirectory(device.id, grant.grantId, state.currentPath + trimmed)) {
                 is RemoteFsResult.Success -> {
                     _uiState.update { it.copy(statusMessage = "Created folder \"$trimmed\"") }
-                    loadDirectory(grant.grantId, state.currentPath, cursor = null, append = false)
+                    loadDirectory(grant.grantId, state.currentPath, query = state.searchQuery, cursor = null, append = false)
                 }
                 is RemoteFsResult.Error -> _uiState.update { it.copy(errorMessage = res.message) }
             }
         }
+    }
+
+    fun renameEntry(entry: RemoteEntryDto, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed == entry.name) return
+        val state = _uiState.value
+        val device = state.selectedDevice ?: return
+        val grant = state.selectedGrant ?: return
+        viewModelScope.launch {
+            when (
+                val res = remoteBrowseRepository.renameEntry(
+                    macId = device.id,
+                    grantId = grant.grantId,
+                    path = state.currentPath + entry.name,
+                    newName = trimmed,
+                    expectedModifiedAtEpochMs = entry.modifiedAtEpochMs,
+                )
+            ) {
+                is RemoteFsResult.Success -> {
+                    _uiState.update { it.copy(statusMessage = "Renamed to \"$trimmed\"") }
+                    loadDirectory(grant.grantId, state.currentPath, query = state.searchQuery, cursor = null, append = false)
+                }
+                is RemoteFsResult.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+            }
+        }
+    }
+
+    fun deleteEntry(entry: RemoteEntryDto) {
+        val state = _uiState.value
+        val device = state.selectedDevice ?: return
+        val grant = state.selectedGrant ?: return
+        viewModelScope.launch {
+            when (
+                val res = remoteBrowseRepository.deleteEntry(
+                    macId = device.id,
+                    grantId = grant.grantId,
+                    path = state.currentPath + entry.name,
+                    expectedModifiedAtEpochMs = entry.modifiedAtEpochMs,
+                )
+            ) {
+                is RemoteFsResult.Success -> {
+                    _uiState.update { it.copy(statusMessage = "Deleted \"${entry.name}\"") }
+                    loadDirectory(grant.grantId, state.currentPath, query = state.searchQuery, cursor = null, append = false)
+                }
+                is RemoteFsResult.Error -> _uiState.update { it.copy(errorMessage = res.message) }
+            }
+        }
+    }
+
+    fun openPreview(entry: RemoteEntryDto) {
+        val state = _uiState.value
+        val device = state.selectedDevice ?: return
+        val grant = state.selectedGrant ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPreviewLoading = true, errorMessage = null) }
+            when (
+                val res = remoteBrowseRepository.preparePreviewFile(
+                    macId = device.id,
+                    grantId = grant.grantId,
+                    path = state.currentPath + entry.name,
+                    entry = entry,
+                )
+            ) {
+                is RemoteFsResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isPreviewLoading = false,
+                            previewEntry = entry,
+                            previewFile = res.data,
+                        )
+                    }
+                }
+                is RemoteFsResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isPreviewLoading = false,
+                            errorMessage = res.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissPreview() {
+        val file = _uiState.value.previewFile
+        _uiState.update { it.copy(previewEntry = null, previewFile = null) }
+        file?.delete()
     }
 
     fun clearStatusMessage() {
@@ -260,6 +367,7 @@ class BrowseMacViewModel(
     private fun loadDirectory(
         grantId: String,
         path: List<String>,
+        query: String,
         cursor: String?,
         append: Boolean,
     ) {
@@ -272,7 +380,15 @@ class BrowseMacViewModel(
                     it.copy(isLoading = true, currentPath = path, errorMessage = null)
                 }
             }
-            when (val res = remoteBrowseRepository.listDirectory(device.id, grantId, path, cursor = cursor)) {
+            when (
+                val res = remoteBrowseRepository.listDirectory(
+                    macId = device.id,
+                    grantId = grantId,
+                    path = path,
+                    query = query,
+                    cursor = cursor,
+                )
+            ) {
                 is RemoteFsResult.Success -> {
                     val newEntries = res.data.entries
                     _uiState.update { state ->
@@ -288,12 +404,16 @@ class BrowseMacViewModel(
                     prefetchThumbnails(device.id, grantId, path, newEntries)
                 }
                 is RemoteFsResult.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            errorMessage = res.message,
-                        )
+                    if (res.isCursorExpired && append) {
+                        loadDirectory(grantId, path, query = query, cursor = null, append = false)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                isLoadingMore = false,
+                                errorMessage = res.message,
+                            )
+                        }
                     }
                 }
             }
