@@ -2,6 +2,8 @@ import AppKit
 import DroidBridgeTransfer
 import DroidBridgeWiFi
 import Foundation
+import Network
+import Security
 import Testing
 import UniformTypeIdentifiers
 @testable import DroidBridgeApp
@@ -1229,6 +1231,218 @@ struct BrowserFeaturesTests {
         #expect(manager.trustedDevices.isEmpty)
         #expect(trustStore.authenticate(bearerToken: fakeToken) == nil)
         manager.stopServices()
+    }
+
+    @Test("W1 WiFiManager 3-state pairing sheet clears consumed QR during approval, auto-dismisses after success, handles decline recovery, and never prompts on trusted /v1/info reconnect")
+    @MainActor
+    func wifiPairingSheetThreeStateAndTrustedReconnect() async throws {
+        let suiteName = "com.droidbridge.macos.w1states.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let ns = "com.droidbridge.test.app.w1states.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let manager = WiFiManager(
+            userDefaults: defaults,
+            identityStore: identityStore,
+            trustStore: trustStore,
+            allowLoopbackClients: true,
+            autoStart: false,
+            autoDismissDelayNanoseconds: 150_000_000
+        )
+        defer { manager.stopServices() }
+
+        // 1. Waiting -> Approval (consumed QR hidden immediately) -> Decline -> friendly error -> Generate New Code
+        await manager.beginPairingWindow()
+        #expect(manager.pairingSheetState == .waiting)
+        let firstPayload = try #require(manager.activePairingPayload)
+        #expect(manager.activePairingQRImage != nil)
+
+        struct TestPairBody: Encodable {
+            let v: Int
+            let invite: String
+            let phoneId: String
+            let name: String
+        }
+        let phoneUUID = UUID().uuidString.lowercased()
+        let declineReq = try JSONEncoder().encode(TestPairBody(v: 1, invite: firstPayload.invite, phoneId: phoneUUID, name: "Infinix Test"))
+        let declineTask = Task.detached {
+            try await sendAppPinnedHTTPS(
+                port: UInt16(firstPayload.port),
+                method: "POST",
+                path: "/v1/pair",
+                jsonBody: declineReq,
+                expectedSPKI: firstPayload.spki
+            )
+        }
+        for _ in 0..<80 {
+            if case .approval = manager.pairingSheetState { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        guard case .approval(let declinedPending) = manager.pairingSheetState else {
+            Issue.record("Expected approval state after POST /v1/pair")
+            return
+        }
+        #expect(declinedPending.phoneName == "Infinix Test")
+        #expect(manager.activePairingQRImage == nil)
+        #expect(manager.activePairingPayload == nil)
+
+        manager.resolveApproval(accept: false)
+        let (declinedStatus, _) = try await declineTask.value
+        #expect(declinedStatus == 403)
+        for _ in 0..<40 {
+            if manager.statusErrorMessage != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(manager.pairingSheetState == .waiting)
+        #expect(manager.statusErrorMessage?.contains("declined") == true)
+        #expect(manager.activePairingQRImage == nil)
+
+        // 2. Regenerate fresh invite -> Approval -> Allow Pairing -> Success ("Connected") -> auto-dismiss
+        await manager.beginPairingWindow()
+        #expect(manager.statusErrorMessage == nil)
+        let secondPayload = try #require(manager.activePairingPayload)
+        let approveReq = try JSONEncoder().encode(TestPairBody(v: 1, invite: secondPayload.invite, phoneId: phoneUUID, name: "Infinix Test"))
+        let approveTask = Task.detached {
+            try await sendAppPinnedHTTPS(
+                port: UInt16(secondPayload.port),
+                method: "POST",
+                path: "/v1/pair",
+                jsonBody: approveReq,
+                expectedSPKI: secondPayload.spki
+            )
+        }
+        for _ in 0..<80 {
+            if case .approval = manager.pairingSheetState { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        guard case .approval = manager.pairingSheetState else {
+            Issue.record("Expected second approval state")
+            return
+        }
+        #expect(manager.activePairingQRImage == nil)
+
+        manager.resolveApproval(accept: true)
+        let (approveStatus, approveBody) = try await approveTask.value
+        #expect(approveStatus == 201)
+        let pairResp = try StrictJSONCodec.decodeValidated(PairResponseDTO.self, from: approveBody)
+
+        for _ in 0..<60 {
+            if case .success = manager.pairingSheetState { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard case .success(let pairedName) = manager.pairingSheetState else {
+            Issue.record("Expected .success pairing sheet state")
+            return
+        }
+        #expect(pairedName == "Infinix Test")
+        for _ in 0..<60 {
+            if manager.shouldDismissPairingSheet { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(manager.shouldDismissPairingSheet == true)
+        manager.stopPairingWindow()
+        #expect(manager.shouldDismissPairingSheet == false)
+
+        // 3. Trusted GET /v1/info reconnect authenticates cleanly and NEVER opens approval dialog
+        let (infoStatus, _) = try await sendAppPinnedHTTPS(
+            port: UInt16(secondPayload.port),
+            method: "GET",
+            path: "/v1/info",
+            bearerToken: pairResp.token,
+            expectedSPKI: secondPayload.spki
+        )
+        #expect(infoStatus == 200)
+        for _ in 0..<40 {
+            if manager.lastAuthenticatedPairId != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(manager.lastAuthenticatedPairId == pairResp.pairId)
+        #expect(manager.lastAuthenticatedRequestDate != nil)
+        #expect(manager.pendingApproval == nil)
+        #expect(manager.pairingSheetState == .waiting)
+    }
+}
+
+private func sendAppPinnedHTTPS(
+    port: UInt16,
+    method: String,
+    path: String,
+    bearerToken: String? = nil,
+    jsonBody: Data = Data(),
+    expectedSPKI: String
+) async throws -> (Int, Data) {
+    let tls = NWProtocolTLS.Options()
+    let sec = tls.securityProtocolOptions
+    sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv12)
+    sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv13)
+    let verifyQueue = DispatchQueue(label: "com.droidbridge.app.test.tls")
+    sec_protocol_options_set_verify_block(sec, { _, secTrust, complete in
+        let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+        guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            complete(false)
+            return
+        }
+        let der = SecCertificateCopyData(leaf) as Data
+        let spki = (try? KeychainWiFiIdentityStore.spkiSHA256Hex(certificateDER: der)) ?? ""
+        complete(ConstantTime.equals(spki, expectedSPKI))
+    }, verifyQueue)
+
+    var rawHead = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(jsonBody.count)\r\nConnection: close\r\n"
+    if let bearerToken {
+        rawHead += "Authorization: Bearer \(bearerToken)\r\n"
+    }
+    rawHead += "\r\n"
+    var mutableWire = Data(rawHead.utf8)
+    mutableWire.append(jsonBody)
+    let wire = mutableWire
+
+    let conn = NWConnection(host: .ipv4(IPv4Address("127.0.0.1")!), port: NWEndpoint.Port(rawValue: port)!, using: NWParameters(tls: tls, tcp: NWProtocolTCP.Options()))
+    return try await withCheckedThrowingContinuation { cont in
+        let lock = NSLock()
+        nonisolated(unsafe) var done = false
+        nonisolated(unsafe) var received = Data()
+        @Sendable func finish(_ res: Result<(Int, Data), Error>) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !done else { return }
+            done = true
+            conn.cancel()
+            cont.resume(with: res)
+        }
+        @Sendable func pump() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, err in
+                if let data { lock.withLock { received.append(data) } }
+                if isComplete || err != nil {
+                    let raw = lock.withLock { received }
+                    if let sep = raw.range(of: Data("\r\n\r\n".utf8)),
+                       let headStr = String(data: raw[..<sep.lowerBound], encoding: .utf8),
+                       let statusStr = headStr.split(separator: "\r\n").first?.split(separator: " ").dropFirst().first,
+                       let status = Int(statusStr) {
+                        finish(.success((status, Data(raw[sep.upperBound...]))))
+                    } else {
+                        finish(.failure(err ?? NSError(domain: "TestHTTP", code: -1)))
+                    }
+                    return
+                }
+                pump()
+            }
+        }
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                conn.send(content: wire, completion: .contentProcessed { sendErr in
+                    if let sendErr { finish(.failure(sendErr)) } else { pump() }
+                })
+            case .failed(let e):
+                finish(.failure(e))
+            default:
+                break
+            }
+        }
+        conn.start(queue: DispatchQueue(label: "com.droidbridge.app.test.net"))
     }
 }
 

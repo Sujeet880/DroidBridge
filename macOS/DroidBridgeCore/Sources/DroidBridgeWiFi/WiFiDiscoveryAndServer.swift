@@ -5,6 +5,7 @@ import Network
 import NIOCore
 import NIOEmbedded
 import NIOHTTP1
+import OSLog
 import Security
 
 public struct DiscoveredWiFiDevice: Identifiable, Equatable, Sendable {
@@ -194,6 +195,11 @@ public enum WiFiServerState: Equatable, Sendable {
     case failed(String)
 }
 
+public enum WiFiPairingEvent: Equatable, Sendable {
+    case paired(phoneName: String, pairId: String)
+    case rejected(code: WiFiErrorCode, message: String)
+}
+
 /// HTTPS W1 Server over Network.framework TLS (TLS 1.3 + TLS 1.2 ECDHE-ECDSA AES-GCM),
 /// NIOHTTP1 parsing/encoding, and DNS-SD `_droidbridge._tcp.local.` advertisement.
 public final class WiFiServerService: @unchecked Sendable {
@@ -221,6 +227,9 @@ public final class WiFiServerService: @unchecked Sendable {
     private var approvalHandler: (@Sendable (PendingPairApproval) async -> Bool)?
     private var trustChangedHandler: (@Sendable () -> Void)?
     private var stateHandler: (@Sendable (WiFiServerState) -> Void)?
+    private var pairingEventHandler: (@Sendable (WiFiPairingEvent) -> Void)?
+    private var authenticatedRequestHandler: (@Sendable (_ method: String, _ path: String, _ pairId: String) -> Void)?
+    private let logger = Logger(subsystem: "com.droidbridge.macos", category: "WiFiServer")
 
     public init(
         identity: WiFiDeviceIdentity,
@@ -246,7 +255,9 @@ public final class WiFiServerService: @unchecked Sendable {
         advertiseBonjour: Bool = true,
         onApproval: @escaping @Sendable (PendingPairApproval) async -> Bool,
         onTrustChanged: (@Sendable () -> Void)? = nil,
-        onStateChanged: (@Sendable (WiFiServerState) -> Void)? = nil
+        onStateChanged: (@Sendable (WiFiServerState) -> Void)? = nil,
+        onPairingEvent: (@Sendable (WiFiPairingEvent) -> Void)? = nil,
+        onAuthenticatedRequest: (@Sendable (_ method: String, _ path: String, _ pairId: String) -> Void)? = nil
     ) async throws -> UInt16 {
         stop()
 
@@ -274,6 +285,8 @@ public final class WiFiServerService: @unchecked Sendable {
             self.approvalHandler = onApproval
             self.trustChangedHandler = onTrustChanged
             self.stateHandler = onStateChanged
+            self.pairingEventHandler = onPairingEvent
+            self.authenticatedRequestHandler = onAuthenticatedRequest
             self.advertisesBonjour = advertiseBonjour
             self.lastKnownLocalIPs = LocalNetworkInspector.primaryLocalIPAddresses()
             self.listener = newListener
@@ -315,6 +328,7 @@ public final class WiFiServerService: @unchecked Sendable {
                     self.stateLock.withLock {
                         self.listeningPort = port
                     }
+                    self.logger.notice("Wi-Fi TLS server listening on ephemeral port \(port, privacy: .public) (bonjour=\(advertiseBonjour, privacy: .public))")
                     self.stateLock.withLock { self.stateHandler }?(.listening(port: port))
                     resumedLock.withLock {
                         if !didResume {
@@ -498,18 +512,33 @@ public final class WiFiServerService: @unchecked Sendable {
         let pathOnly = uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
 
         if method == .POST && pathOnly == "/v1/pair" {
+            let solicitedLock = NSLock()
+            nonisolated(unsafe) var solicitedPhoneName: String?
             let defaultDecline: @Sendable (PendingPairApproval) async -> Bool = { _ in false }
             let handler: @Sendable (PendingPairApproval) async -> Bool = stateLock.withLock { approvalHandler } ?? defaultDecline
+            let trackingHandler: @Sendable (PendingPairApproval) async -> Bool = { pending in
+                solicitedLock.withLock {
+                    solicitedPhoneName = pending.phoneName
+                }
+                return await handler(pending)
+            }
             let result = await pairingCoordinator.handlePairRequest(
                 bodyData: body,
                 peerAddress: peerAddress,
-                requestApproval: handler
+                requestApproval: trackingHandler
             )
+            let capturedPhoneName = solicitedLock.withLock { solicitedPhoneName }
             switch result {
             case .paired(let dto):
+                logger.notice("Pairing completed successfully (pairId=\(dto.pairId, privacy: .public))")
                 stateLock.withLock { trustChangedHandler }?()
+                stateLock.withLock { pairingEventHandler }?(.paired(phoneName: capturedPhoneName ?? "Phone", pairId: dto.pairId))
                 return (.created, encodeJSON(dto))
             case .rejected(let status, let code, let message):
+                if capturedPhoneName != nil {
+                    logger.notice("Pairing did not complete (status=\(status, privacy: .public), code=\(code.rawValue, privacy: .public))")
+                    stateLock.withLock { pairingEventHandler }?(.rejected(code: code, message: message))
+                }
                 return (HTTPResponseStatus(statusCode: status), encodeError(code: code, message: message))
             }
         }
@@ -521,10 +550,14 @@ public final class WiFiServerService: @unchecked Sendable {
         }
 
         if method == .GET && pathOnly == "/v1/info" {
+            let currentPort = currentPort() ?? 0
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            logger.notice("Authenticated GET /v1/info 200 OK on port \(currentPort, privacy: .public) (pairId=\(pairIdStr, privacy: .public))")
+            stateLock.withLock { authenticatedRequestHandler }?("GET", "/v1/info", pairIdStr)
             let info = AuthenticatedInfoDTO(
                 macId: identity.macId.uuidString.lowercased(),
                 name: displayName,
-                pairId: peer.pairId.uuidString.lowercased()
+                pairId: pairIdStr
             )
             return (.ok, encodeJSON(info))
         }

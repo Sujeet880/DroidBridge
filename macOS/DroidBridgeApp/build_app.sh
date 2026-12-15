@@ -13,7 +13,11 @@ ICON_SRC="${APP_DIR}/Resources/AppIcon.icns"
 ICON_GEN="${APP_DIR}/Resources/generate_app_icon.swift"
 
 CONFIGURATION="${CONFIGURATION:-debug}"
-APP_VERSION="${APP_VERSION:-1.0.0}"
+if [[ "${CONFIGURATION}" == "release" ]]; then
+    APP_VERSION="${APP_VERSION:-1.0.0}"
+else
+    APP_VERSION="${APP_VERSION:-1.1.0-w1-dev}"
+fi
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 BUNDLE_LIBS=0
 

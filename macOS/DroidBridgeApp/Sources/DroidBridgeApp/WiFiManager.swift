@@ -7,6 +7,12 @@ public enum WiFiPreferencesKeys {
     public static let wifiEnabled = "droidbridge.wifi.enabled"
 }
 
+public enum WiFiPairingSheetState: Equatable, Sendable {
+    case waiting
+    case approval(PendingPairApproval)
+    case success(phoneName: String)
+}
+
 @MainActor
 public final class WiFiManager: ObservableObject {
     @Published public private(set) var isEnabled: Bool
@@ -18,17 +24,23 @@ public final class WiFiManager: ObservableObject {
     @Published public private(set) var inviteSecondsRemaining: Int = 0
     @Published public private(set) var pendingApproval: PendingPairApproval?
     @Published public private(set) var approvalSecondsRemaining: Int = 0
+    @Published public private(set) var pairingSheetState: WiFiPairingSheetState = .waiting
+    @Published public private(set) var shouldDismissPairingSheet: Bool = false
     @Published public private(set) var statusErrorMessage: String?
+    @Published public private(set) var lastAuthenticatedPairId: String?
+    @Published public private(set) var lastAuthenticatedRequestDate: Date?
 
     private let userDefaults: UserDefaults
     private let identityStore: WiFiIdentityStoring
     private let trustStore: TrustedDeviceStore
     private let allowLoopbackClients: Bool
+    private let autoDismissDelayNanoseconds: UInt64
     private var serverService: WiFiServerService?
     private let discoveryBrowser = WiFiDiscoveryBrowser()
 
     private var approvalContinuation: CheckedContinuation<Bool, Never>?
     private var countdownTask: Task<Void, Never>?
+    private var autoDismissTask: Task<Void, Never>?
     private nonisolated(unsafe) var terminationObserver: (any NSObjectProtocol)?
     private var inviteExpiresAt: Date?
     private var approvalDeadline: Date?
@@ -42,12 +54,14 @@ public final class WiFiManager: ObservableObject {
         identityStore: WiFiIdentityStoring = KeychainWiFiIdentityStore(),
         trustStore: TrustedDeviceStore = TrustedDeviceStore(),
         allowLoopbackClients: Bool = false,
-        autoStart: Bool = false
+        autoStart: Bool = false,
+        autoDismissDelayNanoseconds: UInt64 = 1_500_000_000
     ) {
         self.userDefaults = userDefaults
         self.identityStore = identityStore
         self.trustStore = trustStore
         self.allowLoopbackClients = allowLoopbackClients
+        self.autoDismissDelayNanoseconds = autoDismissDelayNanoseconds
         if userDefaults.object(forKey: WiFiPreferencesKeys.wifiEnabled) == nil {
             self.isEnabled = true
         } else {
@@ -121,6 +135,17 @@ public final class WiFiManager: ObservableObject {
                     Task { @MainActor [weak self] in
                         self?.serverState = newState
                     }
+                },
+                onPairingEvent: { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        self?.handlePairingEvent(event)
+                    }
+                },
+                onAuthenticatedRequest: { [weak self] _, _, pairId in
+                    Task { @MainActor [weak self] in
+                        self?.lastAuthenticatedPairId = pairId
+                        self?.lastAuthenticatedRequestDate = Date()
+                    }
                 }
             )
             discoveryBrowser.start { [weak self] peers in
@@ -143,7 +168,11 @@ public final class WiFiManager: ObservableObject {
     }
 
     public func beginPairingWindow() async {
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
+        shouldDismissPairingSheet = false
         statusErrorMessage = nil
+        pairingSheetState = .waiting
         if isEnabled, case .stopped = serverState {
             await startServicesIfEnabled()
         }
@@ -160,19 +189,28 @@ public final class WiFiManager: ObservableObject {
             inviteSecondsRemaining = Int(WiFiProtocol.inviteTTLSeconds)
             startCountdownLoop()
         } catch {
+            activePairingPayload = nil
+            activePairingQRImage = nil
+            inviteExpiresAt = nil
+            inviteSecondsRemaining = 0
             statusErrorMessage = "Connect this Mac to Wi-Fi before generating a pairing code."
         }
     }
 
     public func stopPairingWindow() {
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
+        shouldDismissPairingSheet = false
         countdownTask?.cancel()
         countdownTask = nil
         inviteExpiresAt = nil
         inviteSecondsRemaining = 0
         activePairingPayload = nil
         activePairingQRImage = nil
+        pairingSheetState = .waiting
+        statusErrorMessage = nil
         serverService?.pairingCoordinator.invalidateActiveInvitation()
-        if pendingApproval != nil {
+        if pendingApproval != nil || approvalContinuation != nil {
             resolveApproval(accept: false)
         }
     }
@@ -184,6 +222,10 @@ public final class WiFiManager: ObservableObject {
         if let cont = approvalContinuation {
             approvalContinuation = nil
             cont.resume(returning: accept)
+        }
+        if !accept, case .approval = pairingSheetState {
+            pairingSheetState = .waiting
+            statusErrorMessage = "Pairing request was declined. Generate a new code when ready."
         }
         refreshTrustedDevices()
     }
@@ -215,9 +257,20 @@ public final class WiFiManager: ObservableObject {
         if approvalContinuation != nil {
             resolveApproval(accept: false)
         }
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
+        shouldDismissPairingSheet = false
+        // Consumed invitation/QR must never remain visible during approval.
+        inviteExpiresAt = nil
+        inviteSecondsRemaining = 0
+        activePairingPayload = nil
+        activePairingQRImage = nil
+        statusErrorMessage = nil
+
         approvalDeadline = pending.expiresAt
         approvalSecondsRemaining = max(1, Int(ceil(pending.expiresAt.timeIntervalSinceNow)))
         pendingApproval = pending
+        pairingSheetState = .approval(pending)
         startCountdownLoop()
         let accepted = await withCheckedContinuation { continuation in
             approvalContinuation = continuation
@@ -226,6 +279,56 @@ public final class WiFiManager: ObservableObject {
         approvalDeadline = nil
         approvalSecondsRemaining = 0
         return accepted
+    }
+
+    private func handlePairingEvent(_ event: WiFiPairingEvent) {
+        switch event {
+        case .paired(let phoneName, _):
+            autoDismissTask?.cancel()
+            countdownTask?.cancel()
+            countdownTask = nil
+            pendingApproval = nil
+            approvalDeadline = nil
+            approvalSecondsRemaining = 0
+            inviteExpiresAt = nil
+            inviteSecondsRemaining = 0
+            activePairingPayload = nil
+            activePairingQRImage = nil
+            statusErrorMessage = nil
+            pairingSheetState = .success(phoneName: phoneName)
+            refreshTrustedDevices()
+
+            let delay = autoDismissDelayNanoseconds
+            autoDismissTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled, let self else { return }
+                if case .success = self.pairingSheetState {
+                    self.shouldDismissPairingSheet = true
+                }
+            }
+
+        case .rejected(let code, _):
+            pendingApproval = nil
+            approvalDeadline = nil
+            approvalSecondsRemaining = 0
+            if let cont = approvalContinuation {
+                approvalContinuation = nil
+                cont.resume(returning: false)
+            }
+            inviteExpiresAt = nil
+            inviteSecondsRemaining = 0
+            activePairingPayload = nil
+            activePairingQRImage = nil
+            pairingSheetState = .waiting
+            switch code {
+            case .denied:
+                statusErrorMessage = "Pairing request was declined. Generate a new code when ready."
+            case .expired:
+                statusErrorMessage = "Pairing confirmation timed out. Generate a new code to try again."
+            default:
+                statusErrorMessage = "Pairing could not be completed. Generate a new code to try again."
+            }
+        }
     }
 
     private func startCountdownLoop() {
@@ -241,6 +344,9 @@ public final class WiFiManager: ObservableObject {
                         self.inviteSecondsRemaining = 0
                         self.activePairingPayload = nil
                         self.activePairingQRImage = nil
+                        if case .waiting = self.pairingSheetState, self.statusErrorMessage == nil {
+                            self.statusErrorMessage = "This pairing code expired. Generate a new code when ready."
+                        }
                     } else {
                         self.inviteSecondsRemaining = rem
                     }
