@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Wi-Fi W1 COMPLETE (`f2f181c`) — W2 Final Polish Complete (PARTIAL — Mac↔Android transfer, Accept & Save, and wireless drop PASS; remaining physical W2 & SHA-256 checks pending); W3 Remote Browsing BLOCKED on Protocol/Android Specs**; **M3-B / USB `1.0.2` (`Build 3`) Preserved in `/Applications`**. (`22/22` Core + `33/33` App tests **PASS**; dev app `1.2.0-w2-dev` `PID 83569` built & launched).
+- **Current Phase & Milestone:** **Phase 2 (W1–W3): W1 COMPLETE (`f2f181c`); W2 + Wireless UX Complete (PARTIAL — consolidated physical multi-device W2/W4 acceptance pending); Phase 3 Remote Browsing BLOCKED on `origin/main` merge, Phase 2 gates & Android `0.3.2` counterpart**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`22/22` Core + `33/33` App tests **PASS**; `1.2.0-w2-dev` `PID 83569` running cleanly).
 - **Active Branch:** `dev/macos`
-- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 — `APPROVED FOR IMPLEMENTATION`)
-- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`6d66018` — Android `0.2.1`, `versionCode = 8` caches pooled OkHttp TLS 1.3 clients and adds production W2 UI polish; W3 remote browsing and Share Menu remain gated on full W2 physical acceptance). User confirmed physical Mac→Android, Android→Mac, Incoming approval / Accept & Save, and wireless drag-and-drop PASS.
+- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0 on `origin/main`; `origin/docs/phase3-protocol` `6bef54a` holds unmerged `PHASE_3_PROTOCOL.md` v1.1 + `PHASE_3_ROADMAP.md` with no Phase 3 `Shared/` fixtures).
+- **Cross-Platform Context:** Reviewed `origin/dev/android:Android/DEVELOPMENT_STATUS.md` (`11e4710` — Android `0.3.2`, `versionCode = 12` installed on `Infinix X6871`, adding Gallery Share Menu (`0.3.0`), UX refinements (`0.3.1`), startup history/staging concurrency fixes (`0.3.2`), and user-confirmed W1, bidirectional W2 transfers, drag-and-drop, and Gallery Share Menu PASS; multi-file/Files-app share, error/cancel/collision hardware runs, simultaneous two-Mac W4 acceptance, and Phase 3 endpoints remain pending).
 
 ---
 
@@ -71,15 +71,15 @@
 
 ## Automated Test Results (Isolated from Hardware)
 
-- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`22/22` tests in `3` suites in `1.050 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`33/33` tests in `2` suites in `2.063 s`, including Prompt 15B drop/clipboard/indicators and Prompt 16 `incomingOfferValidationAndImmediateActiveProgressTransition`).
+- **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`22/22` tests in `3` suites in `1.062 s` — `11/11` USB Transfer + `7/7` Wi-Fi W1 + `4/4` Wi-Fi W2).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`33/33` tests in `2` suites in `1.902 s`, including Prompt 15B drop/clipboard/indicators, Prompt 16 `incomingOfferValidationAndImmediateActiveProgressTransition`, and stabilized async thumbnail staging poll in `BrowserFeaturesTests.swift`).
 
 ---
 
 ## Known Limitations & Pending Tests
 
-1. **Physical W2 Acceptance Checks Partially Verified:** User confirmed physical **PASS** for Mac-to-Android transfer, Android-to-Mac transfer, incoming approval (`Accept & Save`), and wireless drag-and-drop. Clipboard (`⌘C`/`⌘V`), multiple files & duplicate `Keep Both`, cancellation, network interruption, and bidirectional SHA-256 verification remain **NOT TESTED** interactively between `Infinix GT 20 Pro` (`0.2.1`) and `1.2.0-w2-dev` (`PID 83569`).
-2. **W3 Remote Wireless Browsing Blocked on Protocol & Android Dependencies:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d`) only covers W1+W2 (and specifies macOS as sole server, Android as HTTP client), `Docs/PHASE_2_ROADMAP.md` defers remote filesystem access to Phase 3, and `origin/dev/android` (`6d66018`) leaves W3 remote browsing unimplemented/gated on W2 closure. Remote wireless browsing on macOS cannot start without Master Control-approved protocol specs and Android counterpart support.
+1. **Physical Phase 2 / W4 Acceptance Partially Verified:** User confirmed physical **PASS** for W1 pairing/reconnect, Mac-to-Android transfer, Android-to-Mac transfer, incoming approval (`Accept & Save`), wireless drag-and-drop, and Android Gallery Share Menu → Mac. Remaining hardware/multi-device cases (`0`-byte + nested folder + `>4 GiB` SHA-256, clipboard `⌘C`/`⌘V`, Files-app/multi-file Share Menu, Decline, duplicate `Keep Both`, cancel, Wi-Fi interrupt, `507` + staging cleanup, dual USB+Wi-Fi dots, USB regression, offline LAN, and two-MacBook simultaneous W4 sessions) remain **NOT TESTED** interactively (`phase2_test_fixture` prepared in `macOS/DroidBridgeApp/build/`).
+2. **Phase 3 Remote Wireless Browsing Blocked:** `origin/main` remains at `9a1a93d` (`Docs/PROTOCOL.md` v1.0); `origin/docs/phase3-protocol` (`6bef54a`) has `PHASE_3_PROTOCOL.md` v1.1 (`list`/`stat`/`thumbnail`/`download`/`upload`/`mkdir`, excluding `rename`/`delete`) + `PHASE_3_ROADMAP.md` unmerged without `Shared/` fixtures, Phase 2 W2/W3/W4 physical prerequisites remain open, and Android `0.3.2` (`11e4710`) has no Phase 3 endpoints implemented yet.
 3. **Keychain Signing Prompts on Ad-Hoc Rebuilds vs Same Binary:** Dev builds use ad-hoc signing (`0` Apple Development identities), changing `cdhash` on rebuild so Login Keychain defers ACL authorization until the first TLS `CertificateVerify` during active Wi-Fi traffic/transfers; clicking **Always Allow** once per rebuilt binary grants persistent signing for that `cdhash` (zero prompts across same-binary restarts/transfers). Production Developer ID signing removes rebuild ACL prompts.
 4. **Installed `1.0.2` USB Interactive Spot-Check & Clean-Mac Verification:** Interactive GUI spot-check inside `/Applications/DroidBridge.app` `1.0.2` Build `3` and clean-Mac testing remain **NOT TESTED** (all core USB + Wi-Fi W1 checks pass on this MacBook Air).
 5. **Launch Separation:** Spotlight indexes `/Applications/DroidBridge.app` (`1.0.2` USB); reopen W2 dev builds via `./macOS/DroidBridgeApp/open_w1_dev.sh` until W2+ releases to `/Applications`.
@@ -103,6 +103,6 @@
 ## Wi-Fi W1 Status & Next Authorized Tasks
 
 - **W1 Implementation Status:** **COMPLETE** (`f2f181c` — `OSLog` `GET /v1/info 200 OK`, port `64290 → 64291`, and 0-prompt same-binary relaunch **PASS**).
-- **W2 Implementation Status:** **PARTIAL** (macOS W2 implementation, Prompt 16 `IncomingWiFiOfferSheet` redesign, Keychain signing audit, `22/22` Core + `33/33` App tests **PASS**, and physical Mac↔Android, Accept & Save, and drag-and-drop **PASS**; remaining physical clipboard, multi-file, duplicate `Keep Both`, cancel, network interrupt, and bidirectional SHA-256 checks pending interactive execution on `1.2.0-w2-dev` `PID 83569` + Android `0.2.1` `6d66018`).
-- **W3 Remote Browsing Status:** **BLOCKED** at Master Control protocol / Android counterpart boundary (requires approved remote storage/listing/file-op protocol specification beyond `PROTOCOL.md` v1.0 and matching Android implementation).
-- **Immediate Next Step:** Complete remaining physical W2 checks + bidirectional SHA-256 verification, and coordinate Master Control + Android W3 protocol design before starting W3 remote browsing.
+- **Phase 2 (W1–W3) Status:** **W1 COMPLETE (`f2f181c`); W2 + Wireless UX PARTIAL** (complete macOS W1/W2 server & client UX, `22/22` Core + `33/33` App automated tests **PASS**, and physical W1, Mac↔Android, Accept & Save, drag-and-drop, and Gallery Share Menu **PASS**; remaining interactive single/multi-device Phase 2 & W4 hardware checks pending against `1.2.0-w2-dev` `PID 83569` + Android `0.3.2` `11e4710` + second MacBook).
+- **Phase 3 Readiness Status:** **BLOCKED** pending Master Control merge of `docs/phase3-protocol` into `origin/main` (+ `Shared/` fixtures & scope clarification on `rename`/`delete`), completion of Phase 2 W2/W3/W4 physical acceptance gates, and Android `dev/android` Phase 3 endpoints.
+- **Immediate Next Step:** Execute the single consolidated Phase 2 / W4 hardware session using the prepared `phase2_test_fixture` and existing binaries, then synchronize Master Control + `origin/main` Phase 3 merge before starting R1–R3.

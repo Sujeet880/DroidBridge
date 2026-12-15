@@ -294,7 +294,15 @@ struct BrowserFeaturesTests {
         // Request video without MTP thumb -> does NOT download 80 MB video
         vm.requestRemoteThumbnail(for: bigVideo)
 
-        try await Task.sleep(nanoseconds: 250_000_000)
+        for _ in 0..<80 {
+            let stagedNow = (try? FileManager.default.contentsOfDirectory(atPath: tmpDir.path)) ?? []
+            if vm.remoteThumbnailImage(for: mtpPhoto) != nil &&
+                vm.remoteThumbnailImage(for: fallbackPhoto) != nil &&
+                stagedNow.isEmpty {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
         #expect(vm.remoteThumbnailImage(for: mtpPhoto) != nil)
         #expect(vm.remoteThumbnailImage(for: fallbackPhoto) != nil)
         #expect(vm.remoteThumbnailImage(for: bigVideo) == nil)
