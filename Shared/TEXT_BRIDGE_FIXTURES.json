@@ -1,0 +1,97 @@
+{
+  "v": 1,
+  "capability": "text_bridge_v1",
+  "limits": {
+    "maxUtf8Bytes": 65536,
+    "maxPendingPerPair": 50,
+    "pendingExpiryMs": 600000,
+    "foregroundPollIntervalMs": 2000,
+    "androidInMemoryHistoryMax": 20
+  },
+  "capabilitiesInfoExample": {
+    "v": 1,
+    "macId": "11111111-1111-4111-8111-111111111111",
+    "displayName": "Test MacBook Air",
+    "protocolVersion": "1.0",
+    "capabilities": [
+      "transfer_v1",
+      "remote_fs_v1",
+      "text_bridge_v1"
+    ]
+  },
+  "validMessages": [
+    {
+      "label": "english_and_url",
+      "v": 1,
+      "messageId": "22222222-2222-4222-8222-222222222221",
+      "text": "Meeting notes: https://example.com/notes",
+      "createdAtEpochMs": 1765800000000
+    },
+    {
+      "label": "hindi_unicode_emoji_multiline_whitespace",
+      "v": 1,
+      "messageId": "22222222-2222-4222-8222-222222222222",
+      "text": "  नमस्ते दुनिया 🙏\nLine 2\tindented  \n`val x = 42`",
+      "createdAtEpochMs": 1765800001000
+    }
+  ],
+  "invalidTexts": [
+    {
+      "label": "empty",
+      "text": "",
+      "expectedHttp": 400
+    },
+    {
+      "label": "whitespace_only",
+      "text": "   \n\t  ",
+      "expectedHttp": 400
+    }
+  ],
+  "inboxResponseExample": {
+    "v": 1,
+    "messages": [
+      {
+        "v": 1,
+        "messageId": "33333333-3333-4333-8333-333333333331",
+        "text": "Hello from MacBook Air 🚀",
+        "createdAtEpochMs": 1765800002000
+      }
+    ]
+  },
+  "submitResponses": {
+    "newCreated": {
+      "httpStatus": 201,
+      "body": {
+        "v": 1,
+        "messageId": "22222222-2222-4222-8222-222222222221",
+        "state": "accepted"
+      }
+    },
+    "identicalRetry": {
+      "httpStatus": 200,
+      "body": {
+        "v": 1,
+        "messageId": "22222222-2222-4222-8222-222222222221",
+        "state": "accepted"
+      }
+    },
+    "conflictingDuplicate": {
+      "httpStatus": 409,
+      "body": {
+        "v": 1,
+        "error": {
+          "code": "conflict",
+          "message": "Message ID already exists with different content"
+        }
+      }
+    }
+  },
+  "ackResponse": {
+    "httpStatus": 200,
+    "body": {
+      "v": 1,
+      "messageId": "33333333-3333-4333-8333-333333333331",
+      "state": "delivered"
+    }
+  }
+}

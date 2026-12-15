@@ -8,6 +8,12 @@
 - Updated `Docs/PHASE_3_ROADMAP.md` (R1–R4 milestones and acceptance gates).
 - Added `Shared/REMOTE_V1_1_FIXTURES.json` with deterministic Phase 3 interoperability fixtures.
 
+### Text Bridge Protocol v1.0 Approved (2026-12-15)
+
+- Approved `Docs/TEXT_BRIDGE_PROTOCOL.md` (v1.0: additive `text_bridge_v1` capability, `POST /v1/text/messages`, `GET /v1/text/inbox`, `POST /v1/text/messages/{messageId}/ack`, 64 KiB UTF-8 limit, 50 pending/pair, 10-minute expiry, ~2s foreground polling, and privacy/no-clipboard-monitoring guarantees).
+- Added `Docs/TEXT_BRIDGE_ROADMAP.md` (TB-1 through TB-3 milestones and acceptance gates).
+- Added `Shared/TEXT_BRIDGE_FIXTURES.json` with deterministic interoperability fixtures.
+
 ### Protocol v1.0 Approved (2026-12-13)
 
 - Approved `Docs/PROTOCOL.md` (v1.0, `APPROVED FOR IMPLEMENTATION`) via Master Control.
