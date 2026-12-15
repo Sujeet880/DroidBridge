@@ -57,6 +57,7 @@ fun SendFilesScreen(
     onClearFiles: () -> Unit,
     onDismissError: () -> Unit,
     onChangeDevice: () -> Unit,
+    onAddDevice: () -> Unit = {},
     onSendFiles: () -> Unit = {},
     autoOpenPicker: Boolean = false,
     modifier: Modifier = Modifier,
@@ -135,10 +136,20 @@ fun SendFilesScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.error,
                             )
+                            Text(
+                                text = "Pair or connect a Mac to send files.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.secondaryText,
+                            )
                         }
                     }
-                    TextButton(onClick = onChangeDevice) {
-                        Text("Change", color = colors.primaryAccent)
+                    TextButton(
+                        onClick = if (uiState.selectedDevice == null) onAddDevice else onChangeDevice,
+                    ) {
+                        Text(
+                            text = if (uiState.selectedDevice == null) "Add Device" else "Change",
+                            color = colors.primaryAccent,
+                        )
                     }
                 }
             }
@@ -244,9 +255,10 @@ fun SendFilesScreen(
             item {
                 Spacer(modifier = Modifier.height(DroidBridgeSpacing.compact))
                 PrimaryActionButton(
-                    label = "Send Files",
+                    label = if (uiState.isSubmitting) "Starting…" else "Send Files",
                     icon = Icons.Outlined.UploadFile,
-                    enabled = uiState.selectedDevice?.connectionState == com.droidbridge.android.model.DeviceConnectionState.CONNECTED,
+                    enabled = !uiState.isSubmitting &&
+                        uiState.selectedDevice?.connectionState == com.droidbridge.android.model.DeviceConnectionState.CONNECTED,
                     onClick = onSendFiles,
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -1,7 +1,13 @@
 package com.droidbridge.android.data
 
 import android.content.Context
+import android.content.Intent
 import com.droidbridge.android.data.history.TransferHistoryStore
+import com.droidbridge.android.share.ParsedShareResult
+import com.droidbridge.android.share.ShareIntentParser
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.droidbridge.android.data.identity.InstallationIdentityStore
 import com.droidbridge.android.data.trust.TrustedPeerStore
 import com.droidbridge.android.network.PeerEndpointResolver
@@ -53,4 +59,22 @@ class AppContainer(context: Context) {
 
     val deviceRepository: DeviceRepository = wifiDeviceRepository
     val transferRepository: TransferRepository = localTransferRepository
+
+    private val _pendingShareBatch = MutableStateFlow<ParsedShareResult?>(null)
+    val pendingShareBatch: StateFlow<ParsedShareResult?> = _pendingShareBatch.asStateFlow()
+
+    fun handleShareIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val parsed = ShareIntentParser.parseIncomingIntent(intent, appContext.contentResolver)
+        if (parsed.items.isNotEmpty() || parsed.rejectedCount > 0) {
+            _pendingShareBatch.value = parsed
+        }
+    }
+
+    fun consumePendingShareBatch(): ParsedShareResult? {
+        val current = _pendingShareBatch.value
+        _pendingShareBatch.value = null
+        return current
+    }
 }

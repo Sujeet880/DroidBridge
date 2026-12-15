@@ -19,6 +19,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -78,6 +79,15 @@ fun DroidBridgeApp(container: AppContainer) {
         currentDestination?.route == DroidBridgeRoute.SendFiles.route
     val colors = DroidBridgeTheme.colors
     val lifecycleOwner = LocalLifecycleOwner.current
+    val pendingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingShare) {
+        if (pendingShare != null) {
+            navController.navigate(DroidBridgeRoute.SendFiles.route) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner, container) {
         val observer = LifecycleEventObserver { _, event ->
@@ -211,6 +221,13 @@ fun DroidBridgeApp(container: AppContainer) {
                 val vm: com.droidbridge.android.ui.SendFilesViewModel = viewModel(factory = factory)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 val context = androidx.compose.ui.platform.LocalContext.current
+                val incomingShare by container.pendingShareBatch.collectAsStateWithLifecycle()
+                val hadIncomingShare = androidx.compose.runtime.remember { incomingShare != null }
+                LaunchedEffect(incomingShare) {
+                    if (incomingShare != null) {
+                        container.consumePendingShareBatch()?.let { vm.applySharedBatch(it) }
+                    }
+                }
                 SendFilesScreen(
                     uiState = uiState,
                     onUrisSelected = { uris -> vm.onUrisSelected(context.contentResolver, uris) },
@@ -218,12 +235,17 @@ fun DroidBridgeApp(container: AppContainer) {
                     onClearFiles = vm::clearFiles,
                     onDismissError = vm::dismissError,
                     onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onAddDevice = {
+                        navController.navigate(DroidBridgeRoute.QrPairing.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onSendFiles = {
                         if (vm.sendSelectedFiles()) {
                             navController.popBackStack()
                         }
                     },
-                    autoOpenPicker = true,
+                    autoOpenPicker = !hadIncomingShare,
                 )
             }
 

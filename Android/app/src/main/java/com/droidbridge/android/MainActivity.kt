@@ -1,5 +1,6 @@
 package com.droidbridge.android
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -19,6 +20,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val container = (application as DroidBridgeApplication).container
+        if (savedInstanceState == null) {
+            container.handleShareIntent(intent)
+        }
 
         setContent {
             val themeMode by container.settingsRepository.themeMode.collectAsStateWithLifecycle()
@@ -48,5 +52,11 @@ class MainActivity : ComponentActivity() {
                 DroidBridgeApp(container = container)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        (application as DroidBridgeApplication).container.handleShareIntent(intent)
     }
 }

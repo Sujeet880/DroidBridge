@@ -223,6 +223,7 @@ data class SendFilesUiState(
     val selectedDevice: MacDevice? = null,
     val pickedFiles: List<PickedFileItem> = emptyList(),
     val errorMessage: String? = null,
+    val isSubmitting: Boolean = false,
 )
 
 class SendFilesViewModel(
@@ -232,16 +233,19 @@ class SendFilesViewModel(
 
     private val _pickedFiles = MutableStateFlow<List<PickedFileItem>>(emptyList())
     private val _errorMessage = MutableStateFlow<String?>(null)
+    private val _isSubmitting = MutableStateFlow(false)
 
     val uiState: StateFlow<SendFilesUiState> = combine(
         deviceRepository.selectedDevice,
         _pickedFiles,
         _errorMessage,
-    ) { device, files, error ->
+        _isSubmitting,
+    ) { device, files, error, submitting ->
         SendFilesUiState(
             selectedDevice = device,
             pickedFiles = files,
             errorMessage = error,
+            isSubmitting = submitting,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -296,22 +300,38 @@ class SendFilesViewModel(
         _errorMessage.value = null
     }
 
+    fun applySharedBatch(batch: com.droidbridge.android.share.ParsedShareResult) {
+        if (batch.items.isNotEmpty()) {
+            val existingUris = _pickedFiles.value.map { it.uri }.toSet()
+            val newItems = batch.items.filterNot { it.uri in existingUris }
+            _pickedFiles.value = _pickedFiles.value + newItems
+        }
+        if (batch.rejectedCount > 0) {
+            _errorMessage.value = "${batch.rejectedCount} shared item(s) could not be accessed."
+        }
+    }
+
     fun sendSelectedFiles(): Boolean {
+        if (_isSubmitting.value) return false
         val coordinator = transferCoordinator ?: return false
         val device = deviceRepository.selectedDevice.value ?: run {
             _errorMessage.value = "Select a connected MacBook first."
             return false
         }
         val uris = _pickedFiles.value.map { it.uri }
+        if (uris.isEmpty()) return false
+        _isSubmitting.value = true
         val result = coordinator.sendFiles(device.id, uris)
         return result.fold(
             onSuccess = {
                 _pickedFiles.value = emptyList()
                 _errorMessage.value = null
+                _isSubmitting.value = false
                 true
             },
             onFailure = { err ->
                 _errorMessage.value = err.message ?: "Unable to start transfer."
+                _isSubmitting.value = false
                 false
             },
         )
