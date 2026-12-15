@@ -530,4 +530,127 @@ struct WiFiW1Tests {
         )
         #expect(revokedStatus == 401)
     }
+
+    @Test("Public identity metadata cache preserves macId/SPKI without rotating Keychain private key")
+    func publicIdentityMetadataCachePreservesKeys() throws {
+        let ns = "com.droidbridge.test.idcache.\(UUID().uuidString)"
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("DroidBridgeIDCache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let cacheURL = tmpDir.appendingPathComponent("wifi_public_identity.json")
+
+        let store = KeychainWiFiIdentityStore(serviceNamespace: ns, publicMetadataURL: cacheURL)
+        defer { store.deleteScopedItems() }
+
+        let first = try store.loadOrCreateIdentity(displayName: "DroidBridge Test Mac")
+        #expect(FileManager.default.fileExists(atPath: cacheURL.path))
+
+        let second = try store.loadOrCreateIdentity(displayName: "DroidBridge Test Mac")
+        #expect(second.macId == first.macId)
+        #expect(second.spkiSHA256Hex == first.spkiSHA256Hex)
+        #expect(second.certificateDER == first.certificateDER)
+    }
+
+    @Test("TrustedDeviceStore authenticates reconnects without rewriting Keychain trust records, and reconnects across changed ephemeral ports")
+    func trustedReconnectAcrossRestartAndPortChangeWithoutKeychainWrite() async throws {
+        final class WriteCountingTrustBackend: TrustPersistenceBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: Data?
+            private(set) var saveCallCount = 0
+
+            func loadRawData() throws -> Data? {
+                lock.lock()
+                defer { lock.unlock() }
+                return stored
+            }
+
+            func saveRawData(_ data: Data) throws {
+                lock.lock()
+                defer { lock.unlock() }
+                saveCallCount += 1
+                stored = data
+            }
+
+            func deleteAllRawData() throws {
+                lock.lock()
+                defer { lock.unlock() }
+                stored = nil
+            }
+        }
+
+        let ns = "com.droidbridge.test.reconnect.\(UUID().uuidString)"
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: ns)
+        defer { identityStore.deleteScopedItems() }
+        let identity = try identityStore.loadOrCreateIdentity(displayName: "DroidBridge Reconnect Mac")
+
+        let backend = WriteCountingTrustBackend()
+        let trustStore = TrustedDeviceStore(backend: backend)
+
+        // First server session on ephemeral port1: pair phone once
+        let server1 = WiFiServerService(
+            identity: identity,
+            displayName: "DroidBridge Reconnect Mac",
+            trustStore: trustStore,
+            allowLoopbackClients: true
+        )
+        let port1 = try await server1.start(advertiseBonjour: false, onApproval: { _ in true })
+        let qr = try server1.createPairingQRPayload(preferredHost: "127.0.0.1")
+        let phoneUUID = UUID().uuidString.lowercased()
+        let pairPayload = try JSONEncoder().encode(PairRequestDTO(v: 1, invite: qr.invite, phoneId: phoneUUID, name: "Infinix Reconnect"))
+        let (pairStatus, pairBody) = try await sendPinnedHTTPSRequest(
+            port: port1,
+            method: .POST,
+            path: "/v1/pair",
+            bodyData: pairPayload,
+            expectedSPKI: identity.spkiSHA256Hex
+        )
+        #expect(pairStatus == 201)
+        let pairResp = try StrictJSONCodec.decodeValidated(PairResponseDTO.self, from: pairBody)
+        #expect(backend.saveCallCount == 1)
+
+        // Stop first server completely (simulating app quit / restart)
+        server1.stop()
+
+        // Reload identity & trust store on fresh instances, start server2 on a new ephemeral port
+        let reloadedIdentity = try identityStore.loadOrCreateIdentity(displayName: "DroidBridge Reconnect Mac")
+        #expect(reloadedIdentity.macId == identity.macId)
+        #expect(reloadedIdentity.spkiSHA256Hex == identity.spkiSHA256Hex)
+
+        let reloadedTrustStore = TrustedDeviceStore(backend: backend)
+        let server2 = WiFiServerService(
+            identity: reloadedIdentity,
+            displayName: "DroidBridge Reconnect Mac",
+            trustStore: reloadedTrustStore,
+            allowLoopbackClients: true
+        )
+        let port2 = try await server2.start(advertiseBonjour: false, onApproval: { _ in false })
+        defer { server2.stop() }
+        #expect(port2 != port1)
+
+        // Existing valid bearer credential reconnects on port2 without re-pairing and triggers zero Keychain writes
+        let savesBeforeReconnect = backend.saveCallCount
+        let (infoStatus, infoBody) = try await sendPinnedHTTPSRequest(
+            port: port2,
+            method: .GET,
+            path: "/v1/info",
+            bearerToken: pairResp.token,
+            expectedSPKI: reloadedIdentity.spkiSHA256Hex
+        )
+        #expect(infoStatus == 200)
+        let infoResp = try StrictJSONCodec.decodeValidated(AuthenticatedInfoDTO.self, from: infoBody)
+        #expect(infoResp.pairId == pairResp.pairId)
+        #expect(backend.saveCallCount == savesBeforeReconnect)
+
+        // Revocation rejects reconnect even with previously valid token
+        let pairUUID = try #require(UUID(uuidString: pairResp.pairId))
+        try reloadedTrustStore.revoke(pairId: pairUUID)
+        let (revokedStatus, _) = try await sendPinnedHTTPSRequest(
+            port: port2,
+            method: .GET,
+            path: "/v1/info",
+            bearerToken: pairResp.token,
+            expectedSPKI: reloadedIdentity.spkiSHA256Hex
+        )
+        #expect(revokedStatus == 401)
+    }
 }

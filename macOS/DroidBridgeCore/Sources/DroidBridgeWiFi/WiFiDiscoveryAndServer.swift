@@ -212,6 +212,9 @@ public final class WiFiServerService: @unchecked Sendable {
     private let listenerQueue = DispatchQueue(label: "com.droidbridge.wifi.server", qos: .userInitiated)
     private let stateLock = NSLock()
     private var listener: NWListener?
+    private var pathMonitor: NWPathMonitor?
+    private var lastKnownLocalIPs: [String] = []
+    private var advertisesBonjour = false
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var activeSessions: [ObjectIdentifier: NIOHTTPConnectionSession] = [:]
     private var listeningPort: UInt16?
@@ -271,9 +274,34 @@ public final class WiFiServerService: @unchecked Sendable {
             self.approvalHandler = onApproval
             self.trustChangedHandler = onTrustChanged
             self.stateHandler = onStateChanged
+            self.advertisesBonjour = advertiseBonjour
+            self.lastKnownLocalIPs = LocalNetworkInspector.primaryLocalIPAddresses()
             self.listener = newListener
         }
         onStateChanged?(.starting)
+
+        if advertiseBonjour {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                guard let self, path.status == .satisfied else { return }
+                let ips = LocalNetworkInspector.primaryLocalIPAddresses()
+                let changed = self.stateLock.withLock { () -> Bool in
+                    guard self.advertisesBonjour, self.listener != nil else { return false }
+                    if ips != self.lastKnownLocalIPs {
+                        self.lastKnownLocalIPs = ips
+                        return true
+                    }
+                    return false
+                }
+                if changed {
+                    self.refreshBonjourAdvertisement()
+                }
+            }
+            monitor.start(queue: listenerQueue)
+            stateLock.withLock {
+                self.pathMonitor = monitor
+            }
+        }
 
         let startedPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
             let resumedLock = NSLock()
@@ -326,37 +354,45 @@ public final class WiFiServerService: @unchecked Sendable {
 
     public func stop() {
         pairingCoordinator.invalidateActiveInvitation()
-        let (oldListener, conns, sessions) = stateLock.withLock { () -> (NWListener?, [NWConnection], [NIOHTTPConnectionSession]) in
+        let (oldListener, oldMonitor, conns, sessions) = stateLock.withLock { () -> (NWListener?, NWPathMonitor?, [NWConnection], [NIOHTTPConnectionSession]) in
             let l = listener
+            let m = pathMonitor
             let c = Array(activeConnections.values)
             let s = Array(activeSessions.values)
             listener = nil
+            pathMonitor = nil
+            advertisesBonjour = false
             listeningPort = nil
             activeConnections.removeAll()
             activeSessions.removeAll()
-            return (l, c, s)
+            return (l, m, c, s)
         }
+        oldMonitor?.cancel()
         for s in sessions { _ = s }
         for c in conns { c.cancel() }
         oldListener?.cancel()
     }
 
-    public func updateAdvertisedName(_ newName: String) {
-        displayName = newName
+    public func refreshBonjourAdvertisement() {
         let currentListener = stateLock.withLock { listener }
         if let currentListener, currentListener.service != nil {
             let txt = NWTXTRecord([
                 "v": "\(WiFiProtocol.version)",
                 "id": identity.macId.uuidString.lowercased(),
-                "name": String(newName.prefix(63))
+                "name": String(displayName.prefix(63))
             ])
             currentListener.service = NWListener.Service(
-                name: newName,
+                name: displayName,
                 type: WiFiProtocol.serviceType,
                 domain: WiFiProtocol.serviceDomain,
                 txtRecord: txt
             )
         }
+    }
+
+    public func updateAdvertisedName(_ newName: String) {
+        displayName = newName
+        refreshBonjourAdvertisement()
     }
 
     public func createPairingQRPayload(preferredHost: String? = nil) throws -> PairingQRPayload {

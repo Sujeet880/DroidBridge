@@ -60,32 +60,52 @@ public protocol WiFiIdentityStoring: Sendable {
 /// Manages persistent UUIDv4 `macId` and Keychain-backed ECDSA P-256 identity & leaf certificate.
 public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Sendable {
     private let serviceNamespace: String
-    private let lock = NSLock()
+    private let publicMetadataURL: URL?
+    private static let keychainLock = NSLock()
 
     private var macIdAccount: String { "installation-uuid" }
     private var certDERAccount: String { "tls-leaf-cert-der" }
     private var keyTagData: Data { Data("\(serviceNamespace).tls-ec-p256".utf8) }
     private var certLabel: String { "\(serviceNamespace) TLS Leaf Certificate" }
 
-    public init(serviceNamespace: String = "com.droidbridge.macos.wifi.v1") {
+    private struct PublicIdentityMetadata: Codable {
+        let macId: String
+        let certificateDER: Data
+    }
+
+    public init(
+        serviceNamespace: String = "com.droidbridge.macos.wifi.v1",
+        publicMetadataURL: URL? = nil
+    ) {
         self.serviceNamespace = serviceNamespace
+        if let publicMetadataURL {
+            self.publicMetadataURL = publicMetadataURL
+        } else if serviceNamespace == "com.droidbridge.macos.wifi.v1" {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+            self.publicMetadataURL = appSupport
+                .appendingPathComponent("DroidBridge", isDirectory: true)
+                .appendingPathComponent("wifi_public_identity.json")
+        } else {
+            self.publicMetadataURL = nil
+        }
     }
 
     public func loadOrCreateIdentity(displayName: String) throws -> WiFiDeviceIdentity {
-        try lock.withLock {
+        try Self.keychainLock.withLock {
             try buildOrLoadIdentityLocked(displayName: displayName, forceRenewCertificate: false)
         }
     }
 
     public func renewCertificatePreservingKey(displayName: String) throws -> WiFiDeviceIdentity {
-        try lock.withLock {
+        try Self.keychainLock.withLock {
             try buildOrLoadIdentityLocked(displayName: displayName, forceRenewCertificate: true)
         }
     }
 
     /// Removes scoped Keychain test items cleanly (for isolated Keychain verification tests).
     public func deleteScopedItems() {
-        lock.withLock {
+        Self.keychainLock.withLock {
             let macIdDel: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: serviceNamespace,
@@ -111,6 +131,10 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
                 kSecAttrAccount as String: certDERAccount
             ]
             SecItemDelete(certDERDel as CFDictionary)
+
+            if let publicMetadataURL {
+                try? FileManager.default.removeItem(at: publicMetadataURL)
+            }
         }
     }
 
@@ -125,6 +149,7 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
            let existingCert = SecCertificateCreateWithData(nil, certDER as CFData),
            try isCertificateValidAndMatchesSPKI(certDER: certDER, expectedSPKI: spkiSHA256),
            let identity = createValidatedSecIdentity(for: existingCert, expectedSPKI: spkiSHA256, expectedDER: certDER) {
+            savePublicMetadataIfNeeded(macId: macId, certDER: certDER)
             return WiFiDeviceIdentity(
                 macId: macId,
                 spkiSHA256Hex: spkiSHA256,
@@ -133,7 +158,7 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
             )
         }
 
-        // Remove stale certificate while keeping the same permanent ECDSA P-256 key.
+        // Issue leaf certificate while keeping the same permanent Keychain ECDSA P-256 key.
         let certDER = try generateSelfSignedLeafDER(
             macId: macId,
             displayName: displayName,
@@ -151,7 +176,7 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         guard addStatus == errSecSuccess || addStatus == errSecDuplicateItem else {
             throw WiFiCryptoError.keychainFailure(addStatus, "add TLS leaf certificate")
         }
-        try saveCertDERLocked(certDER)
+        try saveCertDERLocked(macId: macId, certDER: certDER)
 
         guard let identity = createValidatedSecIdentity(for: secCert, expectedSPKI: spkiSHA256, expectedDER: certDER) else {
             throw WiFiCryptoError.identityCreationFailed(errSecItemNotFound)
@@ -165,7 +190,36 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         )
     }
 
+    private func loadPublicMetadataLocked() -> PublicIdentityMetadata? {
+        guard let publicMetadataURL,
+              let data = try? Data(contentsOf: publicMetadataURL),
+              let decoded = try? JSONDecoder().decode(PublicIdentityMetadata.self, from: data) else {
+            return nil
+        }
+        return decoded
+    }
+
+    private func savePublicMetadataIfNeeded(macId: UUID, certDER: Data) {
+        guard let publicMetadataURL else { return }
+        if let existing = loadPublicMetadataLocked(),
+           existing.macId.caseInsensitiveCompare(macId.uuidString) == .orderedSame,
+           existing.certificateDER == certDER {
+            return
+        }
+        let dir = publicMetadataURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let meta = PublicIdentityMetadata(macId: macId.uuidString.lowercased(), certificateDER: certDER)
+        if let encoded = try? JSONEncoder().encode(meta) {
+            try? encoded.write(to: publicMetadataURL, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: publicMetadataURL.path)
+        }
+    }
+
     private func loadOrCreateMacIdLocked() throws -> UUID {
+        if let meta = loadPublicMetadataLocked(),
+           let uuid = UUID(uuidString: meta.macId) {
+            return uuid
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceNamespace,
@@ -183,22 +237,24 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         }
 
         let created = UUID()
-        let encoded = Data(created.uuidString.lowercased().utf8)
-        let addQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceNamespace,
-            kSecAttrAccount as String: macIdAccount,
-            kSecValueData as String: encoded,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        ]
-        SecItemDelete([
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: serviceNamespace,
-            kSecAttrAccount as String: macIdAccount
-        ] as CFDictionary)
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        guard addStatus == errSecSuccess else {
-            throw WiFiCryptoError.keychainFailure(addStatus, "store installation UUID")
+        if publicMetadataURL == nil {
+            let encoded = Data(created.uuidString.lowercased().utf8)
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceNamespace,
+                kSecAttrAccount as String: macIdAccount,
+                kSecValueData as String: encoded,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ]
+            SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceNamespace,
+                kSecAttrAccount as String: macIdAccount
+            ] as CFDictionary)
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            guard addStatus == errSecSuccess else {
+                throw WiFiCryptoError.keychainFailure(addStatus, "store installation UUID")
+            }
         }
         return created
     }
@@ -236,6 +292,9 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
     }
 
     private func loadSavedCertDERLocked() -> Data? {
+        if let meta = loadPublicMetadataLocked(), !meta.certificateDER.isEmpty {
+            return meta.certificateDER
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceNamespace,
@@ -251,7 +310,11 @@ public final class KeychainWiFiIdentityStore: WiFiIdentityStoring, @unchecked Se
         return nil
     }
 
-    private func saveCertDERLocked(_ certDER: Data) throws {
+    private func saveCertDERLocked(macId: UUID, certDER: Data) throws {
+        if publicMetadataURL != nil {
+            savePublicMetadataIfNeeded(macId: macId, certDER: certDER)
+            return
+        }
         SecItemDelete([
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceNamespace,

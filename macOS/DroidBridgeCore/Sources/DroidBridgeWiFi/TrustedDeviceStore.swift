@@ -208,7 +208,7 @@ public final class TrustedDeviceStore: @unchecked Sendable {
             }
             guard let idx = matchedIndex else { return nil }
             cachedRecords[idx].lastSeenAt = now
-            try? persistLocked()
+            // Avoid redundant Keychain writes on every trusted reconnect/info poll.
             return cachedRecords[idx].summary
         }
     }

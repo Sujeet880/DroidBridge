@@ -29,6 +29,7 @@ public final class WiFiManager: ObservableObject {
 
     private var approvalContinuation: CheckedContinuation<Bool, Never>?
     private var countdownTask: Task<Void, Never>?
+    private nonisolated(unsafe) var terminationObserver: (any NSObjectProtocol)?
     private var inviteExpiresAt: Date?
     private var approvalDeadline: Date?
 
@@ -59,9 +60,22 @@ public final class WiFiManager: ObservableObject {
                 await self?.startServicesIfEnabled()
             }
         }
+
+        self.terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stopServices()
+            }
+        }
     }
 
     deinit {
+        if let terminationObserver {
+            NotificationCenter.default.removeObserver(terminationObserver)
+        }
         countdownTask?.cancel()
         discoveryBrowser.stop()
         serverService?.stop()
@@ -141,7 +155,7 @@ public final class WiFiManager: ObservableObject {
             let payload = try service.createPairingQRPayload()
             activePairingPayload = payload
             let json = try payload.encodedJSONString()
-            activePairingQRImage = QRCodeRenderer.makeQRCodeImage(from: json)
+            activePairingQRImage = QRCodeRenderer.makeQRCodeImage(from: json, dimension: 520)
             inviteExpiresAt = Date().addingTimeInterval(WiFiProtocol.inviteTTLSeconds)
             inviteSecondsRemaining = Int(WiFiProtocol.inviteTTLSeconds)
             startCountdownLoop()
