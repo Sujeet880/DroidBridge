@@ -45,24 +45,25 @@ class LocalTransferRepository(
     private val _history = MutableStateFlow<List<TransferRecord>>(emptyList())
     override val history: StateFlow<List<TransferRecord>> = _history.asStateFlow()
 
-    init {
-        scope.launch {
-            val loaded = historyStore.loadHistory()
-            synchronized(sessionLock) {
-                if (_history.value.isEmpty()) {
-                    _history.value = loaded
-                }
-            }
-        }
-    }
-
     private val sessionLock = Any()
+    private var historyClearedOrUpdated = false
     private val activeJobs = HashMap<String, Job>()
     private val occupiedSlots = HashSet<String>()
     private val cancelledBeforeStart = HashSet<String>()
     private val cleanupEntries = HashMap<String, Pair<AtomicBoolean, (() -> Unit)?>>()
     private val destinationUris = HashMap<String, String?>()
     private val errorDetails = HashMap<String, String?>()
+
+    init {
+        scope.launch {
+            val loaded = historyStore.loadHistory()
+            synchronized(sessionLock) {
+                if (!historyClearedOrUpdated) {
+                    _history.value = loaded
+                }
+            }
+        }
+    }
 
     fun startSession(
         fileName: String,
@@ -253,6 +254,7 @@ class LocalTransferRepository(
     override fun restoreSampleTransfers(primaryDevice: MacDevice?, secondaryDevice: MacDevice?) {}
     override fun clearHistory() {
         synchronized(sessionLock) {
+            historyClearedOrUpdated = true
             historyStore.clear()
             _history.value = emptyList()
         }
@@ -316,6 +318,7 @@ class LocalTransferRepository(
                     destinationUri = if (status == TransferStatus.COMPLETED || savedError != null) savedUri else null,
                     errorDetail = savedError ?: finished.errorDetail,
                 )
+                historyClearedOrUpdated = true
                 _history.value = historyStore.appendRecord(record)
             }
         }

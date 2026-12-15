@@ -86,13 +86,11 @@ class WifiTransferCoordinator(
     private val lastReverifyMs = ConcurrentHashMap<String, Long>()
     private var pollingJob: Job? = null
 
-    init {
-        scope.launch {
-            ReceivingStorageManager(
-                receivingStagingDir,
-                DirectoryDestinationPublisher(receivingStagingDir),
-            ).cleanupAbandonedStagingFiles()
-        }
+    private val startupCleanupJob: Job = scope.launch {
+        ReceivingStorageManager(
+            receivingStagingDir,
+            DirectoryDestinationPublisher(receivingStagingDir),
+        ).cleanupAbandonedStagingFiles()
     }
 
     fun startForegroundPolling() {
@@ -259,6 +257,7 @@ class WifiTransferCoordinator(
             throw IllegalStateException("Offer is no longer active ($decisionState)")
         }
 
+        startupCleanupJob.join()
         val storageManager = ReceivingStorageManager(receivingStagingDir, publisher)
         val files = offer.status.manifest.files
         val estimator = MonotonicSpeedTracker()

@@ -250,6 +250,42 @@ class LocalTransferEngineTest {
         }
     }
 
+    @Test
+    fun localTransferRepository_clearHistoryBeforeAsyncLoadDoesNotRestoreStaleRecords() {
+        val historyFile = File(tempFolder.root, "history_race.json")
+        val store = TransferHistoryStore(historyFile)
+        store.appendRecord(
+            com.droidbridge.android.model.TransferRecord(
+                id = "rec-old",
+                fileName = "old.txt",
+                sizeBytes = 12L,
+                deviceId = "mac-1",
+                deviceName = "MacBook Air",
+                direction = TransferDirection.SENT,
+                status = TransferStatus.COMPLETED,
+                timestampLabel = "Earlier",
+                isSimulated = false,
+            ),
+        )
+
+        val queuedTasks = ArrayDeque<Runnable>()
+        val manualDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                queuedTasks.addLast(block)
+            }
+        }
+        val repo = LocalTransferRepository(store, kotlinx.coroutines.CoroutineScope(manualDispatcher))
+        // User clears history before the async init load finishes.
+        repo.clearHistory()
+        assertTrue(repo.history.value.isEmpty())
+
+        // Now flush the queued init load task.
+        while (queuedTasks.isNotEmpty()) {
+            queuedTasks.removeFirst().run()
+        }
+        assertTrue(repo.history.value.isEmpty())
+    }
+
     private class SyntheticZeroStream(private var remaining: Long) : InputStream() {
         override fun read(): Int {
             if (remaining <= 0L) return -1
