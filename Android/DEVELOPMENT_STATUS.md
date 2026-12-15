@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Combined Core Transfer Fix, Text Notifications, & Phone Storage Access UX (`0.4.9`, `versionCode = 22` — **Implemented, 53/53 Unit + 20/20 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`)**)
+- **Current Milestone:** Critical Android Folder Sharing & Remote Browse Fix (`0.4.10`, `versionCode = 23` — **Implemented, 54/54 Unit + 20/20 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`), Awaiting Screen Unlock for Live UI/Mac Verification**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -19,6 +19,25 @@
 - **Global Incoming UX & Capability Fix Checkpoint:** `47bb3d9` (`0.4.6`, `versionCode = 19`)
 - **Production File Manager & Phone Storage Access Checkpoint:** `0413340` (`0.4.7`, `versionCode = 20`)
 - **Text Bridge Checkpoint:** `2aedc4b` (`0.4.8`, `versionCode = 21`)
+- **Core Transfer Fix & Text Notifications Checkpoint:** `73f63a2` (`0.4.9`, `versionCode = 22`)
+
+## Critical Android Folder Sharing & Remote Browse Fix (`0.4.10`)
+
+- **Root Cause #1 — UI Grant Filter Key Omission (`PhoneStorageAccessScreen.kt`, `DroidBridgeViewModels.kt`):** `droidbridge_folder_grants.json` on `Infinix_X6871` already persisted the `DCIM` SAF grant (`pairId: 6c36cef5-0c32-417e-9ec4-edc6acda89c7`), but `SettingsViewModel.initialValue` omitted `pairIdsByMacId` and `PhoneStorageAccessScreen` omitted `uiState.pairIdsByMacId` from `remember(...)` keys, causing `macGrants` to stay cached as `emptyList()` (`"No access — no folders shared"`) across navigation and screen transitions. Fixed both `SettingsViewModel.initialValue` (`buildPairIdMap`) and `PhoneStorageAccessScreen` `remember` keys, plus added `storageErrorMessage` surfacing in `SettingsViewModel.addFolderGrant`.
+- **Root Cause #2 — Relay Grant Sync Retry (`WifiTransferCoordinator.kt`):** `syncedRelayPeers.add(key)` previously marked a peer as synced before checking whether `remoteFsRelay.syncGrantsForPeer(peer)` succeeded, preventing automatic retry of `PUT /v1/fs/android/grants` after transient connection errors. Updated `startForegroundPolling` to mark `syncedRelayPeers` only when `syncGrantsForPeer(peer)` returns `true`.
+
+## Automated & Device Verification (`0.4.10`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`54` unit tests run, `0` failed, `0` skipped; `0` lint errors), including `folderGrantStore_persistsGrantsAcrossStoreReload`.
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`20` tests, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`20` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`20` tests, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.4.10` (`versionCode = 23`) in place via `adb install -r` (preserving `droidbridge_folder_grants.json` `DCIM` grant, pairing, and history) and cold-launched (`2222 ms`); live interactive verification awaits unlocking the phone pattern lock.
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.10.apk` (`41M`, SHA-256 `b72005d6a558b9f214aab051d8478d52210703032a5b36512bd86b40094ec08a`, `versionCode = 23`, `versionName = "0.4.10"`, `minSdk = 26`, `targetSdk = 36`, debug-signed)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.9.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Core Transfer Fix, Text Notifications, & UX Polish (`0.4.9`)
 
