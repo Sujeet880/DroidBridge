@@ -14,6 +14,7 @@ public struct ContentView: View {
     @State private var showingTransfersSheet = false
     @State private var showingWiFiPairingSheet = false
     @State private var showingSharedFoldersSheet = false
+    @State private var showingTextBridgeSheet = false
     @State private var showingMacSidebar = true
 
     public init(viewModel: AppViewModel) {
@@ -67,6 +68,7 @@ public struct ContentView: View {
                 onOpenTransfers: { showingTransfersSheet = true },
                 onOpenWiFiPairing: { showingWiFiPairingSheet = true },
                 onOpenSharedFolders: { showingSharedFoldersSheet = true },
+                onOpenTextBridge: { showingTextBridgeSheet = true },
                 onOpenSettings: { showingSettingsSheet = true }
             )
 
@@ -140,6 +142,11 @@ public struct ContentView: View {
         }
         .sheet(isPresented: $showingSharedFoldersSheet) {
             SharedFoldersSheet(viewModel: viewModel, wifiManager: wifiManager)
+                .environment(\.dbPalette, palette)
+                .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+        }
+        .sheet(isPresented: $showingTextBridgeSheet) {
+            TextBridgeSheet(viewModel: viewModel, wifiManager: wifiManager, store: wifiManager.textBridgeStore)
                 .environment(\.dbPalette, palette)
                 .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
         }
@@ -298,6 +305,7 @@ private struct TopActionHeader: View {
     let onOpenTransfers: () -> Void
     let onOpenWiFiPairing: () -> Void
     let onOpenSharedFolders: () -> Void
+    let onOpenTextBridge: () -> Void
     let onOpenSettings: () -> Void
     @Environment(\.dbPalette) private var palette
 
@@ -307,6 +315,7 @@ private struct TopActionHeader: View {
         onOpenTransfers: @escaping () -> Void,
         onOpenWiFiPairing: @escaping () -> Void,
         onOpenSharedFolders: @escaping () -> Void,
+        onOpenTextBridge: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void
     ) {
         self.viewModel = viewModel
@@ -316,6 +325,7 @@ private struct TopActionHeader: View {
         self.onOpenTransfers = onOpenTransfers
         self.onOpenWiFiPairing = onOpenWiFiPairing
         self.onOpenSharedFolders = onOpenSharedFolders
+        self.onOpenTextBridge = onOpenTextBridge
         self.onOpenSettings = onOpenSettings
     }
 
@@ -416,6 +426,19 @@ private struct TopActionHeader: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .help("Manage Mac and Android shared folders for wireless browsing")
                     .accessibilityLabel("Shared Folders")
+
+                    Button(action: onOpenTextBridge) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "text.bubble")
+                                .foregroundStyle(palette.primaryText)
+                            Text("Text Bridge")
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("Send and receive text snippets wirelessly")
+                    .accessibilityLabel("Text Bridge")
                 }
 
                 Button(action: onOpenTransfers) {

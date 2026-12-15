@@ -2132,3 +2132,35 @@ private final class StubDraggingInfo: NSObject, @MainActor NSDraggingInfo {
         using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
     ) {}
 }
+
+@Suite("Text Bridge Local Store & Privacy Tests")
+struct TextBridgeLocalStoreTests {
+    @Test("TextBridgeStore validates UTF-8 64 KiB, preserves Unicode/newlines, bounds to 20, and clears on revocation")
+    @MainActor
+    func textBridgeStoreValidationAndPrivacy() {
+        let store = TextBridgeStore()
+        let pairA = UUID()
+        let pairB = UUID()
+
+        #expect(TextBridgeStore.validateOutgoingText("   \n\t ") == .failure(.emptyOrWhitespace))
+        let overLimit = String(repeating: "a", count: TextBridgeStore.maxUTF8Bytes + 1)
+        #expect(TextBridgeStore.validateOutgoingText(overLimit) == .failure(.exceedsMaxBytes(actual: TextBridgeStore.maxUTF8Bytes + 1, limit: TextBridgeStore.maxUTF8Bytes)))
+
+        let exactText = "  नमस्ते DroidBridge 🚀\nhttps://example.com\nlet x = 1;  "
+        let msg = store.prepareOutgoingMessage(rawText: exactText, pairId: pairA)
+        #expect(msg?.text == exactText)
+
+        let incomingID = UUID()
+        store.recordIncomingMessage(id: incomingID, pairId: pairA, senderName: "Infinix", text: exactText)
+        store.recordIncomingMessage(id: incomingID, pairId: pairA, senderName: "Infinix", text: exactText)
+        #expect(store.messages(for: pairA).count == 2)
+
+        for i in 0..<25 {
+            store.recordIncomingMessage(pairId: pairB, senderName: "Phone B", text: "Item \(i)")
+        }
+        #expect(store.messages.count == TextBridgeStore.maxInMemoryEntries)
+
+        store.clearMessages(for: pairB)
+        #expect(store.messages(for: pairB).isEmpty)
+    }
+}

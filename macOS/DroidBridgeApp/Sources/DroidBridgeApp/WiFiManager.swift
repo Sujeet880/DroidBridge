@@ -71,6 +71,7 @@ public final class WiFiManager: ObservableObject {
     @Published public private(set) var isPreparingOutgoingOffer: Bool = false
     @Published public private(set) var macGrantsByPairId: [UUID: [LocalFolderGrantRecord]] = [:]
     @Published public private(set) var androidGrantsByPairId: [UUID: [RemoteGrantDTO]] = [:]
+    public let textBridgeStore = TextBridgeStore()
 
     public var onTransferTerminal: ((_ entry: TransferHistoryEntry, _ isFailure: Bool, _ summaryMessage: String, _ refreshDirectory: URL?) -> Void)?
     public var onTrustOrReachabilityChanged: (() -> Void)?
@@ -700,6 +701,7 @@ public final class WiFiManager: ObservableObject {
         serverService?.remoteFsCoordinator.revokePair(device.pairId)
         try? localGrantStore.revokeAllGrants(for: device.pairId)
         androidGrantsByPairId.removeValue(forKey: device.pairId)
+        textBridgeStore.clearMessages(for: device.pairId)
         refreshTrustedDevices()
     }
 
@@ -710,6 +712,7 @@ public final class WiFiManager: ObservableObject {
         }
         try? trustStore.revokeAll()
         androidGrantsByPairId.removeAll()
+        textBridgeStore.clearAll()
         refreshTrustedDevices()
     }
 

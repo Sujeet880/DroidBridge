@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 3 R1–R3 + Prompt 21C Fail-Closed Trust & Android `0.4.6` Interop Sync (`1.3.0-phase3-dev`); Physical Hotspot Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`27/27` Core + `34/34` App = `61/61` tests **PASS**).
+- **Current Phase & Milestone:** **Phase 3 R1–R3 + Text Bridge Local UI/Store Prepared (`1.3.0-phase3-dev`); Physical Hotspot Acceptance & `TEXT_BRIDGE_PROTOCOL.md` Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`27/27` Core + `35/35` App = `62/62` tests **PASS**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 still `OPEN` on GitHub)
-- **Cross-Platform Context:** Verified `origin/dev/android` (`0.4.6`, `versionCode = 19`, `~/Desktop/DroidBridge-Phase3-Test-v0.4.6.apk`, `48` unit + `17` API 26/29/37 instrumentation tests passing): `pairWithQrJson` now triggers `verifyTrustedDevice` (`GET /v1/info`) immediately on pairing success, `RemoteBrowseRepository.listGrants()` refreshes `/v1/info` live when `supportsRemoteFs` is false, and root incoming transfer dialog + foreground notifications are wired.
+- **Cross-Platform Context:** Verified `origin/dev/android` (`0413340`, Android `0.4.7`, `versionCode = 20`, `~/Desktop/DroidBridge-Phase3-Test-v0.4.7.apk`, `50` unit + `18` instrumentation tests passing). `Docs/TEXT_BRIDGE_PROTOCOL.md` and `Shared/TEXT_BRIDGE_FIXTURES.json` are not yet published in `origin/main` or `origin/dev/android`.
 
 ---
 
@@ -72,7 +72,7 @@
 ## Automated Test Results (Isolated from Hardware)
 
 - **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`27/27` tests in `5` suites — `11/11` USB Transfer + `8/8` Wi-Fi W1 including `TrustedDeviceStore` fail-closed Keychain test + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`34/34` tests in `2` suites in `10.876 s`, including `phase3AppViewModelRemoteBrowsingIntegration`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`35/35` tests in `3` suites in `2.097 s`, including `phase3AppViewModelRemoteBrowsingIntegration` and `TextBridgeLocalStoreTests`).
 
 ---
 
@@ -88,7 +88,8 @@
 
 ## Current Blockers
 
-- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.6`):** Android `0.4.6` (`pairWithQrJson` `/v1/info` capability refresh) and macOS `1.3.0-phase3-dev` (Prompt 21C fail-closed Keychain-only `TrustedDeviceStore` + `SharedFoldersSheet` + `evaluateAutomaticTransportSelection` sync) are ready for live hotspot acceptance (`PR #2` also remains `OPEN` on GitHub).
+- **Text Bridge Network Implementation:** Local `TextBridgeStore` (in-memory max `20`, `64 KiB` UTF-8 validation, empty/whitespace rejection, `NSPasteboard` Copy/Paste, clear on revocation, zero clipboard polling) and `TextBridgeSheet` toolbar UI are complete; network `/v1/text/*` endpoints and `text_bridge_v1` capability are withheld until `Docs/TEXT_BRIDGE_PROTOCOL.md` and `Shared/TEXT_BRIDGE_FIXTURES.json` are published on GitHub.
+- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.7`):** Ready for live hotspot acceptance (`PR #2` also remains `OPEN` on GitHub).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 
