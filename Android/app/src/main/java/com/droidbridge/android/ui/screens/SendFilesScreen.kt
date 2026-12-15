@@ -1,10 +1,16 @@
 package com.droidbridge.android.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,12 +19,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,12 +43,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.droidbridge.android.model.PickedFileItem
 import com.droidbridge.android.model.formatFileSize
 import com.droidbridge.android.ui.SendFilesUiState
@@ -273,6 +291,29 @@ private fun PickedFileRow(
     onRemove: () -> Unit,
 ) {
     val colors = DroidBridgeTheme.colors
+    val context = LocalContext.current
+    val isImage = item.mimeType?.startsWith("image/") == true ||
+        item.displayName.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif")
+
+    val thumbnail by produceState<Bitmap?>(initialValue = null, item.uri, isImage) {
+        if (!isImage) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        context.contentResolver.loadThumbnail(item.uri, Size(96, 96), null)
+                    } else {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        context.contentResolver.openInputStream(item.uri)?.use {
+                            BitmapFactory.decodeStream(it, null, opts)
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -282,15 +323,36 @@ private fun PickedFileRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Description,
-                contentDescription = null,
-                tint = colors.primaryAccent,
-            )
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = colors.elevatedSurface,
+                modifier = Modifier.size(40.dp),
+            ) {
+                val bmp = thumbnail
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(MaterialTheme.shapes.small),
+                    )
+                } else {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = pickedFileIcon(item.displayName, item.mimeType),
+                            contentDescription = null,
+                            tint = colors.primaryAccent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.displayName,
@@ -314,4 +376,13 @@ private fun PickedFileRow(
             }
         }
     }
+}
+
+private fun pickedFileIcon(fileName: String, mimeType: String?) = when {
+    mimeType?.startsWith("image/") == true -> Icons.Outlined.Image
+    mimeType?.startsWith("video/") == true -> Icons.Outlined.Movie
+    mimeType?.startsWith("audio/") == true -> Icons.Outlined.MusicNote
+    fileName.substringAfterLast('.', "").lowercase() in setOf("pdf", "txt", "md", "doc", "docx", "csv") ->
+        Icons.Outlined.Description
+    else -> Icons.AutoMirrored.Outlined.InsertDriveFile
 }

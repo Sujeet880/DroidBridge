@@ -42,8 +42,19 @@ class LocalTransferRepository(
     private val _activeTransfers = MutableStateFlow<List<ActiveTransfer>>(emptyList())
     override val activeTransfers: StateFlow<List<ActiveTransfer>> = _activeTransfers.asStateFlow()
 
-    private val _history = MutableStateFlow(historyStore.loadHistory())
+    private val _history = MutableStateFlow<List<TransferRecord>>(emptyList())
     override val history: StateFlow<List<TransferRecord>> = _history.asStateFlow()
+
+    init {
+        scope.launch {
+            val loaded = historyStore.loadHistory()
+            synchronized(sessionLock) {
+                if (_history.value.isEmpty()) {
+                    _history.value = loaded
+                }
+            }
+        }
+    }
 
     private val sessionLock = Any()
     private val activeJobs = HashMap<String, Job>()

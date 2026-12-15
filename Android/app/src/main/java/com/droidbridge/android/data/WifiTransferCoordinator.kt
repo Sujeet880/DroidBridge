@@ -87,10 +87,12 @@ class WifiTransferCoordinator(
     private var pollingJob: Job? = null
 
     init {
-        ReceivingStorageManager(
-            receivingStagingDir,
-            DirectoryDestinationPublisher(receivingStagingDir),
-        ).cleanupAbandonedStagingFiles()
+        scope.launch {
+            ReceivingStorageManager(
+                receivingStagingDir,
+                DirectoryDestinationPublisher(receivingStagingDir),
+            ).cleanupAbandonedStagingFiles()
+        }
     }
 
     fun startForegroundPolling() {
