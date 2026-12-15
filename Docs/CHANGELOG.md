@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Phase 3 Remote Filesystem Protocol Approved (2026-12-15)
+
+- Approved `Docs/PHASE_3_PROTOCOL.md` (Protocol v1.1 — backward-compatible extension to v1.0) via Master Control.
+- Added `Docs/PHASE_3_ROADMAP.md` (R1–R4 milestones, acceptance prerequisites, and independent Android/macOS authorization).
+
 ### Protocol v1.0 Approved (2026-12-13)
 
 - Approved `Docs/PROTOCOL.md` (v1.0, `APPROVED FOR IMPLEMENTATION`) via Master Control.
