@@ -224,6 +224,7 @@ public final class WiFiServerService: @unchecked Sendable {
     private var listener: NWListener?
     private var pathMonitor: NWPathMonitor?
     private var lastKnownLocalIPs: [String] = []
+    private var lastPathSatisfied = true
     private var advertisesBonjour = false
     private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var activeSessions: [ObjectIdentifier: NIOHTTPConnectionSession] = [:]
@@ -308,22 +309,31 @@ public final class WiFiServerService: @unchecked Sendable {
         if advertiseBonjour {
             let monitor = NWPathMonitor()
             monitor.pathUpdateHandler = { [weak self] path in
-                guard let self, path.status == .satisfied else { return }
+                guard let self else { return }
+                let isSatisfied = (path.status == .satisfied)
+                if !isSatisfied {
+                    self.stateLock.withLock { self.lastPathSatisfied = false }
+                    return
+                }
                 let ips = LocalNetworkInspector.primaryLocalIPAddresses()
                 let changed = self.stateLock.withLock { () -> Bool in
                     guard self.advertisesBonjour, self.listener != nil else { return false }
-                    if ips != self.lastKnownLocalIPs {
+                    let wasUnsatisfied = !self.lastPathSatisfied
+                    self.lastPathSatisfied = true
+                    if ips != self.lastKnownLocalIPs || wasUnsatisfied {
                         self.lastKnownLocalIPs = ips
                         return true
                     }
                     return false
                 }
                 if changed {
+                    self.logger.notice("Local network path updated (ips=\(ips.joined(separator: ","), privacy: .public)); refreshing Bonjour advertisement.")
                     self.refreshBonjourAdvertisement()
                 }
             }
             monitor.start(queue: listenerQueue)
             stateLock.withLock {
+                self.lastPathSatisfied = true
                 self.pathMonitor = monitor
             }
         }
@@ -404,6 +414,10 @@ public final class WiFiServerService: @unchecked Sendable {
         if cancelTransfers {
             transferCoordinator.cancelAllActiveTransfers()
         }
+    }
+
+    public func ensureAdvertisementActive() {
+        refreshBonjourAdvertisement()
     }
 
     public func refreshBonjourAdvertisement() {
@@ -565,6 +579,7 @@ public final class WiFiServerService: @unchecked Sendable {
 
         // All non-pairing endpoints strictly require a valid Bearer credential.
         guard let peer = authenticateBearer(headers: headers) else {
+            logger.notice("Rejected unauthenticated \(method.rawValue, privacy: .public) \(pathOnly, privacy: .public) from \(peerAddress, privacy: .public)")
             return (.unauthorized, encodeError(code: .unauthorized, message: "Bearer credential is missing, invalid, or revoked."), jsonType)
         }
 

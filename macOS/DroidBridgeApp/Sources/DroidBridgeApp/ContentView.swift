@@ -1322,7 +1322,7 @@ private struct RemoteAndroidPane: View {
                     canGoForward: viewModel.canGoRemoteForward,
                     canGoUp: viewModel.canGoRemoteUp,
                     canGoHome: viewModel.canGoRemoteHome,
-                    canRefresh: viewModel.isRemoteBrowserReady && !viewModel.transferPhase.isActive,
+                    canRefresh: !viewModel.transferPhase.isActive,
                     canNewFolder: viewModel.canCreateFolder(in: .android),
                     onBack: { Task { await viewModel.navigateRemoteBack() } },
                     onForward: { Task { await viewModel.navigateRemoteForward() } },
@@ -1427,7 +1427,7 @@ private struct RemoteAndroidPane: View {
                 title: "Phone Not Connected",
                 message: "Connect your Android phone with a USB cable, unlock it, and choose File Transfer.",
                 actionTitle: "Check Again",
-                action: { Task { await viewModel.connectToDeviceIfAvailable() } }
+                action: { Task { await viewModel.checkConnectionNow() } }
             )
         } else if !viewModel.isUsingWiFiTransport, case .lockedOrStorageUnavailable(let msg) = viewModel.connectionStatus {
             PaneNoticeView(
@@ -1788,20 +1788,41 @@ private struct RemoteAndroidPane: View {
                     Text(
                         !wifiManager.isEnabled
                             ? "Wi-Fi transfers are turned off in Settings"
-                            : trustedPeer == nil
-                                ? "Pair a phone to send and receive files wirelessly"
-                                : peerState == .connected
-                                    ? (hasSyncedGrants ? "Connected on local Wi-Fi" : "Connected • Syncing phone folders…")
-                                    : peerState == .temporarilyUnavailable
-                                        ? "Temporarily unavailable — return to DroidBridge on your phone"
-                                        : isServerListening
-                                            ? "Disconnected — open DroidBridge on your phone to connect"
-                                            : "Starting Wi-Fi service…"
+                            : wifiManager.statusErrorMessage != nil
+                                ? wifiManager.statusErrorMessage!
+                                : trustedPeer == nil
+                                    ? "Pair a phone to send and receive files wirelessly"
+                                    : peerState == .connected
+                                        ? (hasSyncedGrants ? "Connected on local Wi-Fi" : "Connected • Syncing phone folders…")
+                                        : peerState == .temporarilyUnavailable
+                                            ? "Reconnecting — waiting for heartbeat from your phone…"
+                                            : peerState == .unavailable
+                                                ? "Unavailable — background receiving is turned off on your phone"
+                                                : peerState == .authRejected
+                                                    ? "Authentication rejected — pair this phone again"
+                                                    : isServerListening
+                                                        ? "Offline — open DroidBridge on your phone or tap Check Again"
+                                                        : "Starting Wi-Fi service…"
                     )
                     .font(.callout)
-                    .foregroundStyle(trustedPeer == nil || !wifiManager.isEnabled || peerState == .temporarilyUnavailable ? palette.warning : palette.secondaryText)
+                    .foregroundStyle(trustedPeer == nil || !wifiManager.isEnabled || peerState == .temporarilyUnavailable ? palette.warning : (peerState == .authRejected || wifiManager.statusErrorMessage != nil ? palette.error : palette.secondaryText))
                 }
                 Spacer()
+                if trustedPeer != nil && peerState != .connected && wifiManager.isEnabled {
+                    Button {
+                        Task { await viewModel.checkConnectionNow() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if wifiManager.isCheckingConnection {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                            Text(wifiManager.isCheckingConnection ? "Checking…" : "Check Again")
+                        }
+                    }
+                    .buttonStyle(DroidBridgeSecondaryButtonStyle())
+                    .disabled(wifiManager.isCheckingConnection)
+                }
                 if trustedPeer != nil {
                     Button("Shared Folders…") {
                         onOpenSharedFolders()

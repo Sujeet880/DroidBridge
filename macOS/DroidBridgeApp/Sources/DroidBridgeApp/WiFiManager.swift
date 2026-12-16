@@ -83,6 +83,8 @@ public final class WiFiManager: ObservableObject {
     @Published public private(set) var macGrantsByPairId: [UUID: [LocalFolderGrantRecord]] = [:]
     @Published public private(set) var androidGrantsByPairId: [UUID: [RemoteGrantDTO]] = [:]
     @Published public private(set) var androidGrantsSyncedPairIds: Set<UUID> = []
+    @Published public private(set) var isCheckingConnection: Bool = false
+    @Published public private(set) var lastConnectionCheckDate: Date?
     public let textBridgeStore = TextBridgeStore()
 
     public var onTransferTerminal: ((_ entry: TransferHistoryEntry, _ isFailure: Bool, _ summaryMessage: String, _ refreshDirectory: URL?) -> Void)?
@@ -251,6 +253,12 @@ public final class WiFiManager: ObservableObject {
                         self?.androidGrantsSyncedPairIds.insert(pairId)
                         self?.androidGrantsByPairId[pairId] = grants
                         self?.onAndroidGrantsUpdated?(pairId)
+                        self?.onTrustOrReachabilityChanged?()
+                    }
+                }
+                service.backgroundSessionCoordinator.onSessionUpdated = { [weak self] _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.scheduleReachabilityExpiryCheck()
                         self?.onTrustOrReachabilityChanged?()
                     }
                 }
@@ -433,9 +441,52 @@ public final class WiFiManager: ObservableObject {
         return trustedDevices.first { isPeerRecentlyReachable($0.pairId, within: window) }
     }
 
+    public func checkConnectionNow() async {
+        guard isEnabled else {
+            statusErrorMessage = "Wi-Fi transfers are turned off in Settings."
+            return
+        }
+        guard !isCheckingConnection else { return }
+        isCheckingConnection = true
+        statusErrorMessage = nil
+        defer {
+            isCheckingConnection = false
+            lastConnectionCheckDate = Date()
+        }
+
+        let needsRestart: Bool = {
+            if serverService == nil { return true }
+            switch serverState {
+            case .stopped, .failed:
+                return true
+            case .starting, .listening:
+                return false
+            }
+        }()
+
+        if needsRestart {
+            await startServicesIfEnabled()
+        } else {
+            serverService?.ensureAdvertisementActive()
+            discoveryBrowser.stop()
+            discoveryBrowser.start { [weak self] peers in
+                Task { @MainActor [weak self] in
+                    self?.discoveredDevices = peers
+                }
+            }
+            refreshTrustedDevices()
+        }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        onTrustOrReachabilityChanged?()
+    }
+
     private func scheduleReachabilityExpiryCheck(window: TimeInterval = 60) {
         reachabilityExpiryTask?.cancel()
-        guard !lastAuthenticatedDateByPairId.isEmpty else {
+        let hasActiveLease = trustedDevices.contains { device in
+            guard let state = serverService?.backgroundSessionCoordinator.state(for: device.pairId) else { return false }
+            return state == .connected || state == .reconnecting
+        }
+        guard !lastAuthenticatedDateByPairId.isEmpty || hasActiveLease else {
             reachabilityExpiryTask = nil
             return
         }
@@ -445,14 +496,24 @@ public final class WiFiManager: ObservableObject {
                 let active = self.lastAuthenticatedDateByPairId.filter { now.timeIntervalSince($0.value) <= window }
                 if active.count != self.lastAuthenticatedDateByPairId.count {
                     self.lastAuthenticatedDateByPairId = active
-                    self.onTrustOrReachabilityChanged?()
                 }
-                guard let earliest = active.values.min() else {
+                self.onTrustOrReachabilityChanged?()
+
+                let leaseActive = self.trustedDevices.contains { device in
+                    guard let state = self.serverService?.backgroundSessionCoordinator.state(for: device.pairId) else { return false }
+                    return state == .connected || state == .reconnecting
+                }
+
+                if let earliest = active.values.min() {
+                    let legacyRemaining = max(0.5, window - now.timeIntervalSince(earliest) + 0.5)
+                    let sleepSeconds = leaseActive ? min(15.0, legacyRemaining) : legacyRemaining
+                    try? await Task.sleep(nanoseconds: UInt64(sleepSeconds * 1_000_000_000))
+                } else if leaseActive {
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                } else {
                     self.reachabilityExpiryTask = nil
                     return
                 }
-                let remaining = max(0.5, window - now.timeIntervalSince(earliest) + 0.5)
-                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
             }
         }
     }

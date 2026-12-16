@@ -1608,10 +1608,35 @@ public final class AppViewModel: ObservableObject, RemoteFinderPromiseDelegate {
         await refreshRemote()
     }
 
+    public func checkConnectionNow() async {
+        if isUsingWiFiTransport {
+            await wifiManager.checkConnectionNow()
+            await syncWiFiRemoteSessionIfNeeded()
+            if activeSession != nil {
+                await refreshRemote()
+            }
+        } else {
+            await connectToDeviceIfAvailable()
+            if wifiManager.isEnabled {
+                switch wifiManager.serverState {
+                case .stopped, .failed:
+                    await wifiManager.checkConnectionNow()
+                case .starting, .listening:
+                    break
+                }
+            }
+        }
+    }
+
     public func refreshRemote(allowDuringQueueTransition: Bool = false) async {
         guard allowDuringQueueTransition || !transferPhase.isActive else { return }
         guard let session = activeSession else {
-            await connectToDeviceIfAvailable()
+            if isUsingWiFiTransport {
+                await wifiManager.checkConnectionNow()
+                await syncWiFiRemoteSessionIfNeeded()
+            } else {
+                await connectToDeviceIfAvailable()
+            }
             return
         }
         guard let currentLocation = remoteHistory?.current ?? makeFallbackRemoteLocation() else { return }
