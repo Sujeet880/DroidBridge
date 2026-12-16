@@ -1,0 +1,137 @@
+{
+  "v": 1,
+  "protocolVersion": "1.1",
+  "description": "Deterministic interoperability test fixtures for DroidBridge Phase 3 Remote Filesystem Protocol v1.1 (no real credentials or personal data).",
+  "capabilitiesInfoExample": {
+    "v": 1,
+    "macId": "11111111-1111-4111-8111-111111111111",
+    "name": "MacBook Air",
+    "pairId": "22222222-2222-4222-8222-222222222222",
+    "capabilities": [
+      "transfer_v1",
+      "remote_fs_v1"
+    ]
+  },
+  "grants": {
+    "readOnlyDefault": {
+      "grantId": "33333333-3333-4333-8333-333333333333",
+      "name": "Documents",
+      "access": "read_only",
+      "allowDelete": false,
+      "createdAtEpochMs": 1765800000000
+    },
+    "readWriteNoDelete": {
+      "grantId": "44444444-4444-4444-8444-444444444444",
+      "name": "DropBox",
+      "access": "read_write",
+      "allowDelete": false,
+      "createdAtEpochMs": 1765800000100
+    },
+    "readWriteWithDelete": {
+      "grantId": "55555555-5555-4555-8555-555555555555",
+      "name": "Workspace",
+      "access": "read_write",
+      "allowDelete": true,
+      "createdAtEpochMs": 1765800000200
+    }
+  },
+  "paths": {
+    "validUnicode": [
+      "Projects",
+      "日本語フォルダ",
+      "résumé-2026.pdf"
+    ],
+    "invalidSegments": [
+      "",
+      ".",
+      "..",
+      "a/b",
+      "a\\b",
+      "bad\u0000name"
+    ],
+    "maxDepth": 32
+  },
+  "pagination": {
+    "listResponseExample": {
+      "v": 1,
+      "grantId": "33333333-3333-4333-8333-333333333333",
+      "path": [
+        "Projects"
+      ],
+      "entries": [
+        {
+          "name": "notes.md",
+          "kind": "file",
+          "sizeBytes": 3,
+          "modifiedAtEpochMs": 1765800100000,
+          "mimeType": "text/markdown",
+          "canRead": true,
+          "canWrite": false,
+          "canDelete": false,
+          "hasThumbnail": false
+        }
+      ],
+      "nextCursor": "100",
+      "truncated": true
+    }
+  },
+  "relay": {
+    "commands": [
+      {
+        "requestId": "66666666-6666-4666-8666-666666666666",
+        "op": "list",
+        "grantId": "33333333-3333-4333-8333-333333333333",
+        "path": [],
+        "query": "notes",
+        "limit": 100,
+        "expiresAtEpochMs": 1765800030000
+      },
+      {
+        "requestId": "77777777-7777-4777-8777-777777777777",
+        "op": "rename",
+        "grantId": "44444444-4444-4444-8444-444444444444",
+        "path": [
+          "draft.txt"
+        ],
+        "newName": "final.txt",
+        "expectedModifiedAtEpochMs": 1765800100000,
+        "idempotencyKey": "88888888-8888-4888-8888-888888888888",
+        "expiresAtEpochMs": 1765800030000
+      },
+      {
+        "requestId": "99999999-9999-4999-8999-999999999999",
+        "op": "delete",
+        "grantId": "55555555-5555-4555-8555-555555555555",
+        "path": [
+          "obsolete.txt"
+        ],
+        "expectedModifiedAtEpochMs": 1765800100000,
+        "idempotencyKey": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "expiresAtEpochMs": 1765800030000
+      }
+    ]
+  },
+  "boundaryValues": {
+    "emptyFileSizeBytes": 0,
+    "emptyFileSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "largeFileSizeBytes": 4294967297,
+    "previewConfirmThresholdBytes": 26214400,
+    "previewMaxStagedBytes": 134217728,
+    "thumbnailMaxBytes": 262144,
+    "maxRelayQueuePerPair": 16
+  },
+  "errorExpectations": {
+    "crossPairGrant": 404,
+    "readOnlyMutation": 403,
+    "deleteWithoutAllowDelete": 403,
+    "deleteNonEmptyDir": 409,
+    "staleItemMutation": 409,
+    "ambiguousSafChild": 409,
+    "expiredCursor": 410,
+    "oversizedThumbnail": 413,
+    "unsupportedThumbnailMedia": 415,
+    "sha256Mismatch": 422,
+    "relayQueueFull": 429,
+    "androidOffline": 503
+  }
+}
