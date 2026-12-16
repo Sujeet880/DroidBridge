@@ -2,17 +2,25 @@
 
 ## [Unreleased]
 
-### Phase 3 Remote Filesystem Protocol Finalized (2026-12-15)
+### Phase 4 Background Connectivity, Storage Authorization & Design System Approved (2026-12-16)
 
-- Finalized `Docs/PHASE_3_PROTOCOL.md` (Protocol v1.1: in-directory search, cursor expiry, safe rename, `allowDelete`-gated delete with non-empty dir rejection, preview bounds, mutation deduplication, and shared concurrency).
-- Updated `Docs/PHASE_3_ROADMAP.md` (R1–R4 milestones and acceptance gates).
-- Added `Shared/REMOTE_V1_1_FIXTURES.json` with deterministic Phase 3 interoperability fixtures.
+- Approved `Docs/PHASE_4_PROTOCOL.md` (`background_v1` capability, `POST /v1/background/heartbeat`, 15s heartbeat / 45s lease / 90s offline semantics, monotonic sequence & idempotency rules, background file/text delivery invariants).
+- Added `Docs/PHASE_4_ROADMAP.md` (B1–B4 milestones and acceptance gates).
+- Added `Docs/UI_UX_DESIGN_SYSTEM.md` (Concept 02 — Liquid Glass production design tokens and component rules).
+- Added `Docs/STORAGE_AUTHORIZATION.md` (`selected_folder` vs optional API 30+ `shared_storage` with mandatory exclusions and mutation security gates).
+- Added `Shared/BACKGROUND_V1_FIXTURES.json` with deterministic interoperability fixtures.
 
 ### Text Bridge Protocol v1.0 Approved (2026-12-15)
 
 - Approved `Docs/TEXT_BRIDGE_PROTOCOL.md` (v1.0: additive `text_bridge_v1` capability, `POST /v1/text/messages`, `GET /v1/text/inbox`, `POST /v1/text/messages/{messageId}/ack`, 64 KiB UTF-8 limit, 50 pending/pair, 10-minute expiry, ~2s foreground polling, and privacy/no-clipboard-monitoring guarantees).
 - Added `Docs/TEXT_BRIDGE_ROADMAP.md` (TB-1 through TB-3 milestones and acceptance gates).
 - Added `Shared/TEXT_BRIDGE_FIXTURES.json` with deterministic interoperability fixtures.
+
+### Phase 3 Remote Filesystem Protocol Finalized (2026-12-15)
+
+- Finalized `Docs/PHASE_3_PROTOCOL.md` (Protocol v1.1: in-directory search, cursor expiry, safe rename, `allowDelete`-gated delete with non-empty dir rejection, preview bounds, mutation deduplication, and shared concurrency).
+- Updated `Docs/PHASE_3_ROADMAP.md` (R1–R4 milestones and acceptance gates).
+- Added `Shared/REMOTE_V1_1_FIXTURES.json` with deterministic Phase 3 interoperability fixtures.
 
 ### Protocol v1.0 Approved (2026-12-13)
 
