@@ -194,6 +194,7 @@ class WifiDeviceRepository(
     private var isForegroundDiscoveryActive: Boolean = false
 
     fun startDiscovery() {
+        if (isForegroundDiscoveryActive && nsdDiscoveryManager.isDiscovering.value) return
         isForegroundDiscoveryActive = true
         nsdDiscoveryManager.startDiscovery()
         scope.launch {
@@ -202,6 +203,7 @@ class WifiDeviceRepository(
     }
 
     fun stopDiscovery() {
+        if (!isForegroundDiscoveryActive && !nsdDiscoveryManager.isDiscovering.value) return
         isForegroundDiscoveryActive = false
         retryJobs.values.forEach { it.cancel() }
         retryJobs.clear()

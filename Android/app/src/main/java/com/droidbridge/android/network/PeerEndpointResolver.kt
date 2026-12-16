@@ -110,8 +110,9 @@ object PeerEndpointResolver {
                 matchingDiscovery.allLocalHosts.forEach { host ->
                     add(EndpointCandidate(host, matchingDiscovery.port))
                 }
+            } else if (lastKnownEndpoint != null) {
+                add(lastKnownEndpoint)
             }
-            if (lastKnownEndpoint != null) add(lastKnownEndpoint)
         }
 
         return orderAndFilterCandidates(raw, networkContext, allowLoopbackForTest)

@@ -76,12 +76,25 @@ class ConnectionSupervisor(
 
     private val sessions = ConcurrentHashMap<String, PeerHeartbeatSession>()
     private val localNetworks = ConcurrentHashMap.newKeySet<Network>()
+    @Volatile
+    private var isConnectivityRunning = false
     private var heartbeatJob: Job? = null
     private var reconnectBackoffJob: Job? = null
     private var networkCallbackRegistered = false
 
     init {
         registerNetworkCallback()
+        scope.launch {
+            combine(
+                _isForegroundActive,
+                settingsRepository.backgroundAvailabilityEnabled,
+                _isLocalNetworkAvailable,
+            ) { fg, bg, net ->
+                Triple(fg, bg, net)
+            }.collect { (fg, bg, net) ->
+                reconcileConnectivity(fg, bg, net)
+            }
+        }
         scope.launch {
             combine(
                 _isForegroundActive,
@@ -101,7 +114,9 @@ class ConnectionSupervisor(
                     fg || bg -> "Looking for paired Mac…"
                     else -> "Background availability off"
                 }
-                reconcileConnectivity(fg, bg, net)
+                if (connectedMac != null && isConnectivityRunning) {
+                    triggerImmediateHeartbeatForNewPeers()
+                }
             }
         }
     }
@@ -163,6 +178,7 @@ class ConnectionSupervisor(
     ) {
         val shouldRun = computeShouldRunConnectivity(foreground, backgroundEnabled, networkAvailable)
         if (!shouldRun) {
+            isConnectivityRunning = false
             heartbeatJob?.cancel()
             heartbeatJob = null
             reconnectBackoffJob?.cancel()
@@ -175,7 +191,10 @@ class ConnectionSupervisor(
         val hasPendingWork = wifiTransferCoordinator.pendingOffers.value.isNotEmpty()
         val pollIntervalMs = if (foreground || hasPendingWork) 2_000L else 5_000L
 
-        wifiDeviceRepository.startDiscovery()
+        if (!isConnectivityRunning) {
+            isConnectivityRunning = true
+            wifiDeviceRepository.startDiscovery()
+        }
         wifiTransferCoordinator.startPolling(pollIntervalMs)
         ensureHeartbeatLoop()
         triggerImmediateHeartbeatForNewPeers()

@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Phase 4 Connectivity Regression & Recovery Fix (`0.5.1`, `versionCode = 30` — **64/64 Unit + 26/26 API 26/29/37 Instrumentation Tests Passing; `sideload` & `standard` Flavors Built; Exported Desktop APK Ready; Physical Smoke Tests Pending USB Phone Reconnect & Live macOS Server**)
+- **Current Milestone:** Phase 4 Physical Connectivity Recovery Verified (`0.5.2`, `versionCode = 31` — **Live Wi-Fi Auto-Reconnect, 5G+Wi-Fi Coexistence, `2s` Wi-Fi Recovery, `Browse Mac`, `Text Bridge`, & `connectedDevice` FGS Start/Stop Physically Verified on `Infinix_X6871` (`1206931477134931`) Against `Pritam's MacBook Air` (`64682`); 64/64 Unit Tests & Lint Passing**)
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -28,6 +28,25 @@
 - **Final History Refinement Checkpoint:** `e07f2ec` (`0.4.15`, `versionCode = 28`)
 - **Synchronized `origin/main` Merge:** `8dd19f7` (merging `5cd97ed`)
 - **Phase 4 Initial Implementation Checkpoint:** `6f27139` (`0.5.0`, `versionCode = 29`)
+- **Connectivity Recovery Prep Checkpoint:** `bcef0d5` (`0.5.1`, `versionCode = 30`)
+
+## Phase 4 Physical Connectivity Recovery Verified (`0.5.2`)
+
+- **Confirmed Feedback-Loop Root Cause & Fix (`ConnectionSupervisor.kt`, `WifiDeviceRepository.kt`, `PeerEndpointResolver.kt`):**
+  - `ConnectionSupervisor` previously called `reconcileConnectivity()` inside `combine(..., wifiDeviceRepository.devices)` -> `startDiscovery()` -> `verifyAllTrustedDevices()` -> `_authStatuses` -> `devices`, creating an infinite ~20 ms discovery/verify loop that starved `NsdDiscoveryManager` and left `verifyInfo` retrying stale port `64571` instead of live mDNS port `64682`.
+  - Separated connectivity reconciliation from `devices` state observation, added `isConnectivityRunning` transition guard and `startDiscovery()`/`stopDiscovery()` idempotency guards, and skipped stale `lastKnownEndpoint` when `matchingDiscovery != null`.
+- **Physical Smoke Tests (`Infinix_X6871` `1206931477134931` ↔ `Pritam's MacBook Air` `fe80::1473:ded3:a5cd:74ef%wlan0:64682`):**
+  - **Automatic Reconnect & 5G+Wi-Fi Coexistence:** **PASS** — Cold launch resolved live mDNS port `64682`, fell back cleanly from unreachable IPv4 `192.168.31.34:64682` to scoped IPv6 `%wlan0:64682`, and showed **`Connected`** while 5G Vo5G mobile data remained active.
+  - **Wi-Fi Interruption & Recovery:** **PASS** — `adb shell cmd wifi set-wifi-enabled disabled` → `enabled` restored **`Connected`** in **`2s`** after re-enable (`10s` from disable).
+  - **Browse Mac & Text Bridge:** **PASS** — `Browse Mac` loaded authorized Mac `Desktop (Read-only)` over Wi-Fi; `Text Bridge` opened connected.
+  - **Background Availability FGS (`DroidBridgeConnectionService`):** **PASS** — Toggling ON started `foregroundId=4101` (`types=0x00000010` `connectedDevice`, ongoing notification with `actions=2`), persisted across 5s in the Android launcher, and stopped cleanly on toggle OFF.
+  - **Not Executed:** Interactive Mac-initiated file/text push, Mac app restart, two-Mac switching, and 5/15/30-min background soak (pending counterpart interaction).
+- **Automated Verification (`0.5.2`):**
+  - `./gradlew assembleSideloadDebug testSideloadDebugUnitTest lintSideloadDebug`: **PASSED** (`64` unit tests, `0` failed, `0` skipped; `0` lint errors).
+  - **Exported & Retained Desktop APKs:**
+    - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.2-sideload.apk` (`versionCode = 31`, `versionName = "0.5.2"`, `apksigner verify` v2 valid)
+    - Previous Desktop: `~/Desktop/DroidBridge-Phase4-Test-v0.5.1-sideload.apk`
+    - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Phase 4 Connectivity Regression Root Cause & Fix (`0.5.1`)
 
