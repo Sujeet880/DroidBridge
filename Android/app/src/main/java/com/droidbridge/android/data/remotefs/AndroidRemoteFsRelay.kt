@@ -211,6 +211,10 @@ class AndroidRemoteFsRelay(
             activeRelayJobs.computeIfAbsent(jobKey) { ConcurrentHashMap.newKeySet() }.add(currentJob)
         }
         try {
+        if (grant.scope == AndroidFolderGrant.SCOPE_SHARED_STORAGE) {
+            handleSharedStorageCommand(peer, cmd, grant, path)
+            return
+        }
         when (cmd.op) {
             "list" -> handleList(peer, cmd, grant, path)
             "stat" -> handleStat(peer, cmd, grant, path)
@@ -893,6 +897,128 @@ class AndroidRemoteFsRelay(
     private fun isVisualMime(mime: String?): Boolean {
         val lower = mime?.lowercase() ?: return false
         return lower.startsWith("image/") || lower.startsWith("video/")
+    }
+
+    private suspend fun handleSharedStorageCommand(
+        peer: AuthenticatedPeerConnection,
+        cmd: AndroidRemoteCommandDto,
+        grant: AndroidFolderGrant,
+        path: List<String>,
+    ) = withContext(Dispatchers.IO) {
+        if (!SharedStorageAccessPolicy.isSharedStorageOptInSupported() ||
+            !SharedStorageAccessPolicy.hasSystemAllFilesAccess()
+        ) {
+            postError(peer, cmd.requestId, "DENIED", "Full Shared Storage permission is not active")
+            return@withContext
+        }
+        @Suppress("DEPRECATION")
+        val rootDir = android.os.Environment.getExternalStorageDirectory()
+        val target = SharedStorageAccessPolicy.resolveSafeDescendant(rootDir, path)
+        if (target == null) {
+            postError(peer, cmd.requestId, "DENIED", "Path is excluded or outside authorized storage")
+            return@withContext
+        }
+        val canWriteGrant = grant.access == AndroidFolderGrant.ACCESS_READ_WRITE &&
+            RemoteFsSecurityGate.isRemoteMutationsEnabled()
+        val canDeleteGrant = canWriteGrant && grant.allowDelete
+        when (cmd.op) {
+            "list" -> {
+                if (!target.isDirectory) {
+                    postError(peer, cmd.requestId, "NOT_FOUND", "Directory not found")
+                    return@withContext
+                }
+                val queryFilter = cmd.query?.trim()?.takeIf { it.isNotEmpty() }
+                val children = (target.listFiles()?.toList().orEmpty())
+                    .filter { child ->
+                        val childPath = path + child.name
+                        SharedStorageAccessPolicy.resolveSafeDescendant(rootDir, childPath) != null &&
+                            (queryFilter == null || child.name.contains(queryFilter, ignoreCase = true))
+                    }
+                    .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+                val limit = (cmd.limit ?: 100).coerceIn(1, 500)
+                val page = children.take(limit)
+                remoteFsApiClient.postAndroidCommandResponse(
+                    host = peer.host,
+                    port = peer.port,
+                    expectedSpki = peer.spkiSha256,
+                    bearerToken = peer.bearerToken,
+                    response = AndroidRemoteCommandResponseDto(
+                        v = 1,
+                        requestId = cmd.requestId,
+                        ok = true,
+                        entries = page.map { file ->
+                            RemoteEntryDto(
+                                name = file.name,
+                                kind = if (file.isDirectory) "directory" else "file",
+                                sizeBytes = if (file.isDirectory) 0L else file.length(),
+                                modifiedAtEpochMs = file.lastModified(),
+                                mimeType = null,
+                                canRead = true,
+                                canWrite = canWriteGrant,
+                                canDelete = canDeleteGrant,
+                                hasThumbnail = false,
+                            )
+                        },
+                        truncated = children.size > page.size,
+                    ),
+                )
+            }
+            "stat" -> {
+                remoteFsApiClient.postAndroidCommandResponse(
+                    host = peer.host,
+                    port = peer.port,
+                    expectedSpki = peer.spkiSha256,
+                    bearerToken = peer.bearerToken,
+                    response = AndroidRemoteCommandResponseDto(
+                        v = 1,
+                        requestId = cmd.requestId,
+                        ok = true,
+                        entry = RemoteEntryDto(
+                            name = target.name.ifBlank { grant.name },
+                            kind = if (target.isDirectory) "directory" else "file",
+                            sizeBytes = if (target.isDirectory) 0L else target.length(),
+                            modifiedAtEpochMs = target.lastModified(),
+                            mimeType = null,
+                            canRead = true,
+                            canWrite = canWriteGrant,
+                            canDelete = canDeleteGrant,
+                            hasThumbnail = false,
+                        ),
+                    ),
+                )
+            }
+            "download" -> sharedStreamBudget.withStreamPermit(peer.pairId) {
+                if (!target.isFile) {
+                    postError(peer, cmd.requestId, "NOT_FOUND", "File not found")
+                    return@withStreamPermit
+                }
+                val prepared = runCatching {
+                    target.inputStream().use { stream ->
+                        StreamingEngine.copyAndHash(stream, null)
+                    }
+                }.getOrNull()
+                if (prepared == null) {
+                    postError(peer, cmd.requestId, "UNAVAILABLE", "Cannot open authorized file")
+                    return@withStreamPermit
+                }
+                val upload = remoteFsApiClient.uploadAndroidRelayStream(
+                    host = peer.host,
+                    port = peer.port,
+                    expectedSpki = peer.spkiSha256,
+                    bearerToken = peer.bearerToken,
+                    requestId = cmd.requestId,
+                    contentType = "application/octet-stream",
+                    expectedSizeBytes = prepared.bytesTransferred,
+                    expectedSha256 = prepared.sha256Hex,
+                    openStream = { target.inputStream() },
+                )
+                if (upload !is W2ApiResult.Success) {
+                    postError(peer, cmd.requestId, "INTERNAL", "Failed to stream file to Mac")
+                }
+            }
+            "thumbnail" -> postError(peer, cmd.requestId, "NOT_FOUND", "Thumbnail unavailable")
+            else -> postError(peer, cmd.requestId, "DENIED", "Remote mutations are disabled until Phase 3/4 acceptance")
+        }
     }
 
     private fun loadThumbnailBitmap(uri: Uri, maxSize: Int): Bitmap? {

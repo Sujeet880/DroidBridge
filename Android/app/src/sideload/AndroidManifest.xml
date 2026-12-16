@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Optional personal-use / sideload Full Shared Storage permission (API 30+).
+         Excluded from the standard Play-compatible SAF distribution flavor. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+</manifest>

@@ -23,6 +23,7 @@ data class AndroidFolderGrant(
     val access: String = ACCESS_READ_ONLY,
     val allowDelete: Boolean = false,
     val createdAtEpochMs: Long,
+    val scope: String = SCOPE_SELECTED_FOLDER,
 ) {
     fun toDto(): RemoteGrantDto = RemoteGrantDto(
         grantId = grantId,
@@ -30,11 +31,17 @@ data class AndroidFolderGrant(
         access = access,
         allowDelete = access == ACCESS_READ_WRITE && allowDelete,
         createdAtEpochMs = createdAtEpochMs,
+        scope = normalizeScope(scope),
     )
 
     companion object {
         const val ACCESS_READ_ONLY = "read_only"
         const val ACCESS_READ_WRITE = "read_write"
+        const val SCOPE_SELECTED_FOLDER = "selected_folder"
+        const val SCOPE_SHARED_STORAGE = "shared_storage"
+
+        fun normalizeScope(raw: String?): String =
+            if (raw == SCOPE_SHARED_STORAGE) SCOPE_SHARED_STORAGE else SCOPE_SELECTED_FOLDER
     }
 }
 
@@ -83,11 +90,23 @@ class AndroidFolderGrantStore(
         )
     }
 
+    fun addSharedStorageGrant(
+        pairId: String,
+        access: String = AndroidFolderGrant.ACCESS_READ_ONLY,
+    ): AndroidFolderGrant = addGrantByUriString(
+        pairId = pairId,
+        treeUriString = SHARED_STORAGE_URI,
+        displayName = "Phone Shared Storage",
+        access = access,
+        scope = AndroidFolderGrant.SCOPE_SHARED_STORAGE,
+    )
+
     fun addGrantByUriString(
         pairId: String,
         treeUriString: String,
         displayName: String = "Shared Folder",
         access: String = AndroidFolderGrant.ACCESS_READ_ONLY,
+        scope: String = AndroidFolderGrant.SCOPE_SELECTED_FOLDER,
     ): AndroidFolderGrant {
         val normalizedAccess = if (access == AndroidFolderGrant.ACCESS_READ_WRITE) {
             AndroidFolderGrant.ACCESS_READ_WRITE
@@ -99,8 +118,13 @@ class AndroidFolderGrantStore(
             val existing = _grants.value.firstOrNull {
                 it.pairId.equals(pairId, ignoreCase = true) && it.treeUri == treeUriString
             }
+            val normalizedScope = AndroidFolderGrant.normalizeScope(scope)
             if (existing != null) {
-                val updated = existing.copy(name = resolvedName, access = normalizedAccess)
+                val updated = existing.copy(
+                    name = resolvedName,
+                    access = normalizedAccess,
+                    scope = normalizedScope,
+                )
                 val next = _grants.value.map { if (it.grantId == existing.grantId) updated else it }
                 persist(next)
                 updated
@@ -112,6 +136,7 @@ class AndroidFolderGrantStore(
                     name = resolvedName,
                     access = normalizedAccess,
                     createdAtEpochMs = System.currentTimeMillis(),
+                    scope = normalizedScope,
                 )
                 persist(_grants.value + created)
                 created
@@ -252,5 +277,9 @@ class AndroidFolderGrantStore(
             tmp.delete()
         }
         _grants.value = list
+    }
+
+    companion object {
+        const val SHARED_STORAGE_URI = "droidbridge://shared_storage/root"
     }
 }

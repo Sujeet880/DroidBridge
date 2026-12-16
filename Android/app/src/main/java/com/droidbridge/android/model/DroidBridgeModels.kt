@@ -48,6 +48,7 @@ data class MacDevice(
     val isSimulated: Boolean = true,
     val supportsRemoteFs: Boolean = false,
     val supportsTextBridge: Boolean = false,
+    val supportsBackgroundV1: Boolean = false,
 )
 
 data class PickedFileItem(

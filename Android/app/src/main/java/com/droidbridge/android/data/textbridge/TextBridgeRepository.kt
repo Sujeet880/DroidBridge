@@ -24,6 +24,7 @@ class TextBridgeRepository(
     private val _sentMessages = MutableStateFlow<List<SentTextRecord>>(emptyList())
     val sentMessages: StateFlow<List<SentTextRecord>> = _sentMessages.asStateFlow()
 
+    private val registeredIds = HashSet<String>()
     private val acknowledgedIds = HashSet<String>()
     private val lock = Any()
 
@@ -122,31 +123,36 @@ class TextBridgeRepository(
         for (msg in inbox.messages) {
             if (!TextBridgeValidation.isValidIncomingMessage(msg)) continue
             val dedupKey = "${peer.pairId.lowercase()}::${msg.messageId.lowercase()}"
-            val ackResult = textApiClient.acknowledgeMessage(
-                host = peer.host,
-                port = peer.port,
-                expectedSpki = peer.spkiSha256,
-                bearerToken = peer.bearerToken,
-                messageId = msg.messageId,
-            )
-            if (ackResult is W2ApiResult.Success) {
-                val isNew = synchronized(lock) { acknowledgedIds.add(dedupKey) }
-                if (isNew) {
-                    val record = ReceivedTextRecord(
-                        messageId = msg.messageId,
-                        pairId = peer.pairId,
-                        senderName = peer.displayName,
-                        text = msg.text,
-                        createdAtEpochMs = msg.createdAtEpochMs,
-                        receivedAtEpochMs = nowEpochMs,
-                    )
-                    _receivedMessages.update { current ->
-                        val filtered = current.filterNot {
-                            it.pairId.equals(peer.pairId, ignoreCase = true) &&
-                                it.messageId.equals(msg.messageId, ignoreCase = true)
-                        }
-                        (listOf(record) + filtered).take(TextBridgeValidation.MAX_IN_MEMORY_HISTORY)
+            val newlyRegistered = synchronized(lock) { registeredIds.add(dedupKey) }
+            if (newlyRegistered) {
+                val record = ReceivedTextRecord(
+                    messageId = msg.messageId,
+                    pairId = peer.pairId,
+                    senderName = peer.displayName,
+                    text = msg.text,
+                    createdAtEpochMs = msg.createdAtEpochMs,
+                    receivedAtEpochMs = nowEpochMs,
+                )
+                _receivedMessages.update { current ->
+                    val filtered = current.filterNot {
+                        it.pairId.equals(peer.pairId, ignoreCase = true) &&
+                            it.messageId.equals(msg.messageId, ignoreCase = true)
                     }
+                    (listOf(record) + filtered).take(TextBridgeValidation.MAX_IN_MEMORY_HISTORY)
+                }
+            }
+
+            val alreadyAcked = synchronized(lock) { dedupKey in acknowledgedIds }
+            if (!alreadyAcked) {
+                val ackResult = textApiClient.acknowledgeMessage(
+                    host = peer.host,
+                    port = peer.port,
+                    expectedSpki = peer.spkiSha256,
+                    bearerToken = peer.bearerToken,
+                    messageId = msg.messageId,
+                )
+                if (ackResult is W2ApiResult.Success) {
+                    synchronized(lock) { acknowledgedIds.add(dedupKey) }
                 }
             }
         }
@@ -168,6 +174,7 @@ class TextBridgeRepository(
     fun clearForPair(pairId: String) {
         val prefix = "${pairId.lowercase()}::"
         synchronized(lock) {
+            registeredIds.removeAll { it.startsWith(prefix) }
             acknowledgedIds.removeAll { it.startsWith(prefix) }
         }
         _receivedMessages.update { list ->

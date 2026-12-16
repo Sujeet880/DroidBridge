@@ -4,6 +4,8 @@ import android.util.Log
 import com.droidbridge.android.network.LocalNetworkContext
 import com.droidbridge.android.network.LocalNetworkValidator
 import com.droidbridge.android.network.W1DiagnosticLog
+import com.droidbridge.android.network.protocol.BackgroundHeartbeatRequestDto
+import com.droidbridge.android.network.protocol.BackgroundHeartbeatResponseDto
 import com.droidbridge.android.network.protocol.FileVerifiedResponseDto
 import com.droidbridge.android.network.protocol.InfoResponseDto
 import com.droidbridge.android.network.protocol.OffersResponseDto
@@ -651,6 +653,26 @@ class DroidBridgeApiClient(
             if (t is IOException) evictPeerConnections(host)
             mapW2Throwable("POST $path", host, port, t)
         }
+    }
+
+    suspend fun sendBackgroundHeartbeat(
+        host: String,
+        port: Int,
+        expectedSpki: String,
+        bearerToken: String,
+        request: BackgroundHeartbeatRequestDto,
+    ): W2ApiResult<BackgroundHeartbeatResponseDto> {
+        val bodyJson = ProtocolJsonParser.encodeBackgroundHeartbeatRequest(request)
+        return executeJsonPost(
+            host = host,
+            port = port,
+            path = "/v1/background/heartbeat",
+            expectedSpki = expectedSpki,
+            bearerToken = bearerToken,
+            bodyJson = bodyJson,
+            expectedCodes = setOf(200),
+            parser = ProtocolJsonParser::parseBackgroundHeartbeatResponse,
+        )
     }
 
     internal suspend fun <T> executeJsonPut(

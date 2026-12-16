@@ -110,12 +110,20 @@ class WifiTransferCoordinator(
         ).cleanupAbandonedStagingFiles()
     }
 
+    @Volatile
+    private var currentPollIntervalMs: Long = OFFER_POLL_INTERVAL_MS
+
     fun startForegroundPolling() {
+        startPolling(OFFER_POLL_INTERVAL_MS)
+    }
+
+    fun startPolling(pollIntervalMs: Long = OFFER_POLL_INTERVAL_MS) {
+        currentPollIntervalMs = pollIntervalMs.coerceIn(1_500L, 5_000L)
         if (pollingJob?.isActive != true) {
             pollingJob = scope.launch {
                 while (isActive) {
                     pollOffersOnce()
-                    delay(OFFER_POLL_INTERVAL_MS)
+                    delay(currentPollIntervalMs)
                 }
             }
         }
@@ -142,7 +150,7 @@ class WifiTransferCoordinator(
                             syncedRelayPeers.remove(endpointKey)
                         }
                     }
-                    delay(if (peers.isEmpty()) OFFER_POLL_INTERVAL_MS else 500L)
+                    delay(if (peers.isEmpty()) currentPollIntervalMs else 500L)
                 }
             }
         }
@@ -154,7 +162,7 @@ class WifiTransferCoordinator(
                     for (peer in peers) {
                         textBridgeRepository.pollInboxForPeer(peer)
                     }
-                    delay(OFFER_POLL_INTERVAL_MS)
+                    delay(currentPollIntervalMs)
                 }
             }
         }
@@ -188,6 +196,10 @@ class WifiTransferCoordinator(
         "${peer.pairId.lowercase()}@${peer.host}:${peer.port}"
 
     fun stopForegroundPolling() {
+        stopPolling()
+    }
+
+    fun stopPolling() {
         pollingJob?.cancel()
         pollingJob = null
         relayPollingJob?.cancel()

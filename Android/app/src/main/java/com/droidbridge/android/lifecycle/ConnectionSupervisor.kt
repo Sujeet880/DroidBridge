@@ -1,0 +1,339 @@
+package com.droidbridge.android.lifecycle
+
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import androidx.core.content.ContextCompat
+import com.droidbridge.android.data.AuthenticatedPeerConnection
+import com.droidbridge.android.data.SettingsRepository
+import com.droidbridge.android.data.WifiDeviceRepository
+import com.droidbridge.android.data.WifiTransferCoordinator
+import com.droidbridge.android.network.api.DroidBridgeApiClient
+import com.droidbridge.android.network.api.W2ApiResult
+import com.droidbridge.android.network.protocol.BackgroundHeartbeatRequestDto
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.min
+import kotlin.random.Random
+
+enum class BackgroundLeaseState {
+    CONNECTED,
+    RECONNECTING,
+    OFFLINE,
+    UNAVAILABLE,
+}
+
+data class PeerHeartbeatSession(
+    val sessionId: String,
+    var nextSequence: Long = 1L,
+    var lastAcceptedEpochMs: Long = 0L,
+    var leaseSeconds: Int = 45,
+    var state: BackgroundLeaseState = BackgroundLeaseState.OFFLINE,
+)
+
+/**
+ * Single application-scoped owner for Wi-Fi discovery, foreground/background polling,
+ * connectivity callbacks, reconnect backoff, and background_v1 heartbeats.
+ */
+class ConnectionSupervisor(
+    private val context: Context,
+    private val settingsRepository: SettingsRepository,
+    private val wifiDeviceRepository: WifiDeviceRepository,
+    private val wifiTransferCoordinator: WifiTransferCoordinator,
+    private val apiClient: DroidBridgeApiClient,
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _isForegroundActive = MutableStateFlow(false)
+    val isForegroundActive: StateFlow<Boolean> = _isForegroundActive.asStateFlow()
+
+    private val _isBackgroundServiceRunning = MutableStateFlow(false)
+    val isBackgroundServiceRunning: StateFlow<Boolean> = _isBackgroundServiceRunning.asStateFlow()
+
+    private val _isLocalNetworkAvailable = MutableStateFlow(true)
+    val isLocalNetworkAvailable: StateFlow<Boolean> = _isLocalNetworkAvailable.asStateFlow()
+
+    private val _peerLeaseStates = MutableStateFlow<Map<String, BackgroundLeaseState>>(emptyMap())
+    val peerLeaseStates: StateFlow<Map<String, BackgroundLeaseState>> = _peerLeaseStates.asStateFlow()
+
+    private val _connectionSummary = MutableStateFlow("Waiting for connection")
+    val connectionSummary: StateFlow<String> = _connectionSummary.asStateFlow()
+
+    private val sessions = ConcurrentHashMap<String, PeerHeartbeatSession>()
+    private var heartbeatJob: Job? = null
+    private var reconnectBackoffJob: Job? = null
+    private var networkCallbackRegistered = false
+
+    init {
+        registerNetworkCallback()
+        scope.launch {
+            combine(
+                _isForegroundActive,
+                settingsRepository.backgroundAvailabilityEnabled,
+                _isLocalNetworkAvailable,
+                wifiDeviceRepository.devices,
+            ) { fg, bg, net, devices ->
+                Quad(fg, bg, net, devices)
+            }.collect { (fg, bg, net, devices) ->
+                val connectedMac = devices.firstOrNull {
+                    it.connectionState == com.droidbridge.android.model.DeviceConnectionState.CONNECTED
+                }
+                _connectionSummary.value = when {
+                    !net -> "Waiting for Wi-Fi network"
+                    connectedMac != null -> "Connected to ${connectedMac.name}"
+                    devices.isEmpty() -> "No paired Mac"
+                    fg || bg -> "Looking for paired Mac…"
+                    else -> "Background availability off"
+                }
+                reconcileConnectivity(fg, bg, net)
+            }
+        }
+    }
+
+    fun onForegroundChanged(inForeground: Boolean) {
+        _isForegroundActive.value = inForeground
+        val bg = settingsRepository.backgroundAvailabilityEnabled.value
+        val net = _isLocalNetworkAvailable.value
+        reconcileConnectivity(inForeground, bg, net)
+    }
+
+    /**
+     * Explicit user activation from visible Activity (Settings toggle).
+     */
+    fun enableBackgroundAvailability() {
+        settingsRepository.updateBackgroundAvailabilityEnabled(true)
+        if (!_isBackgroundServiceRunning.value) {
+            val intent = Intent(appContext, DroidBridgeConnectionService::class.java).apply {
+                action = DroidBridgeConnectionService.ACTION_START
+            }
+            runCatching {
+                ContextCompat.startForegroundService(appContext, intent)
+                _isBackgroundServiceRunning.value = true
+            }
+        }
+        reconcileConnectivity(_isForegroundActive.value, true, _isLocalNetworkAvailable.value)
+    }
+
+    /**
+     * Explicit Stop from Settings or ongoing notification action.
+     * Sends best-effort "unavailable" heartbeat before stopping background polling.
+     */
+    fun stopBackgroundAvailability() {
+        settingsRepository.updateBackgroundAvailabilityEnabled(false)
+        _isBackgroundServiceRunning.value = false
+        val activePeers = wifiDeviceRepository.getAuthenticatedPeers().filter { it.supportsBackgroundV1 }
+        scope.launch {
+            activePeers.forEach { peer ->
+                sendSingleHeartbeat(peer, mode = "unavailable", receivingEnabled = false)
+            }
+            sessions.clear()
+            _peerLeaseStates.value = emptyMap()
+            appContext.stopService(Intent(appContext, DroidBridgeConnectionService::class.java))
+            reconcileConnectivity(_isForegroundActive.value, false, _isLocalNetworkAvailable.value)
+        }
+    }
+
+    internal fun onServiceDestroyed() {
+        _isBackgroundServiceRunning.value = false
+    }
+
+    private fun reconcileConnectivity(
+        foreground: Boolean,
+        backgroundEnabled: Boolean,
+        networkAvailable: Boolean,
+    ) {
+        val shouldRun = (foreground || backgroundEnabled) && networkAvailable
+        if (!shouldRun) {
+            heartbeatJob?.cancel()
+            heartbeatJob = null
+            reconnectBackoffJob?.cancel()
+            reconnectBackoffJob = null
+            wifiTransferCoordinator.stopPolling()
+            wifiDeviceRepository.stopDiscovery()
+            return
+        }
+
+        val hasPendingWork = wifiTransferCoordinator.pendingOffers.value.isNotEmpty()
+        val pollIntervalMs = if (foreground || hasPendingWork) 2_000L else 5_000L
+
+        wifiDeviceRepository.startDiscovery()
+        wifiTransferCoordinator.startPolling(pollIntervalMs)
+        ensureHeartbeatLoop()
+    }
+
+    private fun ensureHeartbeatLoop() {
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = scope.launch {
+            while (isActive) {
+                val peers = wifiDeviceRepository.getAuthenticatedPeers()
+                    .filter { it.supportsBackgroundV1 }
+                val mode = if (_isForegroundActive.value) "foreground" else "background"
+                for (peer in peers) {
+                    sendSingleHeartbeat(peer, mode = mode, receivingEnabled = true)
+                }
+                refreshLeaseStates()
+                delay(HEARTBEAT_INTERVAL_MS)
+            }
+        }
+    }
+
+    internal suspend fun sendSingleHeartbeat(
+        peer: AuthenticatedPeerConnection,
+        mode: String,
+        receivingEnabled: Boolean,
+    ) {
+        val key = peer.pairId.lowercase()
+        val session = sessions.getOrPut(key) {
+            PeerHeartbeatSession(sessionId = UUID.randomUUID().toString())
+        }
+        val seq = session.nextSequence
+        val request = BackgroundHeartbeatRequestDto(
+            v = 1,
+            sessionId = session.sessionId,
+            sequence = seq,
+            mode = mode,
+            receivingEnabled = receivingEnabled,
+            notificationsEnabled = ReceivingLifecycleReadiness.inspectReadiness(appContext).hasNotificationPermission,
+        )
+        when (
+            val result = apiClient.sendBackgroundHeartbeat(
+                host = peer.host,
+                port = peer.port,
+                expectedSpki = peer.spkiSha256,
+                bearerToken = peer.bearerToken,
+                request = request,
+            )
+        ) {
+            is W2ApiResult.Success -> {
+                session.nextSequence = seq + 1L
+                session.lastAcceptedEpochMs = System.currentTimeMillis()
+                session.leaseSeconds = result.data.leaseSeconds
+                session.state = if (mode == "unavailable" || !receivingEnabled) {
+                    BackgroundLeaseState.UNAVAILABLE
+                } else {
+                    BackgroundLeaseState.CONNECTED
+                }
+            }
+            is W2ApiResult.Unauthorized -> {
+                sessions.remove(key)
+                wifiDeviceRepository.markPeerUnauthorized(peer.macId, result.message)
+                session.state = BackgroundLeaseState.UNAVAILABLE
+            }
+            is W2ApiResult.HttpError -> {
+                if (result.httpCode == 403) {
+                    sessions.remove(key)
+                    wifiDeviceRepository.markPeerUnauthorized(peer.macId, result.message)
+                } else if (result.httpCode == 409) {
+                    // Retired or conflicting session (e.g. Mac server restarted) -> rotate sessionId
+                    sessions[key] = PeerHeartbeatSession(sessionId = UUID.randomUUID().toString())
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    internal fun refreshLeaseStates(nowEpochMs: Long = System.currentTimeMillis()) {
+        val updated = HashMap<String, BackgroundLeaseState>()
+        sessions.forEach { (pairId, session) ->
+            val state = computeLeaseState(
+                lastAcceptedEpochMs = session.lastAcceptedEpochMs,
+                nowEpochMs = nowEpochMs,
+                explicitUnavailable = session.state == BackgroundLeaseState.UNAVAILABLE,
+            )
+            session.state = state
+            updated[pairId] = state
+        }
+        _peerLeaseStates.value = updated
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val activeNetwork = cm.activeNetwork
+        val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        _isLocalNetworkAvailable.value = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(
+                request,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        scope.launch {
+                            _isLocalNetworkAvailable.value = true
+                            triggerBoundedReconnect()
+                        }
+                    }
+
+                    override fun onLost(network: Network) {
+                        scope.launch {
+                            val current = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                            val hasLocal = current?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                                current?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                            _isLocalNetworkAvailable.value = hasLocal
+                        }
+                    }
+                },
+            )
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun triggerBoundedReconnect() {
+        if (reconnectBackoffJob?.isActive == true) return
+        reconnectBackoffJob = scope.launch {
+            val delaysMs = listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
+            for (baseDelay in delaysMs) {
+                if (!isActive || !_isLocalNetworkAvailable.value) break
+                if (!_isForegroundActive.value && !settingsRepository.backgroundAvailabilityEnabled.value) break
+                wifiDeviceRepository.reconnectAllTrusted()
+                val jitter = Random.nextLong(0L, 500L)
+                delay(min(30_000L, baseDelay + jitter))
+                val hasConnected = wifiDeviceRepository.getAuthenticatedPeers().isNotEmpty()
+                if (hasConnected) break
+            }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    companion object {
+        const val HEARTBEAT_INTERVAL_MS = 15_000L
+        const val LEASE_CONNECTED_MS = 45_000L
+        const val LEASE_OFFLINE_MS = 90_000L
+
+        fun computeLeaseState(
+            lastAcceptedEpochMs: Long,
+            nowEpochMs: Long,
+            explicitUnavailable: Boolean = false,
+        ): BackgroundLeaseState {
+            if (explicitUnavailable) return BackgroundLeaseState.UNAVAILABLE
+            if (lastAcceptedEpochMs <= 0L) return BackgroundLeaseState.OFFLINE
+            val elapsed = (nowEpochMs - lastAcceptedEpochMs).coerceAtLeast(0L)
+            return when {
+                elapsed <= LEASE_CONNECTED_MS -> BackgroundLeaseState.CONNECTED
+                elapsed <= LEASE_OFFLINE_MS -> BackgroundLeaseState.RECONNECTING
+                else -> BackgroundLeaseState.OFFLINE
+            }
+        }
+    }
+}

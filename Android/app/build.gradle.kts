@@ -38,10 +38,22 @@ android {
         applicationId = "com.droidbridge.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.4.15"
+        versionCode = 29
+        versionName = "0.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("standard") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ALLOW_SHARED_STORAGE_OPT_IN", "false")
+        }
+        create("sideload") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ALLOW_SHARED_STORAGE_OPT_IN", "true")
+        }
     }
 
     signingConfigs {

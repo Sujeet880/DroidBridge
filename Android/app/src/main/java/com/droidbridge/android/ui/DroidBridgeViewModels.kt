@@ -392,6 +392,8 @@ data class SettingsUiState(
     val pairIdsByMacId: Map<String, String> = emptyMap(),
     val grantSyncStatuses: Map<String, PeerGrantSyncStatus> = emptyMap(),
     val storageErrorMessage: String? = null,
+    val backgroundAvailabilityEnabled: Boolean = false,
+    val connectionSummary: String = "Background availability off",
 )
 
 class SettingsViewModel(
@@ -401,6 +403,7 @@ class SettingsViewModel(
     private val wifiDeviceRepository: WifiDeviceRepository?,
     private val wifiTransferCoordinator: WifiTransferCoordinator?,
     private val androidRemoteFsRelay: AndroidRemoteFsRelay? = null,
+    private val connectionSupervisor: com.droidbridge.android.lifecycle.ConnectionSupervisor? = null,
 ) : ViewModel() {
 
     private val _storageErrorMessage = MutableStateFlow<String?>(null)
@@ -418,6 +421,8 @@ class SettingsViewModel(
         deviceRepository.devices,
         _storageErrorMessage,
         androidRemoteFsRelay?.grantSyncStatuses ?: MutableStateFlow<Map<String, PeerGrantSyncStatus>>(emptyMap()),
+        settingsRepository.backgroundAvailabilityEnabled,
+        connectionSupervisor?.connectionSummary ?: MutableStateFlow("Background availability off"),
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val devices = values[4] as List<MacDevice>
@@ -434,6 +439,8 @@ class SettingsViewModel(
             pairIdsByMacId = buildPairIdMap(devices),
             grantSyncStatuses = syncMap,
             storageErrorMessage = values[5] as String?,
+            backgroundAvailabilityEnabled = values[7] as Boolean,
+            connectionSummary = values[8] as String,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -446,8 +453,20 @@ class SettingsViewModel(
             pairedMacs = deviceRepository.devices.value,
             pairIdsByMacId = buildPairIdMap(deviceRepository.devices.value),
             grantSyncStatuses = androidRemoteFsRelay?.grantSyncStatuses?.value ?: emptyMap(),
+            backgroundAvailabilityEnabled = settingsRepository.backgroundAvailabilityEnabled.value,
+            connectionSummary = connectionSupervisor?.connectionSummary?.value ?: "Background availability off",
         ),
     )
+
+    fun setBackgroundAvailabilityEnabled(enabled: Boolean) {
+        if (enabled) {
+            connectionSupervisor?.enableBackgroundAvailability()
+                ?: settingsRepository.updateBackgroundAvailabilityEnabled(true)
+        } else {
+            connectionSupervisor?.stopBackgroundAvailability()
+                ?: settingsRepository.updateBackgroundAvailabilityEnabled(false)
+        }
+    }
 
     fun updateLocalDeviceName(name: String) = settingsRepository.updateLocalDeviceName(name)
 
@@ -463,6 +482,22 @@ class SettingsViewModel(
         }
         _storageErrorMessage.value = null
         folderGrantStore.addGrant(pairId = peer.pairId, treeUri = treeUri)
+        wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
+    }
+
+    fun authorizeSharedStorage(macId: String) {
+        if (!com.droidbridge.android.data.remotefs.SharedStorageAccessPolicy.isSharedStorageOptInSupported() ||
+            !com.droidbridge.android.data.remotefs.SharedStorageAccessPolicy.hasSystemAllFilesAccess()
+        ) {
+            _storageErrorMessage.value = "Grant All Files Access in Android Settings first."
+            return
+        }
+        val peer = wifiDeviceRepository?.trustedPeerFor(macId) ?: run {
+            _storageErrorMessage.value = "Selected MacBook is not paired. Pair it first to share storage."
+            return
+        }
+        _storageErrorMessage.value = null
+        folderGrantStore.addSharedStorageGrant(pairId = peer.pairId)
         wifiTransferCoordinator?.syncRemoteGrantsNow(peer.pairId)
     }
 
@@ -542,6 +577,7 @@ class DroidBridgeViewModelFactory(
                     container.wifiDeviceRepository,
                     container.wifiTransferCoordinator,
                     container.androidRemoteFsRelay,
+                    container.connectionSupervisor,
                 ) as T
             else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }

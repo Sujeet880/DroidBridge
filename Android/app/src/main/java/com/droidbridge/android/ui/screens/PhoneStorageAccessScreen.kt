@@ -1,6 +1,9 @@
 package com.droidbridge.android.ui.screens
 
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -42,12 +45,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droidbridge.android.data.remotefs.AndroidFolderGrant
 import com.droidbridge.android.data.remotefs.GrantSyncState
 import com.droidbridge.android.data.remotefs.RemoteFsSecurityGate
+import com.droidbridge.android.data.remotefs.SharedStorageAccessPolicy
 import com.droidbridge.android.model.DeviceConnectionState
 import com.droidbridge.android.model.MacDevice
 import com.droidbridge.android.ui.SettingsUiState
@@ -70,10 +75,12 @@ fun PhoneStorageAccessScreen(
     onRevokeFolderGrant: (grantId: String) -> Unit,
     onRevokeAllForMac: (macId: String) -> Unit,
     onRetryGrantSync: (macId: String) -> Unit = {},
+    onAuthorizeSharedStorage: (macId: String) -> Unit = {},
     onOpenDevices: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
+    val context = LocalContext.current
     val pairedMacs = uiState.pairedMacs
     var selectedMacId by remember(initialMacId, pairedMacs) {
         mutableStateOf(
@@ -225,6 +232,65 @@ fun PhoneStorageAccessScreen(
                                 onClick = { guidedMultiAuthorize = true },
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+
+                        if (SharedStorageAccessPolicy.isSharedStorageOptInSupported()) {
+                            val hasSharedGrant = macGrants.any {
+                                it.scope == AndroidFolderGrant.SCOPE_SHARED_STORAGE
+                            }
+                            val hasOsPermission = SharedStorageAccessPolicy.hasSystemAllFilesAccess()
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = colors.elevatedSurface,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Full Shared Storage (Optional)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.primaryText,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        StatusPill(
+                                            label = if (hasSharedGrant && hasOsPermission) "Authorized" else "Selected Folders",
+                                            containerColor = if (hasSharedGrant && hasOsPermission) colors.selectedSurface else colors.surface,
+                                            contentColor = if (hasSharedGrant && hasOsPermission) colors.primaryAccent else colors.secondaryText,
+                                        )
+                                    }
+                                    Text(
+                                        text = "Grants read-only access to user-accessible shared storage for ${mac.name}, excluding Android/data, Android/obb, and protected system folders.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.secondaryText,
+                                    )
+                                    if (!hasOsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        SecondaryActionButton(
+                                            label = "Allow in Android Settings",
+                                            onClick = {
+                                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                    data = Uri.parse("package:${context.packageName}")
+                                                }
+                                                runCatching { context.startActivity(intent) }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else if (!hasSharedGrant) {
+                                        SecondaryActionButton(
+                                            label = "Share Full Storage with ${mac.name}",
+                                            onClick = { onAuthorizeSharedStorage(mac.id) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

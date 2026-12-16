@@ -26,6 +26,7 @@ object ProtocolJsonParser {
     private val SPKI_HEX_REGEX = Regex("^[0-9a-f]{64}$")
     private val TOKEN_BASE64URL_REGEX = Regex("^[A-Za-z0-9_-]{43}$")
     private val ALLOWED_DIRECTIONS = setOf("phone_to_mac", "mac_to_phone")
+    private val ALLOWED_HEARTBEAT_MODES = setOf("foreground", "background", "unavailable")
     private val ALLOWED_TRANSFER_STATES = setOf(
         "pending",
         "accepted",
@@ -231,6 +232,28 @@ object ProtocolJsonParser {
         } catch (e: IllegalArgumentException) {
             throw ProtocolValidationException("Invalid protocol JSON argument", e)
         }
+    }
+
+    fun encodeBackgroundHeartbeatRequest(dto: BackgroundHeartbeatRequestDto): String {
+        requireVersion(dto.v)
+        requireUuid(dto.sessionId, "sessionId")
+        if (dto.sequence < 1L) {
+            throw ProtocolValidationException("Heartbeat sequence must be >= 1")
+        }
+        if (dto.mode !in ALLOWED_HEARTBEAT_MODES) {
+            throw ProtocolValidationException("Invalid heartbeat mode: ${dto.mode}")
+        }
+        return strictJson.encodeToString(BackgroundHeartbeatRequestDto.serializer(), dto)
+    }
+
+    fun parseBackgroundHeartbeatResponse(rawJson: String): BackgroundHeartbeatResponseDto {
+        val dto: BackgroundHeartbeatResponseDto = decodeStrict(rawJson)
+        requireVersion(dto.v)
+        requireUuid(dto.sessionId, "sessionId")
+        if (dto.acceptedSequence < 1L || dto.leaseSeconds <= 0 || dto.heartbeatIntervalSeconds <= 0) {
+            throw ProtocolValidationException("Invalid heartbeat lease or sequence values")
+        }
+        return dto
     }
 
     internal fun requireVersion(v: Int) {

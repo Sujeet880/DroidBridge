@@ -134,3 +134,24 @@ data class TransferFailRequestDto(
     val code: String? = null,
     val message: String? = null,
 )
+
+@Serializable
+data class BackgroundHeartbeatRequestDto(
+    val v: Int = 1,
+    val sessionId: String,
+    val sequence: Long,
+    val mode: String,
+    val receivingEnabled: Boolean,
+    val notificationsEnabled: Boolean,
+)
+
+@Serializable
+data class BackgroundHeartbeatResponseDto(
+    val v: Int,
+    val sessionId: String,
+    val acceptedSequence: Long,
+    val leaseSeconds: Int,
+    val heartbeatIntervalSeconds: Int,
+    val pendingFileOffers: Int = 0,
+    val pendingTextMessages: Int = 0,
+)

@@ -1,7 +1,7 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Final History Refinement & Phase 4 Authorization Check (`0.4.15`, `versionCode = 28` — **Implemented, 57/57 Unit + 26/26 API 26/29/37 Instrumentation Tests Passing; Exported Desktop APK Ready; Physical Phone (`Infinix_X6871`) Disconnected After Run — In-Place Install Pending Reconnect; Phase 4 Spec Not Yet Published**)
-- **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
+- **Current Milestone:** Phase 4 Background Connectivity, Heartbeat (`background_v1`), Storage Authorization & Design System (`0.5.0`, `versionCode = 29` — **Shared Specs PR #2/#3/#4 Merged into `main` at `5cd97ed`; 63/63 Unit + 26/26 API 26/29/37 Instrumentation Tests Passing; `sideload` & `standard` Flavors Built; `v0.5.0-sideload` Installed In-Place on `Infinix_X6871` (`1206931477134931`); Live Mac `background_v1` Interop & Latency/Battery Runs Pending MacBook Air Counterpart**)
+- **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
 - **Local Transfer Engine Checkpoint:** `f9190812aad51128dadd362068d90e1d6cdd9589`
@@ -25,6 +25,35 @@
 - **High-Fidelity UX & Grant Sync Mutex Checkpoint:** `6e8cc88` (`0.4.12`, `versionCode = 25`)
 - **Concept 02 Liquid Glass Initial Checkpoint:** `2d4b85f` (`0.4.13`, `versionCode = 26`)
 - **Liquid Glass Production UI Refinement Checkpoint:** `36a8c3c` (`0.4.14`, `versionCode = 27`)
+- **Final History Refinement Checkpoint:** `e07f2ec` (`0.4.15`, `versionCode = 28`)
+- **Synchronized `origin/main` Merge:** `8dd19f7` (merging `5cd97ed`)
+
+## Phase 4 Background Connectivity, Heartbeat (`background_v1`) & Full Shared Storage (`0.5.0`)
+
+- **Shared Documentation Publication (`main` `5cd97ed`):**
+  - Merged PR #2 (`Docs/PHASE_3_PROTOCOL.md`), PR #3 (`Docs/TEXT_BRIDGE_PROTOCOL.md`, after resolving `Docs/CHANGELOG.md`), and PR #4 (`Docs/PHASE_4_PROTOCOL.md`, `Docs/PHASE_4_ROADMAP.md`, `Docs/UI_UX_DESIGN_SYSTEM.md`, `Docs/STORAGE_AUTHORIZATION.md`, `Shared/BACKGROUND_V1_FIXTURES.json`).
+- **Connection Supervisor, Foreground Service & Heartbeat (`ConnectionSupervisor.kt`, `DroidBridgeConnectionService.kt`, `DroidBridgeApiClient.kt`, `DroidBridgeNavGraph.kt`, `SettingsScreen.kt`):**
+  - Replaced UI-owned `ON_STOP` polling teardown with application-scoped `ConnectionSupervisor` managing discovery, single non-duplicating polling (`2s` active / `5s` idle background), `ConnectivityManager.NetworkCallback`, bounded reconnect backoff (`1, 2, 4, 8, 16, 30s` with jitter), and `POST /v1/background/heartbeat` (`15s` interval, `45s` Connected / `45–90s` Reconnecting / `>90s` Offline / `unavailable` on explicit Stop, monotonic sequence, `401/403` immediate stop, `409` session rotation).
+  - Added user-controlled `DroidBridgeConnectionService` (`foregroundServiceType="connectedDevice"`, default **OFF**, explicit Activity activation + `POST_NOTIFICATIONS` check, ongoing notification with `Open` & `Stop`, `minSdk 26`) and compact `Background Availability` switch in `SettingsScreen`.
+- **Background Text Bridge Delivery (`TextBridgeRepository.kt`):**
+  - Updated `pollInboxForPeer` to register received messages in memory (`registeredIds`) before sending `POST /v1/text/messages/{messageId}/ack`, allowing safe ACK retries with the same `messageId` and zero duplicate messages/notifications.
+- **Optional Full Shared Storage & Distribution Flavors (`build.gradle.kts`, `src/sideload/AndroidManifest.xml`, `SharedStorageAccessPolicy.kt`, `AndroidFolderGrantStore.kt`, `AndroidRemoteFsRelay.kt`, `PhoneStorageAccessScreen.kt`):**
+  - Added `standard` (SAF-only, no `MANAGE_EXTERNAL_STORAGE`) and `sideload` (`MANAGE_EXTERNAL_STORAGE` personal-use opt-in) product flavors preserving `com.droidbridge.android`, `minSdk 26`, and signing compatibility.
+  - Added `shared_storage` / `selected_folder` grant scope, strict exclusion of `Android/data`, `Android/obb`, system directories, dotfile secrets, symlinks, and special files, while keeping `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` until cross-platform R4/B3 gates pass.
+
+## Automated & Physical Verification (`0.5.0`)
+
+- `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest lintSideloadDebug`: **PASSED** (`63` unit tests including `Phase4BackgroundAndStorageTest`, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedSideloadDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+- **Physical Phone (`Infinix X6871`, `1206931477134931`):** Installed `v0.5.0-sideload` (`versionCode = 29`) in place via `adb install -r` preserving app data; visually verified `Home`, `History` (directional icons + status dots), and `Settings` (`Background Availability` off by default). Live MacBook Air `background_v1` interoperability, 5/15/30-min background, 20/20/20 text, 10 file offers, and 60-min battery tests remain pending running macOS `background_v1` server on the LAN.
+- **Exported & Retained Desktop APKs:**
+  - Latest (`sideload` personal-use): `~/Desktop/DroidBridge-Phase4-Test-v0.5.0-sideload.apk` (SHA-256 `aeff6d49a65640e7a20a38255a583ca582bc4501d64f4d98e54824263a229c55`, `versionCode = 29`, `versionName = "0.5.0"`, `minSdk = 26`, `targetSdk = 36`, `apksigner verify` v2 valid)
+  - Standard SAF APK (local build output): `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `d8aec9ad33260310ce2751865c947222236f37d525aad23a7f70890f92e8ad86`)
+  - Previous Desktop: `~/Desktop/DroidBridge-Phase3-Test-v0.4.15.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Final History Refinement & Phase 4 Status (`0.4.15`)
 

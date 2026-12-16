@@ -112,6 +112,13 @@ class AppContainer(context: Context) {
     val deviceRepository: DeviceRepository = wifiDeviceRepository
     val transferRepository: TransferRepository = localTransferRepository
     val transferNotificationManager = TransferNotificationManager(appContext)
+    val connectionSupervisor = com.droidbridge.android.lifecycle.ConnectionSupervisor(
+        context = appContext,
+        settingsRepository = settingsRepository,
+        wifiDeviceRepository = wifiDeviceRepository,
+        wifiTransferCoordinator = wifiTransferCoordinator,
+        apiClient = apiClient,
+    )
     @Volatile
     var isAppInForeground: Boolean = false
 

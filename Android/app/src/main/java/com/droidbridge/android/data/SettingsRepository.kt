@@ -45,6 +45,16 @@ class SettingsRepository(context: Context) {
     )
     val browseSortBy: StateFlow<String> = _browseSortBy.asStateFlow()
 
+    private val _backgroundAvailabilityEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_BACKGROUND_AVAILABILITY, false),
+    )
+    val backgroundAvailabilityEnabled: StateFlow<Boolean> = _backgroundAvailabilityEnabled.asStateFlow()
+
+    fun updateBackgroundAvailabilityEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BACKGROUND_AVAILABILITY, enabled).apply()
+        _backgroundAvailabilityEnabled.value = enabled
+    }
+
     fun updateBrowseViewMode(mode: String) {
         val normalized = if (mode == "grid") "grid" else "list"
         prefs.edit().putString(KEY_BROWSE_VIEW_MODE, normalized).apply()
@@ -99,5 +109,6 @@ class SettingsRepository(context: Context) {
         const val KEY_SELECTED_MAC_ID = "selected_mac_id"
         const val KEY_BROWSE_VIEW_MODE = "browse_view_mode"
         const val KEY_BROWSE_SORT_BY = "browse_sort_by"
+        const val KEY_BACKGROUND_AVAILABILITY = "background_availability_enabled"
     }
 }

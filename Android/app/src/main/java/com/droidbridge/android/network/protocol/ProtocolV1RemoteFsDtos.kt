@@ -14,6 +14,7 @@ data class RemoteGrantDto(
     val access: String,
     val allowDelete: Boolean = false,
     val createdAtEpochMs: Long,
+    val scope: String = "selected_folder",
 )
 
 @Serializable

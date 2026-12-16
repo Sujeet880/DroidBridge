@@ -159,13 +159,11 @@ fun DroidBridgeApp(container: AppContainer) {
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     container.isAppInForeground = true
-                    container.wifiDeviceRepository.startDiscovery()
-                    container.wifiTransferCoordinator.startForegroundPolling()
+                    container.connectionSupervisor.onForegroundChanged(true)
                 }
                 Lifecycle.Event.ON_STOP -> {
                     container.isAppInForeground = false
-                    container.wifiTransferCoordinator.stopForegroundPolling()
-                    container.wifiDeviceRepository.stopDiscovery()
+                    container.connectionSupervisor.onForegroundChanged(false)
                 }
                 else -> Unit
             }
@@ -174,8 +172,7 @@ fun DroidBridgeApp(container: AppContainer) {
         onDispose {
             container.isAppInForeground = false
             lifecycleOwner.lifecycle.removeObserver(observer)
-            container.wifiTransferCoordinator.stopForegroundPolling()
-            container.wifiDeviceRepository.stopDiscovery()
+            container.connectionSupervisor.onForegroundChanged(false)
         }
     }
 
@@ -504,6 +501,7 @@ fun DroidBridgeApp(container: AppContainer) {
                     onRevokeFolderGrant = vm::revokeFolderGrant,
                     onRevokeAllForMac = vm::revokeAllGrantsForMac,
                     onRetryGrantSync = vm::retryGrantSync,
+                    onAuthorizeSharedStorage = vm::authorizeSharedStorage,
                     onOpenDevices = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
                 )
             }
@@ -551,6 +549,7 @@ fun DroidBridgeApp(container: AppContainer) {
                             launchSingleTop = true
                         }
                     },
+                    onToggleBackgroundAvailability = vm::setBackgroundAvailabilityEnabled,
                 )
             }
         }

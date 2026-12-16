@@ -57,6 +57,7 @@ data class AuthenticatedPeerConnection(
     val bearerToken: String,
     val supportsRemoteFs: Boolean = false,
     val supportsTextBridge: Boolean = false,
+    val supportsBackgroundV1: Boolean = false,
 ) {
     override fun toString(): String =
         "AuthenticatedPeerConnection(macId=$macId, displayName=$displayName, host=$host, port=$port, pairId=$pairId, token=[REDACTED])"
@@ -154,6 +155,7 @@ class WifiDeviceRepository(
                 isSimulated = false,
                 supportsRemoteFs = "remote_fs_v1" in caps,
                 supportsTextBridge = "text_bridge_v1" in caps,
+                supportsBackgroundV1 = "background_v1" in caps,
             )
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -503,6 +505,7 @@ class WifiDeviceRepository(
                 bearerToken = record.bearerToken,
                 supportsRemoteFs = "remote_fs_v1" in _peerCapabilities.value[key].orEmpty(),
                 supportsTextBridge = "text_bridge_v1" in _peerCapabilities.value[key].orEmpty(),
+                supportsBackgroundV1 = "background_v1" in _peerCapabilities.value[key].orEmpty(),
             )
         }
     }
@@ -516,6 +519,12 @@ class WifiDeviceRepository(
 
     fun markPeerCertMismatch(macId: String, message: String) {
         _authStatuses.update { it + (macId.lowercase() to (PeerAuthStatus.CERT_MISMATCH to message)) }
+    }
+
+    suspend fun reconnectAllTrusted() {
+        _trustedRecords.value.forEach { record ->
+            verifyTrustedDevice(record.macId)
+        }
     }
 
     fun markPeerUnavailable(macId: String, message: String) {

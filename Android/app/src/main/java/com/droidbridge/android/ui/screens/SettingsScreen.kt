@@ -1,6 +1,8 @@
 package com.droidbridge.android.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -38,11 +40,14 @@ import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.droidbridge.android.BuildConfig
 import com.droidbridge.android.model.ThemeMode
 import com.droidbridge.android.ui.SettingsUiState
@@ -78,6 +84,7 @@ fun SettingsScreen(
     onSafFolderSelected: (Uri) -> Unit = {},
     onClearSafFolder: () -> Unit = {},
     onOpenPhoneStorageAccess: () -> Unit = {},
+    onToggleBackgroundAvailability: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = DroidBridgeTheme.colors
@@ -90,6 +97,13 @@ fun SettingsScreen(
     val notificationsEnabled = remember(context) {
         runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
             .getOrDefault(true)
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onToggleBackgroundAvailability(true)
+        }
     }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
@@ -439,7 +453,88 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Notifications — real Android notification channel/permission settings
+        // 5. Background Availability — user-controlled Phase 4 connectedDevice service
+        item {
+            LiquidGlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 20.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.elevatedSurface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WifiTethering,
+                            contentDescription = null,
+                            tint = if (uiState.backgroundAvailabilityEnabled) colors.success else colors.secondaryText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Background Availability",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.primaryText,
+                        )
+                        Text(
+                            text = when {
+                                uiState.backgroundAvailabilityEnabled && !notificationsEnabled ->
+                                    "Notification permission required"
+                                uiState.backgroundAvailabilityEnabled ->
+                                    uiState.connectionSummary
+                                else ->
+                                    "Off — active while app is open"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (uiState.backgroundAvailabilityEnabled && !notificationsEnabled) {
+                                colors.warning
+                            } else {
+                                colors.secondaryText
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Switch(
+                        checked = uiState.backgroundAvailabilityEnabled,
+                        onCheckedChange = { wantEnable ->
+                            if (!wantEnable) {
+                                onToggleBackgroundAvailability(false)
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onToggleBackgroundAvailability(true)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primaryAccent,
+                            uncheckedThumbColor = colors.secondaryText,
+                            uncheckedTrackColor = colors.elevatedSurface,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // 6. Notifications — real Android notification channel/permission settings
         item {
             LiquidGlassSurface(
                 onClick = {
