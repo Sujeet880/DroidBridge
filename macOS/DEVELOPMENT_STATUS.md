@@ -1,6 +1,6 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Concept 02 Liquid Glass Production UI, Connection State Hardening & Classic Dual-Pane Recovery (`1.3.0-phase3-dev` `PID 31247`); Physical `v0.4.15` Interop & Phase 4 Spec Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
+- **Current Phase & Milestone:** **Prompt 27 Production macOS Settings & Phase 4 Readiness (`1.3.0-phase3-dev` `PID 37494`); Phase 4 Spec & PR #2/#3 Merge Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 `OPEN`) + `edc16b0` (`Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 + `Shared/TEXT_BRIDGE_FIXTURES.json`, PR #3 `OPEN`)
 - **Cross-Platform Context:** Verified `origin/dev/android` (`0.4.15`, `versionCode = 28`, `57` unit + `26` API 26/29/37 instrumentation tests passing): Concept 02 Liquid Glass tokens (`Android/UI_UX_GUIDELINES.md`), `PhoneStorageAccess` / `encodeDefaults` grant sync fixes (`0.4.10`–`0.4.12`), and confirmation that Android `ON_STOP` stops foreground polling when backgrounded or screen-locked while no Master-approved Phase 4 spec exists in `Docs/`.
@@ -88,10 +88,10 @@
 
 ## Current Blockers
 
-- **Prompt 26 Concept 02 Liquid Glass & Connection Reliability (`macOS/`):**
-  - Updated `DroidBridgeTheme.swift` to Concept 02 Liquid Glass tokens (`#101115`, `#1C1E23`, `#292D33`, `#353B43`, `#D0DDBA`, `#B8CD97`, `#F5F5F7`, `#B9BDC7`, `#393E46`, `#D8B66E`, `#91C988`, `#EF8989`), added `liquidGlassSurface` material modifier with `accessibilityReduceTransparency` fallback, and added `macOS/Docs/UI_UX_GUIDELINES.md`.
-  - Updated `WiFiPeerConnectionState` to expose accurate `Connected`, `Temporarily Unavailable`, `Disconnected`, and `Authentication Rejected` states without extending timeouts or deleting trust.
-- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` `PID 31247` + Android `0.4.15`):** Ready for combined physical verification (`PR #2` and `PR #3` remain `OPEN` on GitHub; Phase 4 remains blocked awaiting an approved Phase 4 specification in `Docs/`).
+- **Prompt 27 Native macOS Settings & Phase 4 Blocker (`macOS/`):**
+  - Replaced the single-column Settings layout with an 8-category sidebar Settings window (`680 × 500`, Concept 02 Liquid Glass): `General` (persisted custom `hostDisplayName` + rename sheet + advertised Bonjour/info sync, startup folder, Wi-Fi toggle), `Appearance`, `Devices` (real `WiFiPeerConnectionState`, Pair New Phone, confirmed Unpair), `Storage` (Mac folder grants + Write/Delete/Remove + effective Phone grants), `Transfers` (receiving folder + Clear History), `Notifications` (`UNUserNotificationCenter` authorization summary/request/System Settings + persisted `notifyIncomingFiles`/`notifyIncomingText` toggles), `Privacy` (`Clear Caches` + Text Bridge memory clear + authorization boundaries), and `About`.
+  - **Phase 4 Blocker (Verified against GitHub):** `PHASE_4_PROTOCOL.md`, `PHASE_4_ROADMAP.md`, `UI_UX_DESIGN_SYSTEM.md`, `STORAGE_AUTHORIZATION.md`, and `BACKGROUND_V1_FIXTURES.json` are **NOT PUBLISHED** on `origin/main` (`9a1a93d`), `origin/dev/android` (`e07f2ec`), or any PR (`PR #2` `f8e846b` and `PR #3` `edc16b0` remain `OPEN`). Per `AGENTS.md`, `background_v1` / `POST /v1/background/heartbeat` and `256 KiB` `hasMore` wire changes are withheld until Android/Master Control publishes the authoritative contract.
+- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` `PID 37494` + Android `0.4.15`):** Ready for combined physical verification (`PR #2` and `PR #3` remain `OPEN` on GitHub; Phase 4 remains blocked awaiting an approved Phase 4 specification in `Docs/`).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 

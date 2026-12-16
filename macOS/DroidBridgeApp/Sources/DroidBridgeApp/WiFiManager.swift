@@ -118,8 +118,56 @@ public final class WiFiManager: ObservableObject {
     private var offerCreatedAtByTransfer: [UUID: Date] = [:]
     private var recordedTerminalTransfers: Set<UUID> = []
 
+    private static let customDisplayNameKey = "com.droidbridge.wifi.customDisplayName"
+    private static let notifyFilesKey = "com.droidbridge.wifi.notifyIncomingFiles"
+    private static let notifyTextKey = "com.droidbridge.wifi.notifyIncomingText"
+
     public var hostDisplayName: String {
-        Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrFallback("MacBook") ?? "MacBook"
+        if let custom = UserDefaults.standard.string(forKey: Self.customDisplayNameKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return custom
+        }
+        return Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrFallback("MacBook") ?? "MacBook"
+    }
+
+    public var notifyIncomingFiles: Bool {
+        get { UserDefaults.standard.object(forKey: Self.notifyFilesKey) as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.notifyFilesKey)
+            objectWillChange.send()
+        }
+    }
+
+    public var notifyIncomingText: Bool {
+        get { UserDefaults.standard.object(forKey: Self.notifyTextKey) as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.notifyTextKey)
+            objectWillChange.send()
+        }
+    }
+
+    public func setHostDisplayName(_ newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: Self.customDisplayNameKey)
+        } else {
+            UserDefaults.standard.set(String(trimmed.prefix(63)), forKey: Self.customDisplayNameKey)
+        }
+        serverService?.updateAdvertisedName(hostDisplayName)
+        objectWillChange.send()
+    }
+
+    public func notificationAuthorizationSummary() async -> String {
+        await notificationCoordinator.currentAuthorizationSummary()
+    }
+
+    public func requestNotificationAuthorization() {
+        notificationCoordinator.requestAuthorization()
+    }
+
+    public func openSystemNotificationSettings() {
+        notificationCoordinator.openSystemNotificationSettings()
     }
 
     public init(
@@ -226,7 +274,7 @@ public final class WiFiManager: ObservableObject {
                             text: dto.text,
                             timestamp: ts
                         )
-                        if isNew {
+                        if isNew, self.notifyIncomingText {
                             self.notificationCoordinator.notifyIncomingTextIfAppropriate(
                                 senderName: peerName,
                                 pairId: pairId,
@@ -516,11 +564,13 @@ public final class WiFiManager: ObservableObject {
             queuedIncomingOffers.contains(where: { $0.transferId == offer.transferId }) {
             return
         }
-        notificationCoordinator.notifyIncomingOfferIfInactive(
-            phoneName: offer.phoneName,
-            fileCount: offer.manifest.files.count,
-            transferId: offer.transferId
-        )
+        if notifyIncomingFiles {
+            notificationCoordinator.notifyIncomingOfferIfInactive(
+                phoneName: offer.phoneName,
+                fileCount: offer.manifest.files.count,
+                transferId: offer.transferId
+            )
+        }
         if pendingIncomingOffer == nil {
             pendingIncomingOffer = offer
         } else {

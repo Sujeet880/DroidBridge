@@ -103,6 +103,30 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
         }
     }
 
+    public func currentAuthorizationSummary() async -> String {
+        guard isAppBundle else { return "Requires App Bundle" }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized, .ephemeral: return "Allowed"
+        case .provisional: return "Quiet / Provisional"
+        case .denied: return "Denied in System Settings"
+        case .notDetermined: return "Not Requested"
+        @unknown default: return "Unknown"
+        }
+    }
+
+    public func requestAuthorization() {
+        guard isAppBundle else { return }
+        authorizationRequested = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    public func openSystemNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     public nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
