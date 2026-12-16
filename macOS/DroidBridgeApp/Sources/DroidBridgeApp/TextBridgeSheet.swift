@@ -133,7 +133,19 @@ struct TextBridgeSheet: View {
 
     @ViewBuilder
     private func deviceSelectorBar(for device: TrustedDeviceSummary) -> some View {
-        let connected = wifiManager.isPeerRecentlyReachable(device.pairId)
+        let peerState = wifiManager.peerConnectionState(for: device.pairId)
+        let dotColor: Color = switch peerState {
+        case .connected: palette.success
+        case .temporarilyUnavailable: palette.warning
+        case .authRejected: palette.error
+        case .notPaired, .disconnected: palette.tertiaryText
+        }
+        let statusText: String = switch peerState {
+        case .connected: "Connected"
+        case .temporarilyUnavailable: "Temporarily Unavailable — return to DroidBridge on your phone"
+        case .authRejected: "Authentication Rejected"
+        case .notPaired, .disconnected: "Disconnected — open DroidBridge on your phone"
+        }
         HStack(spacing: DroidBridgeSpacing.sm) {
             if wifiManager.trustedDevices.count > 1 {
                 Picker("Device", selection: Binding(
@@ -153,20 +165,17 @@ struct TextBridgeSheet: View {
             }
             HStack(spacing: 5) {
                 Circle()
-                    .fill(connected ? palette.success : palette.tertiaryText)
+                    .fill(dotColor)
                     .frame(width: 7, height: 7)
-                Text(connected ? "Connected" : "Offline — open DroidBridge on your phone")
+                Text(statusText)
                     .font(.caption)
-                    .foregroundStyle(connected ? palette.secondaryText : palette.warning)
+                    .foregroundStyle(peerState == .connected ? palette.secondaryText : palette.warning)
             }
             Spacer()
         }
         .padding(.horizontal, DroidBridgeSpacing.sm)
         .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
-                .fill(palette.surface)
-        )
+        .liquidGlassSurface(cornerRadius: DroidBridgeRadius.control, elevated: false)
     }
 
     @ViewBuilder

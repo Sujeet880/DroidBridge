@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Phase 3 R1–R3 + Text Bridge v1.0 + Prompt 25 UX Recovery & Connection State Hardening (`1.3.0-phase3-dev`); Physical `v0.4.10` `media` Grant Acceptance Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
+- **Current Phase & Milestone:** **Concept 02 Liquid Glass Production UI, Connection State Hardening & Classic Dual-Pane Recovery (`1.3.0-phase3-dev` `PID 31247`); Physical `v0.4.15` Interop & Phase 4 Spec Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
 - **Active Branch:** `dev/macos`
 - **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 `OPEN`) + `edc16b0` (`Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 + `Shared/TEXT_BRIDGE_FIXTURES.json`, PR #3 `OPEN`)
-- **Cross-Platform Context:** Verified `origin/dev/android` (`a0fdc0d` / `df63a51`, Android `0.4.10`, `versionCode = 23` installed on `Infinix X6871`, `54` unit + `20` instrumentation tests passing), which fixed Android's `syncedRelayPeers` retry bug and `PhoneStorageAccessScreen` grant display bug that prevented `PUT /v1/fs/android/grants` during the `0.4.9` session (`OSLog` confirmed `0` grant syncs between `01:53`–`02:10`).
+- **Cross-Platform Context:** Verified `origin/dev/android` (`0.4.15`, `versionCode = 28`, `57` unit + `26` API 26/29/37 instrumentation tests passing): Concept 02 Liquid Glass tokens (`Android/UI_UX_GUIDELINES.md`), `PhoneStorageAccess` / `encodeDefaults` grant sync fixes (`0.4.10`–`0.4.12`), and confirmation that Android `ON_STOP` stops foreground polling when backgrounded or screen-locked while no Master-approved Phase 4 spec exists in `Docs/`.
 
 ---
 
@@ -72,7 +72,7 @@
 ## Automated Test Results (Isolated from Hardware)
 
 - **`DroidBridgeCore` (`./macOS/DroidBridgeCore/run_tests.sh`):** **PASS** (`28/28` tests in `6` suites in `1.537 s` — `11/11` USB Transfer + `8/8` Wi-Fi W1 + `4/4` Wi-Fi W2 + `1/1` `LocalFolderGrantStoreTests` + `3/3` `RemoteFsPhase3Tests` + `1/1` `TextBridgeTests`).
-- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`35/35` tests in `3` suites in `2.278 s`, including `phase3AppViewModelRemoteBrowsingIntegration` and `TextBridgeLocalStoreTests`).
+- **`DroidBridgeApp` (`./macOS/DroidBridgeApp/run_tests.sh`):** **PASS** (`35/35` tests in `3` suites in `2.351 s`, including Concept 02 Liquid Glass `DroidBridgeHexTokens`, `phase3AppViewModelRemoteBrowsingIntegration`, and `TextBridgeLocalStoreTests`).
 
 ---
 
@@ -88,10 +88,10 @@
 
 ## Current Blockers
 
-- **Prompt 25 UX Recovery & Connection State Hardening (`macOS/`):**
-  - Removed the fragmented 4-tab bar and restored the classic USB Edition `1.0.2` dual-pane `HSplitView` workspace with compact sidebar `TOOLS` shortcuts (`Text Bridge`, `Shared Folders`, `Transfers`), contextual `Shared Folders…` in the remote pane & `storageMenu`, fixed `LocalMacPane.isDropAllowed` (`isRemoteBrowserReady`), and fixed `.rejected`/`.cancelled` outcome icons.
-  - Added shared `WiFiPeerConnectionState` (`notPaired`, `connected`, `reconnecting`, `offline`, `authRejected` with `60s`/`180s` windows + active transfer awareness) and `androidGrantsSyncedPairIds` (`hasSyncedAndroidGrants`) so `"Waiting for Phone Folders…"` is shown instead of `"No Phone Folders Shared Yet"` prior to grant sync.
-- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` + Android `0.4.10` `a0fdc0d`):** Ready to verify Android `media` folder visibility/browsing/download, stable `Connected`/`Reconnecting` state, USB/Wi-Fi switching, Text Bridge, notifications, and USB regression (`PR #2` and `PR #3` remain `OPEN` on GitHub; combined DMG withheld until final acceptance passes).
+- **Prompt 26 Concept 02 Liquid Glass & Connection Reliability (`macOS/`):**
+  - Updated `DroidBridgeTheme.swift` to Concept 02 Liquid Glass tokens (`#101115`, `#1C1E23`, `#292D33`, `#353B43`, `#D0DDBA`, `#B8CD97`, `#F5F5F7`, `#B9BDC7`, `#393E46`, `#D8B66E`, `#91C988`, `#EF8989`), added `liquidGlassSurface` material modifier with `accessibilityReduceTransparency` fallback, and added `macOS/Docs/UI_UX_GUIDELINES.md`.
+  - Updated `WiFiPeerConnectionState` to expose accurate `Connected`, `Temporarily Unavailable`, `Disconnected`, and `Authentication Rejected` states without extending timeouts or deleting trust.
+- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` `PID 31247` + Android `0.4.15`):** Ready for combined physical verification (`PR #2` and `PR #3` remain `OPEN` on GitHub; Phase 4 remains blocked awaiting an approved Phase 4 specification in `Docs/`).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 

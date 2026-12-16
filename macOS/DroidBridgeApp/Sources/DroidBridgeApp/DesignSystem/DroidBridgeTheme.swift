@@ -50,7 +50,9 @@ public struct DroidBridgePalette: Equatable, Sendable {
     public let surface: Color
     public let navigationSurface: Color
     public let elevatedSurface: Color
+    public let glassSurface: Color
     public let primaryAccent: Color
+    public let strongAccent: Color
     public let onPrimary: Color
     public let primaryText: Color
     public let secondaryText: Color
@@ -65,26 +67,28 @@ public struct DroidBridgePalette: Equatable, Sendable {
     public let warning: Color
     public let error: Color
 
-    /// Mandatory Production Dark Palette (Specification v1.0)
+    /// Mandatory Production Dark Palette (Concept 02 — Liquid Glass)
     public static let dark = DroidBridgePalette(
-        background: Color(hex: 0x191B18),
-        surface: Color(hex: 0x282B24),
-        navigationSurface: Color(hex: 0x131512),
-        elevatedSurface: Color(hex: 0x30342B),
-        primaryAccent: Color(hex: 0xC2CB9C),
-        onPrimary: Color(hex: 0x191B18),
-        primaryText: Color(hex: 0xEEEBDD),
-        secondaryText: Color(hex: 0xB0B2A6),
-        tertiaryText: Color(hex: 0x858A7E),
-        border: Color(hex: 0x393D34),
-        selectedSurface: Color(hex: 0x363D2E),
-        disabledSurface: Color(hex: 0x292C26),
-        disabledText: Color(hex: 0x777B71),
-        progressTrack: Color(hex: 0x34392F),
-        mutedGold: Color(hex: 0xC8A675),
-        success: Color(hex: 0x8DBB87),
-        warning: Color(hex: 0xD4B078),
-        error: Color(hex: 0xD98680)
+        background: Color(hex: 0x101115),
+        surface: Color(hex: 0x1C1E23),
+        navigationSurface: Color(hex: 0x1C1E23),
+        elevatedSurface: Color(hex: 0x292D33),
+        glassSurface: Color(hex: 0x353B43),
+        primaryAccent: Color(hex: 0xD0DDBA),
+        strongAccent: Color(hex: 0xB8CD97),
+        onPrimary: Color(hex: 0x101115),
+        primaryText: Color(hex: 0xF5F5F7),
+        secondaryText: Color(hex: 0xB9BDC7),
+        tertiaryText: Color(hex: 0x858C98),
+        border: Color(hex: 0x393E46),
+        selectedSurface: Color(hex: 0x283024),
+        disabledSurface: Color(hex: 0x202329),
+        disabledText: Color(hex: 0x6C727D),
+        progressTrack: Color(hex: 0x2D323A),
+        mutedGold: Color(hex: 0xD8B66E),
+        success: Color(hex: 0x91C988),
+        warning: Color(hex: 0xD8B66E),
+        error: Color(hex: 0xEF8989)
     )
 
     /// Approved Light Palette with WCAG-AA contrast-checked semantic tokens
@@ -93,7 +97,9 @@ public struct DroidBridgePalette: Equatable, Sendable {
         surface: Color(hex: 0xE9EBE1),
         navigationSurface: Color(hex: 0xE2E5DA),
         elevatedSurface: Color(hex: 0xF7F7EF),
+        glassSurface: Color(hex: 0xDFE3D6),
         primaryAccent: Color(hex: 0x505E38),
+        strongAccent: Color(hex: 0x43502F),
         onPrimary: Color(hex: 0xF7F7EF),
         primaryText: Color(hex: 0x24271F),
         secondaryText: Color(hex: 0x606557),
@@ -131,24 +137,26 @@ public enum DroidBridgeRadius {
 
 public enum DroidBridgeHexTokens {
     public static let darkHexMap: [String: UInt32] = [
-        "Background": 0x191B18,
-        "Surface": 0x282B24,
-        "Navigation Surface": 0x131512,
-        "Elevated Surface": 0x30342B,
-        "Primary Accent": 0xC2CB9C,
-        "On Primary": 0x191B18,
-        "Primary Text": 0xEEEBDD,
-        "Secondary Text": 0xB0B2A6,
-        "Tertiary Text": 0x858A7E,
-        "Border / Divider": 0x393D34,
-        "Selected Surface": 0x363D2E,
-        "Disabled Surface": 0x292C26,
-        "Disabled Text": 0x777B71,
-        "Progress Track": 0x34392F,
-        "Muted Gold": 0xC8A675,
-        "Success": 0x8DBB87,
-        "Warning": 0xD4B078,
-        "Error": 0xD98680
+        "Background": 0x101115,
+        "Surface": 0x1C1E23,
+        "Navigation Surface": 0x1C1E23,
+        "Elevated Surface": 0x292D33,
+        "Glass Surface": 0x353B43,
+        "Primary Accent": 0xD0DDBA,
+        "Strong Accent": 0xB8CD97,
+        "On Primary": 0x101115,
+        "Primary Text": 0xF5F5F7,
+        "Secondary Text": 0xB9BDC7,
+        "Tertiary Text": 0x858C98,
+        "Border / Divider": 0x393E46,
+        "Selected Surface": 0x283024,
+        "Disabled Surface": 0x202329,
+        "Disabled Text": 0x6C727D,
+        "Progress Track": 0x2D323A,
+        "Folder Accent": 0xD8B66E,
+        "Success": 0x91C988,
+        "Warning": 0xD8B66E,
+        "Error": 0xEF8989
     ]
 
     public static let lightHexMap: [String: UInt32] = [
@@ -161,6 +169,46 @@ public enum DroidBridgeHexTokens {
         "Secondary Text": 0x606557,
         "Border": 0xCDD1C3
     ]
+}
+
+public struct LiquidGlassSurfaceModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let elevated: Bool
+    @Environment(\.dbPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let baseFill = elevated ? palette.glassSurface : palette.elevatedSurface
+        let specularOpacity = colorScheme == .dark ? 0.08 : 0.35
+        content
+            .background {
+                if reduceTransparency {
+                    shape.fill(baseFill)
+                } else {
+                    shape
+                        .fill(elevated ? .regularMaterial : .ultraThinMaterial)
+                        .overlay(shape.fill(baseFill.opacity(0.62)))
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(specularOpacity), palette.border],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+    }
+}
+
+public extension View {
+    func liquidGlassSurface(cornerRadius: CGFloat = DroidBridgeRadius.panel, elevated: Bool = false) -> some View {
+        modifier(LiquidGlassSurfaceModifier(cornerRadius: cornerRadius, elevated: elevated))
+    }
 }
 
 public extension Color {

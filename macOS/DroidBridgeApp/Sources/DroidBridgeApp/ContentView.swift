@@ -396,18 +396,18 @@ private struct TopActionHeader: View {
             let selectedPeerConnected = peerState.isConnected
             let wifiDotColor: Color = switch peerState {
             case .connected: palette.success
-            case .reconnecting: palette.warning
+            case .temporarilyUnavailable: palette.warning
             case .authRejected: palette.error
-            case .notPaired, .offline: wifiConnected ? palette.success : palette.tertiaryText
+            case .notPaired, .disconnected: wifiConnected ? palette.success : palette.tertiaryText
             }
             let wifiLabel: String = {
                 guard wifiManager.isEnabled else { return "Wi-Fi Off" }
                 switch peerState {
                 case .notPaired: return "Not Paired"
                 case .connected: return "Connected (Wi-Fi)"
-                case .reconnecting: return "Reconnecting…"
-                case .offline: return serverListening ? "Paired (Offline)" : "Starting…"
-                case .authRejected: return "Pairing Required"
+                case .temporarilyUnavailable: return "Temporarily Unavailable"
+                case .disconnected: return serverListening ? "Disconnected" : "Starting…"
+                case .authRejected: return "Authentication Rejected"
                 }
             }()
 
@@ -1746,7 +1746,7 @@ private struct RemoteAndroidPane: View {
             HStack(spacing: DroidBridgeSpacing.sm) {
                 Image(systemName: "wifi")
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(peerState == .connected ? palette.primaryAccent : (peerState == .reconnecting ? palette.warning : palette.secondaryText))
+                    .foregroundStyle(peerState == .connected ? palette.primaryAccent : (peerState == .temporarilyUnavailable ? palette.warning : palette.secondaryText))
                     .frame(width: 36, height: 36)
                     .background(
                         RoundedRectangle(cornerRadius: DroidBridgeRadius.control, style: .continuous)
@@ -1791,14 +1791,14 @@ private struct RemoteAndroidPane: View {
                                 ? "Pair a phone to send and receive files wirelessly"
                                 : peerState == .connected
                                     ? (hasSyncedGrants ? "Connected on local Wi-Fi" : "Connected • Syncing phone folders…")
-                                    : peerState == .reconnecting
-                                        ? "Reconnecting on local Wi-Fi…"
+                                    : peerState == .temporarilyUnavailable
+                                        ? "Temporarily unavailable — return to DroidBridge on your phone"
                                         : isServerListening
-                                            ? "Paired — open DroidBridge on your phone to connect"
+                                            ? "Disconnected — open DroidBridge on your phone to connect"
                                             : "Starting Wi-Fi service…"
                     )
                     .font(.callout)
-                    .foregroundStyle(trustedPeer == nil || !wifiManager.isEnabled || peerState == .reconnecting ? palette.warning : palette.secondaryText)
+                    .foregroundStyle(trustedPeer == nil || !wifiManager.isEnabled || peerState == .temporarilyUnavailable ? palette.warning : palette.secondaryText)
                 }
                 Spacer()
                 if trustedPeer != nil {
@@ -1820,10 +1820,7 @@ private struct RemoteAndroidPane: View {
                 }
             }
             .padding(DroidBridgeSpacing.md)
-            .background(
-                RoundedRectangle(cornerRadius: DroidBridgeRadius.panel, style: .continuous)
-                    .fill(palette.elevatedSurface)
-            )
+            .liquidGlassSurface(cornerRadius: DroidBridgeRadius.panel, elevated: true)
 
             if let outcome = wifiManager.recentWiFiOutcome, wifiManager.activeWiFiTransfers.isEmpty {
                 let outcomeIcon: String = {

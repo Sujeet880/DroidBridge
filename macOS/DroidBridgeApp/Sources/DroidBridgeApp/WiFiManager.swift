@@ -10,8 +10,8 @@ public enum WiFiPreferencesKeys {
 public enum WiFiPeerConnectionState: Equatable, Sendable {
     case notPaired
     case connected
-    case reconnecting
-    case offline
+    case temporarilyUnavailable
+    case disconnected
     case authRejected
 
     public var isConnected: Bool { self == .connected }
@@ -325,8 +325,12 @@ public final class WiFiManager: ObservableObject {
         androidGrantsSyncedPairIds.contains(pairId)
     }
 
+    public func lastSeenDate(for pairId: UUID) -> Date? {
+        lastAuthenticatedDateByPairId[pairId]
+    }
+
     public func peerConnectionState(for pairId: UUID?) -> WiFiPeerConnectionState {
-        guard isEnabled, case .listening = serverState else { return .offline }
+        guard isEnabled, case .listening = serverState else { return .disconnected }
         guard let pairId, trustedDevices.contains(where: { $0.pairId == pairId }) else {
             return .notPaired
         }
@@ -339,10 +343,10 @@ public final class WiFiManager: ObservableObject {
                 return .connected
             }
             if elapsed <= 180 {
-                return .reconnecting
+                return .temporarilyUnavailable
             }
         }
-        return .offline
+        return .disconnected
     }
 
     public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 60) -> Bool {

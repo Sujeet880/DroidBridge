@@ -239,17 +239,17 @@ struct SharedFoldersSheet: View {
                     .foregroundStyle(palette.secondaryText)
             }
 
-            if peerState == .offline && androidGrants.isEmpty {
+            if peerState == .disconnected && androidGrants.isEmpty {
                 emptyRow(
                     icon: "wifi.exclamationmark",
                     title: "Phone Disconnected",
                     subtitle: "Open DroidBridge on \(device.name) over Wi-Fi to view its shared folders."
                 )
-            } else if peerState == .reconnecting && androidGrants.isEmpty {
+            } else if peerState == .temporarilyUnavailable && androidGrants.isEmpty {
                 emptyRow(
                     icon: "arrow.triangle.2.circlepath",
-                    title: "Reconnecting to \(device.name)…",
-                    subtitle: "Waiting for the phone to resume its Wi-Fi session."
+                    title: "\(device.name) Temporarily Unavailable",
+                    subtitle: "DroidBridge on your phone may be in the background. Return to DroidBridge on your phone to sync folders."
                 )
             } else if !hasSynced && androidGrants.isEmpty {
                 emptyRow(
