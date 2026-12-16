@@ -127,11 +127,11 @@ class WifiDeviceRepository(
 
             val lastSeen = when (authStatus) {
                 PeerAuthStatus.AUTHENTICATED -> "Connected"
-                PeerAuthStatus.PAIRING -> "Connecting…"
-                PeerAuthStatus.AUTH_REJECTED -> "Pairing required"
-                PeerAuthStatus.CERT_MISMATCH -> "Verification failed"
-                PeerAuthStatus.UNAVAILABLE -> "Disconnected"
-                PeerAuthStatus.TRUSTED_OFFLINE -> "Disconnected"
+                PeerAuthStatus.PAIRING -> statusMessage ?: "Connecting…"
+                PeerAuthStatus.AUTH_REJECTED -> statusMessage ?: "Authentication rejected"
+                PeerAuthStatus.CERT_MISMATCH -> statusMessage ?: "Certificate verification failed"
+                PeerAuthStatus.UNAVAILABLE -> statusMessage ?: "Server unavailable"
+                PeerAuthStatus.TRUSTED_OFFLINE -> statusMessage ?: "Disconnected"
                 PeerAuthStatus.UNPAIRED_DISCOVERED -> "Available nearby"
             }
 
@@ -328,6 +328,35 @@ class WifiDeviceRepository(
         }
     }
 
+    private val manualReconnectInFlight = ConcurrentHashMap.newKeySet<String>()
+
+    suspend fun manualReconnect(macId: String) {
+        val record = _trustedRecords.value.firstOrNull { it.macId.equals(macId, ignoreCase = true) }
+            ?: return
+        val key = record.macId.lowercase()
+        if (!manualReconnectInFlight.add(key)) return
+        try {
+            retryJobs.remove(key)?.cancel()
+            _authStatuses.update { it + (key to (PeerAuthStatus.PAIRING to "Discovering…")) }
+            isForegroundDiscoveryActive = true
+            nsdDiscoveryManager.startDiscovery()
+
+            // Allow brief bounded window for NSD to resolve fresh endpoint if not yet discovered
+            var waitedMs = 0L
+            while (waitedMs < 1_500L &&
+                nsdDiscoveryManager.discoveredEndpoints.value.none { it.macId.equals(macId, ignoreCase = true) }
+            ) {
+                delay(150L)
+                waitedMs += 150L
+            }
+
+            _authStatuses.update { it + (key to (PeerAuthStatus.PAIRING to "Reconnecting…")) }
+            verifyTrustedDeviceInternal(macId, manualOrDiscoveredEndpoint = null, scheduleRetryOnFailure = true)
+        } finally {
+            manualReconnectInFlight.remove(key)
+        }
+    }
+
     suspend fun verifyTrustedDevice(
         macId: String,
         manualOrDiscoveredEndpoint: Pair<String, Int>? = null,
@@ -346,6 +375,7 @@ class WifiDeviceRepository(
         if (!verifyingPeers.add(key)) return
         try {
 
+        val netCtx = networkContextProvider()
         val candidateEndpoints = PeerEndpointResolver.resolveReconnectCandidates(
             macId = record.macId,
             manualEndpoint = manualOrDiscoveredEndpoint?.let { EndpointCandidate(it.first, it.second) },
@@ -353,12 +383,19 @@ class WifiDeviceRepository(
             lastKnownEndpoint = record.lastKnownHost?.let { h ->
                 record.lastKnownPort?.let { p -> EndpointCandidate(h, p) }
             },
-            networkContext = networkContextProvider(),
+            networkContext = netCtx,
         )
 
         if (candidateEndpoints.isEmpty()) {
+            val hasLocalNet = netCtx.socketFactory != null ||
+                netCtx.ipv4Subnets.isNotEmpty() ||
+                !netCtx.interfaceName.isNullOrBlank()
+            val reason = if (!hasLocalNet) "Network unavailable" else "Trusted peer not discovered"
             _authStatuses.update {
-                it + (key to (PeerAuthStatus.TRUSTED_OFFLINE to "Disconnected"))
+                it + (key to (PeerAuthStatus.TRUSTED_OFFLINE to reason))
+            }
+            if (scheduleRetryOnFailure) {
+                scheduleBoundedReconnect(record.macId)
             }
             return
         }
@@ -420,7 +457,7 @@ class WifiDeviceRepository(
                 if (scheduleRetryOnFailure) {
                     scheduleBoundedReconnect(record.macId)
                 }
-                PeerAuthStatus.UNAVAILABLE to result.message
+                PeerAuthStatus.UNAVAILABLE to "Server unavailable"
             }
         }
         _authStatuses.update { it + (key to statusPair) }

@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Phase 4 Background Connectivity, Heartbeat (`background_v1`), Storage Authorization & Design System (`0.5.0`, `versionCode = 29` — **Shared Specs PR #2/#3/#4 Merged into `main` at `5cd97ed`; 63/63 Unit + 26/26 API 26/29/37 Instrumentation Tests Passing; `sideload` & `standard` Flavors Built; `v0.5.0-sideload` Installed In-Place on `Infinix_X6871` (`1206931477134931`); Live Mac `background_v1` Interop & Latency/Battery Runs Pending MacBook Air Counterpart**)
+- **Current Milestone:** Phase 4 Connectivity Regression & Recovery Fix (`0.5.1`, `versionCode = 30` — **64/64 Unit + 26/26 API 26/29/37 Instrumentation Tests Passing; `sideload` & `standard` Flavors Built; Exported Desktop APK Ready; Physical Smoke Tests Pending USB Phone Reconnect & Live macOS Server**)
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -27,6 +27,29 @@
 - **Liquid Glass Production UI Refinement Checkpoint:** `36a8c3c` (`0.4.14`, `versionCode = 27`)
 - **Final History Refinement Checkpoint:** `e07f2ec` (`0.4.15`, `versionCode = 28`)
 - **Synchronized `origin/main` Merge:** `8dd19f7` (merging `5cd97ed`)
+- **Phase 4 Initial Implementation Checkpoint:** `6f27139` (`0.5.0`, `versionCode = 29`)
+
+## Phase 4 Connectivity Regression Root Cause & Fix (`0.5.1`)
+
+- **Root Cause #1 — `ConnectionSupervisor` `activeNetwork` False-Negative:**
+  - `ConnectionSupervisor.registerNetworkCallback()` previously checked `cm.activeNetwork` for `TRANSPORT_WIFI`/`TRANSPORT_ETHERNET`. When 5G cellular was `activeNetwork` (e.g., Wi-Fi without internet or mobile hotspot), `_isLocalNetworkAvailable` became `false`, causing `reconcileConnectivity()` to stop NSD discovery and polling even in the foreground.
+  - **Fix (`ConnectionSupervisor.kt`):** Track all active Wi-Fi/Ethernet `Network`s in `localNetworks` plus `PeerEndpointResolver.captureLocalNetworkContext` local interfaces, and changed `computeShouldRunConnectivity` to `foreground || (backgroundEnabled && networkAvailable)` so foreground discovery/pairing/connectivity are never blocked by `Background Availability OFF` or cellular `activeNetwork`. Also added immediate `background_v1` heartbeat trigger for newly authenticated peers.
+- **Root Cause #2 — Manual `Reconnect` & Empty-Candidate Retry (`WifiDeviceRepository.kt`, `HomeScreen.kt`, `DroidBridgeViewModels.kt`):**
+  - `verifyTrustedDevice` silently dropped calls if `verifyingPeers` was busy, didn't restart NSD discovery or clear stuck `retryJobs`, didn't schedule retries when `candidateEndpoints` was empty, and gave no visible progress/failure reason.
+  - **Fix:** Added `manualReconnect(macId)` (cancels old retry job, shows `"Discovering…"` / `"Reconnecting…"`, restarts NSD discovery with a bounded `1.5s` wait, prevents overlapping taps, schedules bounded retries on empty candidates, and maps concise actionable reasons: `"Network unavailable"`, `"Trusted peer not discovered"`, `"Server unavailable"`, `"Authentication rejected"`).
+
+## Automated & Delivery Verification (`0.5.1`)
+
+- `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest lintSideloadDebug`: **PASSED** (`64` unit tests, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedSideloadDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+- **Exported & Retained Desktop APKs:**
+  - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.1-sideload.apk` (SHA-256 `35cf7285025510e19ca3efb6f34bc4b5e26f16163635a6105c106e83c1fb8a14`, `versionCode = 30`, `versionName = "0.5.1"`, `minSdk = 26`, `targetSdk = 36`, `apksigner verify` v2 valid)
+  - Standard SAF APK: `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `556f3bd5a6df72c0627bdc59f469167be427c8ad81b425e7c9f9e4a767050c34`)
+  - Previous Desktop: `~/Desktop/DroidBridge-Phase4-Test-v0.5.0-sideload.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Phase 4 Background Connectivity, Heartbeat (`background_v1`) & Full Shared Storage (`0.5.0`)
 

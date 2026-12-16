@@ -75,6 +75,7 @@ class ConnectionSupervisor(
     val connectionSummary: StateFlow<String> = _connectionSummary.asStateFlow()
 
     private val sessions = ConcurrentHashMap<String, PeerHeartbeatSession>()
+    private val localNetworks = ConcurrentHashMap.newKeySet<Network>()
     private var heartbeatJob: Job? = null
     private var reconnectBackoffJob: Job? = null
     private var networkCallbackRegistered = false
@@ -127,6 +128,9 @@ class ConnectionSupervisor(
             }
         }
         reconcileConnectivity(_isForegroundActive.value, true, _isLocalNetworkAvailable.value)
+        scope.launch {
+            wifiDeviceRepository.reconnectAllTrusted()
+        }
     }
 
     /**
@@ -157,7 +161,7 @@ class ConnectionSupervisor(
         backgroundEnabled: Boolean,
         networkAvailable: Boolean,
     ) {
-        val shouldRun = (foreground || backgroundEnabled) && networkAvailable
+        val shouldRun = computeShouldRunConnectivity(foreground, backgroundEnabled, networkAvailable)
         if (!shouldRun) {
             heartbeatJob?.cancel()
             heartbeatJob = null
@@ -174,6 +178,22 @@ class ConnectionSupervisor(
         wifiDeviceRepository.startDiscovery()
         wifiTransferCoordinator.startPolling(pollIntervalMs)
         ensureHeartbeatLoop()
+        triggerImmediateHeartbeatForNewPeers()
+    }
+
+    private fun triggerImmediateHeartbeatForNewPeers() {
+        scope.launch {
+            val mode = if (_isForegroundActive.value) "foreground" else "background"
+            val peers = wifiDeviceRepository.getAuthenticatedPeers()
+                .filter { it.supportsBackgroundV1 }
+            for (peer in peers) {
+                val existing = sessions[peer.pairId.lowercase()]
+                if (existing == null || existing.state != BackgroundLeaseState.CONNECTED) {
+                    sendSingleHeartbeat(peer, mode = mode, receivingEnabled = true)
+                }
+            }
+            refreshLeaseStates()
+        }
     }
 
     private fun ensureHeartbeatLoop() {
@@ -261,13 +281,34 @@ class ConnectionSupervisor(
         _peerLeaseStates.value = updated
     }
 
+    private fun hasAnyLocalInterface(): Boolean {
+        val ctx = com.droidbridge.android.network.PeerEndpointResolver.captureLocalNetworkContext(appContext)
+        return ctx.socketFactory != null ||
+            ctx.ipv4Subnets.isNotEmpty() ||
+            !ctx.interfaceName.isNullOrBlank()
+    }
+
+    private fun updateLocalNetworkAvailability() {
+        _isLocalNetworkAvailable.value = localNetworks.isNotEmpty() || hasAnyLocalInterface()
+    }
+
     private fun registerNetworkCallback() {
         if (networkCallbackRegistered) return
-        val cm = appContext.getSystemService(ConnectivityManager::class.java) ?: return
-        val activeNetwork = cm.activeNetwork
-        val caps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        _isLocalNetworkAvailable.value = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
-            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+        if (cm == null) {
+            _isLocalNetworkAvailable.value = hasAnyLocalInterface()
+            return
+        }
+        @Suppress("DEPRECATION")
+        cm.allNetworks.forEach { network ->
+            val caps = cm.getNetworkCapabilities(network)
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            ) {
+                localNetworks.add(network)
+            }
+        }
+        updateLocalNetworkAvailability()
 
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -278,19 +319,25 @@ class ConnectionSupervisor(
                 request,
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
+                        localNetworks.add(network)
                         scope.launch {
-                            _isLocalNetworkAvailable.value = true
+                            updateLocalNetworkAvailability()
                             triggerBoundedReconnect()
                         }
                     }
 
-                    override fun onLost(network: Network) {
-                        scope.launch {
-                            val current = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-                            val hasLocal = current?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
-                                current?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
-                            _isLocalNetworkAvailable.value = hasLocal
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        ) {
+                            localNetworks.add(network)
                         }
+                        scope.launch { updateLocalNetworkAvailability() }
+                    }
+
+                    override fun onLost(network: Network) {
+                        localNetworks.remove(network)
+                        scope.launch { updateLocalNetworkAvailability() }
                     }
                 },
             )
@@ -320,6 +367,12 @@ class ConnectionSupervisor(
         const val HEARTBEAT_INTERVAL_MS = 15_000L
         const val LEASE_CONNECTED_MS = 45_000L
         const val LEASE_OFFLINE_MS = 90_000L
+
+        fun computeShouldRunConnectivity(
+            foreground: Boolean,
+            backgroundEnabled: Boolean,
+            networkAvailable: Boolean,
+        ): Boolean = foreground || (backgroundEnabled && networkAvailable)
 
         fun computeLeaseState(
             lastAcceptedEpochMs: Long,

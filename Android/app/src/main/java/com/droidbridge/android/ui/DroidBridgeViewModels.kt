@@ -190,12 +190,11 @@ class DevicesViewModel(
 
     fun verifyTrustedDevice(macId: String, manualHost: String? = null, manualPort: Int? = null) {
         viewModelScope.launch {
-            val endpoint = if (manualHost != null && manualPort != null) {
-                manualHost to manualPort
+            if (manualHost != null && manualPort != null) {
+                wifiRepo?.verifyTrustedDevice(macId, manualHost to manualPort)
             } else {
-                null
+                wifiRepo?.manualReconnect(macId)
             }
-            wifiRepo?.verifyTrustedDevice(macId, endpoint)
         }
     }
 

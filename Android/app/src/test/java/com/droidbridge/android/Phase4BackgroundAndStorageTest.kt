@@ -134,4 +134,13 @@ class Phase4BackgroundAndStorageTest {
     fun remoteMutationsGate_remainsDisabledInProduction() {
         assertFalse(RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED)
     }
+
+    @Test
+    fun connectionSupervisor_foregroundNeverBlockedByNetworkCallbackOrBackgroundOff() {
+        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = true, backgroundEnabled = false, networkAvailable = false))
+        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = true, backgroundEnabled = false, networkAvailable = true))
+        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, networkAvailable = true))
+        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, networkAvailable = false))
+        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = false, networkAvailable = true))
+    }
 }

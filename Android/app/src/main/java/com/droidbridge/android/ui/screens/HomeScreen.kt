@@ -110,9 +110,11 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(DroidBridgeSpacing.component),
                         ) {
+                            val isConnecting = selectedDevice.connectionState == DeviceConnectionState.CONNECTING
                             PrimaryActionButton(
-                                label = "Reconnect",
+                                label = if (isConnecting) "Reconnecting…" else "Reconnect",
                                 icon = Icons.Outlined.Refresh,
+                                enabled = !isConnecting,
                                 onClick = { onReconnectDevice(selectedDevice.id) },
                                 modifier = Modifier.weight(1f),
                             )
