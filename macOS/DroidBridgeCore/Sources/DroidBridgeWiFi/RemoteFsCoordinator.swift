@@ -931,6 +931,11 @@ public final class RemoteFsCoordinator: @unchecked Sendable {
         guard request.v == WiFiProtocol.version else {
             return encodeErr(code: .invalidRequest, message: "Unsupported grants payload version.")
         }
+        for grant in request.grants {
+            if let scope = grant.scope, scope != "selected_folder", scope != "shared_storage" {
+                return encodeErr(code: .invalidRequest, message: "Unsupported grant scope.")
+            }
+        }
         let validIDs = Set(request.grants.map { $0.grantId.lowercased() })
         let aborted: [CheckedContinuation<Result<RelayWaitResult, RemoteFsHTTPError>, Never>] = lock.withLock {
             androidGrantsByPair[pairId] = request.grants

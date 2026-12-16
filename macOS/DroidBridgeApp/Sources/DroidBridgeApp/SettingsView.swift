@@ -667,7 +667,7 @@ public struct SettingsView: View {
         case .connected: return palette.success
         case .temporarilyUnavailable: return palette.warning
         case .authRejected: return palette.error
-        case .notPaired, .disconnected: return palette.tertiaryText
+        case .notPaired, .disconnected, .unavailable: return palette.tertiaryText
         }
     }
 
@@ -676,6 +676,7 @@ public struct SettingsView: View {
         case .connected: return "Connected"
         case .temporarilyUnavailable: return "Temporarily Unavailable"
         case .disconnected: return "Disconnected"
+        case .unavailable: return "Unavailable"
         case .notPaired: return "Not Paired"
         case .authRejected: return "Authentication Rejected"
         }

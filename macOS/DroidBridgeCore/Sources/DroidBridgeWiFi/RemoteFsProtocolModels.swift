@@ -28,19 +28,26 @@ public struct RemoteGrantDTO: Codable, Equatable, Sendable, Identifiable {
     public let access: String
     public let allowDelete: Bool
     public let createdAtEpochMs: Int64
+    public let scope: String?
+
+    public var resolvedScope: String {
+        scope == "shared_storage" ? "shared_storage" : "selected_folder"
+    }
 
     public init(
         grantId: String,
         name: String,
         access: String,
         allowDelete: Bool = false,
-        createdAtEpochMs: Int64
+        createdAtEpochMs: Int64,
+        scope: String? = nil
     ) {
         self.grantId = grantId
         self.name = name
         self.access = access
         self.allowDelete = allowDelete
         self.createdAtEpochMs = createdAtEpochMs
+        self.scope = scope
     }
 }
 

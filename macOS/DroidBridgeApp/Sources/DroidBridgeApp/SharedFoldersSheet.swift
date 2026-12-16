@@ -274,7 +274,7 @@ struct SharedFoldersSheet: View {
                                     .font(.callout.weight(.medium))
                                     .foregroundStyle(palette.primaryText)
                                     .lineLimit(1)
-                                Text(accessLabel(access: grant.access, allowDelete: grant.allowDelete))
+                                Text("\(accessLabel(access: grant.access, allowDelete: grant.allowDelete))\(grant.resolvedScope == "shared_storage" ? " • Full Shared Storage" : "")")
                                     .font(.caption2)
                                     .foregroundStyle(palette.secondaryText)
                             }

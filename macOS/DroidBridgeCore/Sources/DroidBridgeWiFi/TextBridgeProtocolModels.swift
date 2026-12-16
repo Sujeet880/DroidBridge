@@ -50,10 +50,12 @@ public struct TextInboxMessageDTO: Codable, Equatable, Sendable {
 public struct TextInboxResponseDTO: Codable, Equatable, Sendable {
     public let v: Int
     public let messages: [TextInboxMessageDTO]
+    public let hasMore: Bool?
 
-    public init(v: Int = WiFiProtocol.version, messages: [TextInboxMessageDTO]) {
+    public init(v: Int = WiFiProtocol.version, messages: [TextInboxMessageDTO], hasMore: Bool? = nil) {
         self.v = v
         self.messages = messages
+        self.hasMore = hasMore
     }
 }
 

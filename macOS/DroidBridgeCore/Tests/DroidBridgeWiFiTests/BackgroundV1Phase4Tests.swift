@@ -1,0 +1,238 @@
+import Foundation
+import NIOHTTP1
+import Testing
+@testable import DroidBridgeWiFi
+
+@Suite("DroidBridgeWiFi Phase 4 Background v1.0 Tests")
+struct BackgroundV1Phase4Tests {
+    @Test("AuthenticatedInfoDTO advertises background_v1 alongside existing capabilities")
+    func infoAdvertisesBackgroundV1() {
+        let info = AuthenticatedInfoDTO(
+            macId: UUID().uuidString.lowercased(),
+            name: "MacBook",
+            pairId: UUID().uuidString.lowercased()
+        )
+        #expect(info.capabilities.contains("transfer_v1"))
+        #expect(info.capabilities.contains("remote_fs_v1"))
+        #expect(info.capabilities.contains("text_bridge_v1"))
+        #expect(info.capabilities.contains("background_v1"))
+    }
+
+    private final class MonotonicClockBox: @unchecked Sendable {
+        var now = ContinuousClock.now
+    }
+
+    @Test("BackgroundSessionCoordinator enforces lease thresholds, sequence monotonicity, idempotency, unavailable stop, and pair revocation")
+    func heartbeatLifecycleAndFixtures() throws {
+        let clock = MonotonicClockBox()
+        let coordinator = BackgroundSessionCoordinator(nowProvider: { clock.now })
+        let pairA = UUID()
+        let pairB = UUID()
+        let sessionA = "11111111-1111-4111-8111-111111111111"
+
+        // Legacy peer before any heartbeat
+        #expect(coordinator.state(for: pairA) == .legacy)
+
+        // 1. foreground_initial -> 200, connected
+        let req1 = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionA,
+            sequence: 1,
+            mode: "foreground",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        let (st1, dt1) = coordinator.handleHeartbeat(pairId: pairA, request: req1, pendingFileOffers: 0, pendingTextMessages: 0)
+        #expect(st1 == .ok)
+        let resp1 = try JSONDecoder().decode(BackgroundHeartbeatResponseDTO.self, from: dt1)
+        #expect(resp1.acceptedSequence == 1)
+        #expect(resp1.leaseSeconds == 45)
+        #expect(resp1.heartbeatIntervalSeconds == 15)
+        #expect(coordinator.state(for: pairA) == .connected)
+
+        // 2. Lease thresholds: 0s -> connected, 45s -> connected, 46s -> reconnecting, 90s -> reconnecting, 91s -> offline
+        clock.now = clock.now.advanced(by: .seconds(45))
+        #expect(coordinator.state(for: pairA) == .connected)
+
+        clock.now = clock.now.advanced(by: .seconds(1)) // 46s
+        #expect(coordinator.state(for: pairA) == .reconnecting)
+
+        // Identical retry at 46s returns 200 idempotently WITHOUT extending stale lease!
+        let (stRetry, _) = coordinator.handleHeartbeat(pairId: pairA, request: req1, pendingFileOffers: 0, pendingTextMessages: 0)
+        #expect(stRetry == .ok)
+        #expect(coordinator.state(for: pairA) == .reconnecting)
+
+        clock.now = clock.now.advanced(by: .seconds(44)) // 90s
+        #expect(coordinator.state(for: pairA) == .reconnecting)
+
+        clock.now = clock.now.advanced(by: .seconds(1)) // 91s
+        #expect(coordinator.state(for: pairA) == .offline)
+
+        // 3. Conflicting payload on same sequence -> 409 Conflict
+        let conflictingReq1 = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionA,
+            sequence: 1,
+            mode: "background",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        let (stConflict, _) = coordinator.handleHeartbeat(pairId: pairA, request: conflictingReq1, pendingFileOffers: 0, pendingTextMessages: 0)
+        #expect(stConflict == .conflict)
+
+        // 4. Higher sequence -> extends lease and reports pending counts
+        let req2 = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionA,
+            sequence: 2,
+            mode: "background",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        let (st2, dt2) = coordinator.handleHeartbeat(pairId: pairA, request: req2, pendingFileOffers: 1, pendingTextMessages: 2)
+        #expect(st2 == .ok)
+        let resp2 = try JSONDecoder().decode(BackgroundHeartbeatResponseDTO.self, from: dt2)
+        #expect(resp2.acceptedSequence == 2)
+        #expect(resp2.pendingFileOffers == 1)
+        #expect(resp2.pendingTextMessages == 2)
+        #expect(coordinator.state(for: pairA) == .connected)
+        #expect(coordinator.state(for: pairB) == .legacy) // pair isolation
+
+        // 5. Lower sequence -> 409 Conflict
+        let (stStale, _) = coordinator.handleHeartbeat(pairId: pairA, request: req1, pendingFileOffers: 0, pendingTextMessages: 0)
+        #expect(stStale == .conflict)
+
+        // 6. Invalid requests -> 400 Bad Request
+        let zeroSeq = BackgroundHeartbeatRequestDTO(
+            sessionId: "22222222-2222-4222-8222-222222222222",
+            sequence: 0,
+            mode: "background",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        #expect(coordinator.handleHeartbeat(pairId: pairA, request: zeroSeq, pendingFileOffers: 0, pendingTextMessages: 0).0 == .badRequest)
+
+        let badMode = BackgroundHeartbeatRequestDTO(
+            sessionId: "22222222-2222-4222-8222-222222222222",
+            sequence: 1,
+            mode: "always_on",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        #expect(coordinator.handleHeartbeat(pairId: pairA, request: badMode, pendingFileOffers: 0, pendingTextMessages: 0).0 == .badRequest)
+
+        // 7. explicit_stop_unavailable -> 200, pending counts zeroed, retires session (subsequent heartbeat on same session -> 409)
+        let stopReq = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionA,
+            sequence: 3,
+            mode: "unavailable",
+            receivingEnabled: false,
+            notificationsEnabled: true
+        )
+        let (stStop, dtStop) = coordinator.handleHeartbeat(pairId: pairA, request: stopReq, pendingFileOffers: 3, pendingTextMessages: 4)
+        #expect(stStop == .ok)
+        let respStop = try JSONDecoder().decode(BackgroundHeartbeatResponseDTO.self, from: dtStop)
+        #expect(respStop.pendingFileOffers == 0)
+        #expect(respStop.pendingTextMessages == 0)
+        #expect(coordinator.state(for: pairA) == .unavailable)
+
+        let afterStop = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionA,
+            sequence: 4,
+            mode: "background",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        #expect(coordinator.handleHeartbeat(pairId: pairA, request: afterStop, pendingFileOffers: 0, pendingTextMessages: 0).0 == .conflict)
+
+        // 8. Fresh UUIDv4 sessionId reactivates and clearPair cleans state on revocation
+        let sessionA2 = "33333333-3333-4333-8333-333333333333"
+        let reqFresh = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionA2,
+            sequence: 1,
+            mode: "foreground",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        #expect(coordinator.handleHeartbeat(pairId: pairA, request: reqFresh, pendingFileOffers: 0, pendingTextMessages: 0).0 == .ok)
+        #expect(coordinator.state(for: pairA) == .connected)
+
+        coordinator.clearPair(pairId: pairA)
+        #expect(coordinator.state(for: pairA) == .legacy)
+    }
+
+    @Test("TextBridgeCoordinator bounds inbox responses to 256 KiB oldest-first with hasMore")
+    func textBridgeBoundedInboxBatching() throws {
+        let store = TextBridgeCoordinator()
+        let pairId = UUID()
+        let largeChunk = String(repeating: "A", count: 60_000)
+
+        // Queue 6 messages (~360 KB total > 256 KiB limit)
+        var messageIds: [String] = []
+        for idx in 0..<6 {
+            let result = store.enqueueOutgoing(pairId: pairId, text: "msg-\(idx)-\(largeChunk)")
+            let dto = try result.get()
+            messageIds.append(dto.messageId)
+        }
+        #expect(store.pendingCount(for: pairId) == 6)
+
+        // First poll must be <= 256 KiB and set hasMore = true with oldest-first messages
+        let (st1, dt1) = store.handlePollInbox(pairId: pairId)
+        #expect(st1 == .ok)
+        #expect(dt1.count <= WiFiProtocol.maxJSONBodyBytes)
+        let inbox1 = try JSONDecoder().decode(TextInboxResponseDTO.self, from: dt1)
+        #expect(inbox1.hasMore == true)
+        #expect(inbox1.messages.count >= 3 && inbox1.messages.count < 6)
+        #expect(inbox1.messages.first?.messageId == messageIds.first)
+
+        // Ack first batch and verify remaining fit without hasMore
+        for msg in inbox1.messages {
+            let (ackSt, _) = store.handleAckMessage(pairId: pairId, messageIdRaw: msg.messageId)
+            #expect(ackSt == .ok)
+        }
+        let (st2, dt2) = store.handlePollInbox(pairId: pairId)
+        #expect(st2 == .ok)
+        let inbox2 = try JSONDecoder().decode(TextInboxResponseDTO.self, from: dt2)
+        #expect(inbox2.hasMore == nil)
+        #expect(inbox2.messages.count == 6 - inbox1.messages.count)
+    }
+
+    @Test("RemoteGrantDTO and RemoteFsCoordinator support additive scope selected_folder and shared_storage")
+    func additiveGrantScope() throws {
+        let coordinator = RemoteFsCoordinator()
+        let pairId = UUID()
+
+        let defaultScopeGrant = RemoteGrantDTO(
+            grantId: UUID().uuidString.lowercased(),
+            name: "DCIM",
+            access: "read_only",
+            createdAtEpochMs: 1765800000000
+        )
+        #expect(defaultScopeGrant.resolvedScope == "selected_folder")
+
+        let sharedGrant = RemoteGrantDTO(
+            grantId: UUID().uuidString.lowercased(),
+            name: "Internal Storage",
+            access: "read_only",
+            createdAtEpochMs: 1765800000000,
+            scope: "shared_storage"
+        )
+        #expect(sharedGrant.resolvedScope == "shared_storage")
+
+        let (okStatus, _) = coordinator.syncAndroidGrants(
+            pairId: pairId,
+            request: AndroidGrantsSyncRequestDTO(grants: [defaultScopeGrant, sharedGrant])
+        )
+        #expect(okStatus == 200)
+
+        let badGrant = RemoteGrantDTO(
+            grantId: UUID().uuidString.lowercased(),
+            name: "Bad",
+            access: "read_only",
+            createdAtEpochMs: 1765800000000,
+            scope: "root_unrestricted"
+        )
+        let (badStatus, _) = coordinator.syncAndroidGrants(
+            pairId: pairId,
+            request: AndroidGrantsSyncRequestDTO(grants: [badGrant])
+        )
+        #expect(badStatus == 400)
+    }
+}

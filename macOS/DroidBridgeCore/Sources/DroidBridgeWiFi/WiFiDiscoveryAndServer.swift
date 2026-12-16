@@ -209,6 +209,7 @@ public final class WiFiServerService: @unchecked Sendable {
     public let transferCoordinator: WiFiTransferCoordinator
     public let remoteFsCoordinator: RemoteFsCoordinator
     public let textBridgeCoordinator: TextBridgeCoordinator
+    public let backgroundSessionCoordinator: BackgroundSessionCoordinator
     public let allowLoopbackClients: Bool
 
     private let displayNameLock = NSLock()
@@ -241,6 +242,7 @@ public final class WiFiServerService: @unchecked Sendable {
         transferCoordinator: WiFiTransferCoordinator = WiFiTransferCoordinator(),
         remoteFsCoordinator: RemoteFsCoordinator = RemoteFsCoordinator(),
         textBridgeCoordinator: TextBridgeCoordinator = TextBridgeCoordinator(),
+        backgroundSessionCoordinator: BackgroundSessionCoordinator = BackgroundSessionCoordinator(),
         allowLoopbackClients: Bool = false
     ) {
         self.identity = identity
@@ -249,6 +251,7 @@ public final class WiFiServerService: @unchecked Sendable {
         self.transferCoordinator = transferCoordinator
         self.remoteFsCoordinator = remoteFsCoordinator
         self.textBridgeCoordinator = textBridgeCoordinator
+        self.backgroundSessionCoordinator = backgroundSessionCoordinator
         self.allowLoopbackClients = allowLoopbackClients
         self.pairingCoordinator = PairingCoordinator(
             macId: identity.macId,
@@ -582,9 +585,27 @@ public final class WiFiServerService: @unchecked Sendable {
             _ = try? trustStore.revoke(pairId: peer.pairId)
             remoteFsCoordinator.revokePair(peer.pairId)
             textBridgeCoordinator.revokePair(peer.pairId)
+            backgroundSessionCoordinator.clearPair(pairId: peer.pairId)
             stateLock.withLock { trustChangedHandler }?()
             let resp = RevokePairingResponseDTO(pairId: peer.pairId.uuidString.lowercased(), revoked: true)
             return (.ok, encodeJSON(resp), jsonType)
+        }
+
+        if method == .POST && pathOnly == "/v1/background/heartbeat" {
+            guard let req = try? StrictJSONCodec.decodeValidated(BackgroundHeartbeatRequestDTO.self, from: body) else {
+                return (.badRequest, encodeError(code: .invalidRequest, message: "Malformed heartbeat JSON."), jsonType)
+            }
+            let pairIdStr = peer.pairId.uuidString.lowercased()
+            stateLock.withLock { authenticatedRequestHandler }?("POST", "/v1/background/heartbeat", pairIdStr)
+            let pendingOffers = transferCoordinator.pendingOffersCount(for: peer.pairId)
+            let pendingText = textBridgeCoordinator.pendingCount(for: peer.pairId)
+            let (st, dt) = backgroundSessionCoordinator.handleHeartbeat(
+                pairId: peer.pairId,
+                request: req,
+                pendingFileOffers: pendingOffers,
+                pendingTextMessages: pendingText
+            )
+            return (st, dt, jsonType)
         }
 
         if method == .POST && pathOnly == "/v1/text/messages" {

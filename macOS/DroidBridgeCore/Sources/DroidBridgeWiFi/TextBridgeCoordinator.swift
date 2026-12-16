@@ -137,12 +137,36 @@ public final class TextBridgeCoordinator: @unchecked Sendable {
         }
     }
 
+    public func pendingCount(for pairId: UUID, now: Date = Date()) -> Int {
+        lock.withLock {
+            pruneLocked(pairId: pairId, now: now)
+            return (macToAndroidPending[pairId] ?? []).count
+        }
+    }
+
     public func handlePollInbox(pairId: UUID, now: Date = Date()) -> (HTTPResponseStatus, Data) {
-        let messages: [TextInboxMessageDTO] = lock.withLock {
+        let allPending: [TextInboxMessageDTO] = lock.withLock {
             pruneLocked(pairId: pairId, now: now)
             return (macToAndroidPending[pairId] ?? []).map(\.dto)
         }
-        return (.ok, encodeJSON(TextInboxResponseDTO(messages: messages)))
+        // Bound inbox response to 256 KiB using oldest-first complete messages + hasMore.
+        var batch: [TextInboxMessageDTO] = []
+        var hasMore = false
+        let encoder = JSONEncoder()
+        let baseOverhead = 36 // {"v":1,"messages":[],"hasMore":true}
+        var estimatedBytes = baseOverhead
+        for message in allPending {
+            let encodedMsgSize = (try? encoder.encode(message).count) ?? (message.text.utf8.count + 96)
+            let nextTotal = estimatedBytes + encodedMsgSize + (batch.isEmpty ? 0 : 1)
+            if !batch.isEmpty && nextTotal > WiFiProtocol.maxJSONBodyBytes {
+                hasMore = true
+                break
+            }
+            batch.append(message)
+            estimatedBytes = nextTotal
+        }
+        let dto = TextInboxResponseDTO(messages: batch, hasMore: hasMore ? true : nil)
+        return (.ok, encodeJSON(dto))
     }
 
     public func handleAckMessage(

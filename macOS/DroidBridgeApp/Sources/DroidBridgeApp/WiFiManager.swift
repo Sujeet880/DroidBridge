@@ -12,6 +12,7 @@ public enum WiFiPeerConnectionState: Equatable, Sendable {
     case connected
     case temporarilyUnavailable
     case disconnected
+    case unavailable
     case authRejected
 
     public var isConnected: Bool { self == .connected }
@@ -382,6 +383,16 @@ public final class WiFiManager: ObservableObject {
         guard let pairId, trustedDevices.contains(where: { $0.pairId == pairId }) else {
             return .notPaired
         }
+        if let leaseState = serverService?.backgroundSessionCoordinator.state(for: pairId),
+           leaseState != .legacy {
+            switch leaseState {
+            case .connected: return .connected
+            case .reconnecting: return .temporarilyUnavailable
+            case .offline: return .disconnected
+            case .unavailable: return .unavailable
+            case .legacy: break
+            }
+        }
         if !activeWiFiTransfers.isEmpty {
             return .connected
         }
@@ -400,6 +411,10 @@ public final class WiFiManager: ObservableObject {
     public func isPeerRecentlyReachable(_ pairId: UUID, within window: TimeInterval = 60) -> Bool {
         guard isEnabled, case .listening = serverState else { return false }
         guard trustedDevices.contains(where: { $0.pairId == pairId }) else { return false }
+        if let leaseState = serverService?.backgroundSessionCoordinator.state(for: pairId),
+           leaseState != .legacy {
+            return leaseState == .connected
+        }
         if !activeWiFiTransfers.isEmpty {
             return true
         }
@@ -825,6 +840,7 @@ public final class WiFiManager: ObservableObject {
         _ = try? trustStore.revoke(pairId: device.pairId)
         serverService?.remoteFsCoordinator.revokePair(device.pairId)
         serverService?.textBridgeCoordinator.revokePair(device.pairId)
+        serverService?.backgroundSessionCoordinator.clearPair(pairId: device.pairId)
         try? localGrantStore.revokeAllGrants(for: device.pairId)
         androidGrantsByPairId.removeValue(forKey: device.pairId)
         androidGrantsSyncedPairIds.remove(device.pairId)
@@ -837,6 +853,7 @@ public final class WiFiManager: ObservableObject {
         for peer in trustedDevices {
             serverService?.remoteFsCoordinator.revokePair(peer.pairId)
             serverService?.textBridgeCoordinator.revokePair(peer.pairId)
+            serverService?.backgroundSessionCoordinator.clearPair(pairId: peer.pairId)
             try? localGrantStore.revokeAllGrants(for: peer.pairId)
         }
         try? trustStore.revokeAll()

@@ -398,7 +398,7 @@ private struct TopActionHeader: View {
             case .connected: palette.success
             case .temporarilyUnavailable: palette.warning
             case .authRejected: palette.error
-            case .notPaired, .disconnected: wifiConnected ? palette.success : palette.tertiaryText
+            case .notPaired, .disconnected, .unavailable: wifiConnected ? palette.success : palette.tertiaryText
             }
             let wifiLabel: String = {
                 guard wifiManager.isEnabled else { return "Wi-Fi Off" }
@@ -407,6 +407,7 @@ private struct TopActionHeader: View {
                 case .connected: return "Connected (Wi-Fi)"
                 case .temporarilyUnavailable: return "Temporarily Unavailable"
                 case .disconnected: return serverListening ? "Disconnected" : "Starting…"
+                case .unavailable: return "Unavailable"
                 case .authRejected: return "Authentication Rejected"
                 }
             }()

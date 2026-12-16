@@ -138,12 +138,13 @@ struct TextBridgeSheet: View {
         case .connected: palette.success
         case .temporarilyUnavailable: palette.warning
         case .authRejected: palette.error
-        case .notPaired, .disconnected: palette.tertiaryText
+        case .notPaired, .disconnected, .unavailable: palette.tertiaryText
         }
         let statusText: String = switch peerState {
         case .connected: "Connected"
         case .temporarilyUnavailable: "Temporarily Unavailable — return to DroidBridge on your phone"
         case .authRejected: "Authentication Rejected"
+        case .unavailable: "Unavailable — background receiving is off"
         case .notPaired, .disconnected: "Disconnected — open DroidBridge on your phone"
         }
         HStack(spacing: DroidBridgeSpacing.sm) {

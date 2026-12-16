@@ -676,6 +676,16 @@ public final class WiFiTransferCoordinator: @unchecked Sendable {
         return encodeJSONOutcome(status: 200, WiFiOffersResponseDTO(offers: pendingOffers))
     }
 
+    public func pendingOffersCount(for pairId: UUID) -> Int {
+        let now = nowProvider()
+        return lock.withLock {
+            pruneExpiredLocked(now: now)
+            return batches.values.filter {
+                $0.pairId == pairId && $0.manifest.direction == .macToPhone && $0.state == .pending
+            }.count
+        }
+    }
+
     public func handleGetStatus(pairId: UUID, transferId: String) -> WiFiTransferHTTPOutcome {
         let key = transferId.lowercased()
         guard ProtocolValidation.isValidUUID(key) else {

@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **Prompt 27 Production macOS Settings & Phase 4 Readiness (`1.3.0-phase3-dev` `PID 37494`); Phase 4 Spec & PR #2/#3 Merge Pending**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`28/28` Core + `35/35` App = `63/63` tests **PASS**).
+- **Current Phase & Milestone:** **Prompt 28 Phase 4 (`background_v1`) Complete & Synchronized with `origin/main` `5cd97ed` (`1.4.0-phase4-dev` `PID 42248`); Physical Phase 4 Interop Pending Android `background_v1` Build & Hardware**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`32/32` Core + `35/35` App = `67/67` tests **PASS**).
 - **Active Branch:** `dev/macos`
-- **Last Synchronized Protocol Baseline:** `9a1a93d51e200339f1c5929f5fe6badea790cf06` (`Docs/PROTOCOL.md` v1.0) + `f8e846b` (`Docs/PHASE_3_PROTOCOL.md` v1.1 + `Shared/REMOTE_V1_1_FIXTURES.json`, PR #2 `OPEN`) + `edc16b0` (`Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 + `Shared/TEXT_BRIDGE_FIXTURES.json`, PR #3 `OPEN`)
-- **Cross-Platform Context:** Verified `origin/dev/android` (`0.4.15`, `versionCode = 28`, `57` unit + `26` API 26/29/37 instrumentation tests passing): Concept 02 Liquid Glass tokens (`Android/UI_UX_GUIDELINES.md`), `PhoneStorageAccess` / `encodeDefaults` grant sync fixes (`0.4.10`–`0.4.12`), and confirmation that Android `ON_STOP` stops foreground polling when backgrounded or screen-locked while no Master-approved Phase 4 spec exists in `Docs/`.
+- **Last Synchronized Protocol Baseline:** `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (Merge PR #4: `Docs/PHASE_4_PROTOCOL.md` `background_v1`, `Docs/PHASE_4_ROADMAP.md`, `Docs/STORAGE_AUTHORIZATION.md`, `Docs/UI_UX_DESIGN_SYSTEM.md`, `Shared/BACKGROUND_V1_FIXTURES.json`, plus merged `Docs/PHASE_3_PROTOCOL.md` v1.1 & `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0)
+- **Cross-Platform Context:** Verified `origin/dev/android` (`e07f2ec`, `0.4.15`, `versionCode = 28`, `57` unit + `26` API 26/29/37 instrumentation tests passing): Android `0.4.15` was published prior to `5cd97ed` (`background_v1`), so physical Phase 4 interoperability awaits the matching Android `background_v1` build and reconnected `Infinix_X6871`.
 
 ---
 
@@ -88,10 +88,13 @@
 
 ## Current Blockers
 
-- **Prompt 27 Native macOS Settings & Phase 4 Blocker (`macOS/`):**
-  - Replaced the single-column Settings layout with an 8-category sidebar Settings window (`680 × 500`, Concept 02 Liquid Glass): `General` (persisted custom `hostDisplayName` + rename sheet + advertised Bonjour/info sync, startup folder, Wi-Fi toggle), `Appearance`, `Devices` (real `WiFiPeerConnectionState`, Pair New Phone, confirmed Unpair), `Storage` (Mac folder grants + Write/Delete/Remove + effective Phone grants), `Transfers` (receiving folder + Clear History), `Notifications` (`UNUserNotificationCenter` authorization summary/request/System Settings + persisted `notifyIncomingFiles`/`notifyIncomingText` toggles), `Privacy` (`Clear Caches` + Text Bridge memory clear + authorization boundaries), and `About`.
-  - **Phase 4 Blocker (Verified against GitHub):** `PHASE_4_PROTOCOL.md`, `PHASE_4_ROADMAP.md`, `UI_UX_DESIGN_SYSTEM.md`, `STORAGE_AUTHORIZATION.md`, and `BACKGROUND_V1_FIXTURES.json` are **NOT PUBLISHED** on `origin/main` (`9a1a93d`), `origin/dev/android` (`e07f2ec`), or any PR (`PR #2` `f8e846b` and `PR #3` `edc16b0` remain `OPEN`). Per `AGENTS.md`, `background_v1` / `POST /v1/background/heartbeat` and `256 KiB` `hasMore` wire changes are withheld until Android/Master Control publishes the authoritative contract.
-- **Physical Hotspot Verification (macOS `1.3.0-phase3-dev` `PID 37494` + Android `0.4.15`):** Ready for combined physical verification (`PR #2` and `PR #3` remain `OPEN` on GitHub; Phase 4 remains blocked awaiting an approved Phase 4 specification in `Docs/`).
+- **Prompt 28 Phase 4 (`background_v1`) Implementation (`macOS/`):**
+  - Synchronized `origin/main` (`5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b`, PR #2/#3/#4 all merged) into `dev/macos` cleanly with zero conflicts.
+  - Added `BackgroundSessionCoordinator` + `POST /v1/background/heartbeat` + `background_v1` capability in `GET /v1/info`: enforces monotonic `ContinuousClock` lease thresholds (`0–45s` Connected, `45–90s` Reconnecting, `>90s` Offline, `mode = "unavailable"` or `receivingEnabled = false` Unavailable), strictly increasing sequence numbers, idempotent identical retries without stale-lease extension, retired-session `409` rejection, `400` validation, `DELETE /v1/pairing` session cleanup, and legacy peer fallback.
+  - Added bounded `256 KiB` oldest-first `GET /v1/text/inbox` batching with `hasMore` (`TextBridgeCoordinator` + `TextInboxResponseDTO`), `RemoteGrantDTO.scope` (`selected_folder` / `shared_storage`) validation and UI labeling, and `WiFiPeerConnectionState.unavailable` integration across toolbar/Settings/Text Bridge.
+- **Physical Phase 4 Acceptance & Screenshots (Genuine Blockers):**
+  - Physical `background_v1` foreground/background/screen-lock latency/battery verification and combined release DMG remain **NOT TESTED / WITHHELD** because `origin/dev/android` (`e07f2ec`, `0.4.15`) predates `background_v1` and no physical Android phone is currently attached over USB.
+  - Automated screenshot capture via `CGWindowListCopyWindowInfo` returned no visible window entries (macOS Screen Recording TCC restriction in headless shell).
 - **Phase 4 Background Receiving:** Blocked pending a Master-approved Phase 4 specification in `Docs/` and `origin/main` (safe local `WiFiNotificationCoordinator` preparation is complete inside `macOS/DroidBridgeApp/`, using `UNUserNotificationCenter` only inside `.app` bundles when inactive).
 - **Combined Release DMG:** Withheld until consolidated Phase 2 + Phase 3 physical acceptance gates pass (`PR #2` also remains `OPEN` on GitHub).
 
@@ -109,5 +112,5 @@
 - **W1 Implementation Status:** **COMPLETE** (`f2f181c` — `OSLog` `GET /v1/info 200 OK`, port `64290 → 64291`, and 0-prompt same-binary relaunch **PASS**).
 - **Phase 2 (W1–W3) Status:** **W1 COMPLETE (`f2f181c`); W2 + Wireless UX PARTIAL** (remaining physical W2/W4 edge-case & two-MacBook checks grouped with R4).
 - **Phase 3 Implementation Status:** **R1–R3 COMPLETE, Security Gate & Fixtures Verified (`60/60` Automated Tests PASS)** (`1.3.0-phase3-dev` `PID 1818` running; production/release writes & deletes gated via `RemoteFsCoordinator.productionMutationsEnabled == false` until R4 security acceptance); **R4 Physical Acceptance Pending**.
-- **Phase 4 Status:** Safe local notification preparation (`WiFiNotificationCoordinator.swift`) complete; protocol work blocked on missing Master-approved Phase 4 specification.
+- **Phase 4 Status:** **macOS `background_v1` Engine, `256 KiB` Inbox Batching, `shared_storage` Scope & 8-Category Settings COMPLETE (`32/32` Core + `35/35` App = `67/67` Automated Tests PASS; `1.4.0-phase4-dev` `PID 42248` Running)**; physical Phase 4 hardware acceptance awaits Android `background_v1` build and reconnected phone.
 - **Immediate Next Step:** Complete consolidated Phase 2 + Phase 3 physical acceptance against `Infinix X6871` (`0.4.2` `b16d14f`) and both MacBooks before packaging the combined USB + Wi-Fi DMG.
