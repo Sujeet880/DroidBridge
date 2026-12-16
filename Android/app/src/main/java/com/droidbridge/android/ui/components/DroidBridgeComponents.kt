@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.CallMade
+import androidx.compose.material.icons.automirrored.outlined.CallReceived
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Cancel
@@ -55,6 +57,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.droidbridge.android.model.HistoryDateGrouping
 import kotlinx.coroutines.Dispatchers
@@ -390,13 +394,18 @@ fun HistoryRow(
         }
     }
 
-    val (statusIcon, statusColor, statusLabel) = when (record.status) {
-        TransferStatus.COMPLETED -> Triple(Icons.Outlined.CheckCircle, colors.success, "Completed")
-        TransferStatus.FAILED -> Triple(Icons.Outlined.ErrorOutline, colors.error, "Failed")
-        TransferStatus.CANCELLED -> Triple(Icons.Outlined.Cancel, colors.secondaryText, "Cancelled")
-        TransferStatus.PREPARING -> Triple(Icons.Outlined.ArrowUpward, colors.primaryAccent, "Preparing")
-        TransferStatus.CANCELLING -> Triple(Icons.Outlined.Cancel, colors.warning, "Cancelling")
-        TransferStatus.IN_PROGRESS -> Triple(Icons.Outlined.ArrowUpward, colors.primaryAccent, "In progress")
+    val (statusDotColor, statusLabel) = when (record.status) {
+        TransferStatus.COMPLETED -> colors.success to "Completed"
+        TransferStatus.FAILED -> colors.error to "Failed"
+        TransferStatus.CANCELLED -> colors.tertiaryText to "Cancelled"
+        TransferStatus.PREPARING -> colors.warning to "Preparing"
+        TransferStatus.CANCELLING -> colors.warning to "Cancelling"
+        TransferStatus.IN_PROGRESS -> colors.warning to "In progress"
+    }
+    val directionIcon = if (record.direction == TransferDirection.SENT) {
+        Icons.AutoMirrored.Outlined.CallMade
+    } else {
+        Icons.AutoMirrored.Outlined.CallReceived
     }
 
     val rowContent: @Composable () -> Unit = {
@@ -445,40 +454,45 @@ fun HistoryRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "$directionLabel • ${formatFileSize(record.sizeBytes)} • ${record.deviceName}",
-                    style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
-                    color = colors.secondaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End) {
-                if (formattedTimestamp.timeLabel.isNotBlank()) {
-                    Text(
-                        text = formattedTimestamp.timeLabel,
-                        style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
-                        color = colors.tertiaryText,
-                        maxLines = 1,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
-                        imageVector = statusIcon,
-                        contentDescription = statusLabel,
-                        tint = statusColor,
-                        modifier = Modifier.size(14.dp),
+                        imageVector = directionIcon,
+                        contentDescription = directionLabel,
+                        tint = if (record.direction == TransferDirection.SENT) colors.primaryAccent else colors.mutedGold,
+                        modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
+                        text = "${formatFileSize(record.sizeBytes)} • ${record.deviceName}",
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumeralStyle),
+                        color = colors.secondaryText,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (formattedTimestamp.timeLabel.isNotBlank()) {
+                        Text(
+                            text = formattedTimestamp.timeLabel,
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumeralStyle),
+                            color = colors.tertiaryText,
+                            maxLines = 1,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                            .semantics { contentDescription = statusLabel },
                     )
                 }
                 if (onOpenFile != null && record.status == TransferStatus.COMPLETED) {

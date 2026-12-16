@@ -7,7 +7,7 @@ Permanent design reference for all Android screens (`W1`, `W2`, `W3`, `W4`, Phas
 **Simple on the outside. Powerful on the inside.**
 - Neutral midnight-black and graphite Liquid Glass surfaces (`#101115` background, `#1C1E23` surface, `#292D33` elevated surface, `#353B43` glass surface), sage-green primary accents (`#D0DDBA` / `#B8CD97`), crisp alabaster typography (`#F5F5F7`), subtle top-edge specular borders (`#393E46`), muted folder gold (`#D8B66E`), and native system typography.
 - Cached gradient brushes and specular highlights in `LiquidGlassSurface` ensure smooth 60fps scrolling on API 26–37 without expensive continuous backdrop blur over scrolling lists.
-- Equal-height multi-column tiles (`IntrinsicSize.Max` + `fillMaxHeight()` + `minLines = 2`), date-grouped compact glass activity timelines (`Today`, `Yesterday`, localized dates with per-row time and thumbnails), read-only identity rows with focused edit dialogs, and 3-option segmented theme selectors ensure consistent layout across normal and increased font scaling.
+- Equal-height multi-column tiles (`IntrinsicSize.Max` + `fillMaxHeight()` + `minLines = 2`), date-grouped compact glass activity timelines (`Today`, `Yesterday`, localized dates with per-row time, directional icons, subtle status dots with accessibility semantics, and thumbnails), read-only identity rows with focused edit dialogs, and 3-option segmented theme selectors ensure consistent layout across normal and increased font scaling.
 - No Material blue/purple accents, neon colors, decorative clutter, or dynamic wallpaper-driven colors.
 
 ## 2. Color Tokens (`ui/theme/Color.kt`)

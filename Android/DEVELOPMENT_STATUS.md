@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Liquid Glass Production UI Refinement (`0.4.14`, `versionCode = 27` — **Implemented, 57/57 Unit + 25/25 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`) & Visually Verified at 1.0x and 1.3x Font Scaling**)
+- **Current Milestone:** Final History Refinement & Phase 4 Authorization Check (`0.4.15`, `versionCode = 28` — **Implemented, 57/57 Unit + 26/26 API 26/29/37 Instrumentation Tests Passing; Exported Desktop APK Ready; Physical Phone (`Infinix_X6871`) Disconnected After Run — In-Place Install Pending Reconnect; Phase 4 Spec Not Yet Published**)
 - **Protocol Version & Baseline:** `Docs/PROTOCOL.md` v1.0 (`9a1a93d51e200339f1c5929f5fe6badea790cf06`) + `Docs/PHASE_3_PROTOCOL.md` v1.1 (`f8e846b`, PR #2 `OPEN`) + `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 (`edc16b0`, PR #3 `OPEN`)
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -24,6 +24,28 @@
 - **Share Menu & `encodeDefaults` Grant Sync Checkpoint:** `4dfcb45` (`0.4.11`, `versionCode = 24`)
 - **High-Fidelity UX & Grant Sync Mutex Checkpoint:** `6e8cc88` (`0.4.12`, `versionCode = 25`)
 - **Concept 02 Liquid Glass Initial Checkpoint:** `2d4b85f` (`0.4.13`, `versionCode = 26`)
+- **Liquid Glass Production UI Refinement Checkpoint:** `36a8c3c` (`0.4.14`, `versionCode = 27`)
+
+## Final History Refinement & Phase 4 Status (`0.4.15`)
+
+- **Background Disconnection Root Cause & Phase 4 Authorization Status:**
+  - Verified in `DroidBridgeNavGraph.kt` (`ON_STOP` lifecycle observer): switching apps or locking the screen stops `wifiTransferCoordinator.stopForegroundPolling()` and `wifiDeviceRepository.stopDiscovery()`, so `/v1/offers`, `/v1/text/inbox`, and `/v1/fs/android/commands` are not polled while backgrounded or screen-locked.
+  - Checked `origin/main` (`Docs/`), `origin/dev/macos`, and remote branches: no Master Control-approved Phase 4 specification or roadmap has been published yet (and `PR #2` `f8e846b` + `PR #3` `edc16b0` remain `OPEN`). Per governance, no unauthorized Phase 4 background services, wake locks, or invented shared contracts were activated.
+- **Final History Refinement (`DroidBridgeComponents.kt`, `LiquidGlassUiRefinementTest.kt`):**
+  - Replaced repetitive status text inside `HistoryRow` with subtle `8.dp` colored status dots (`success` green for Completed, `tertiaryText` grey for Cancelled, `error` red for Failed, `warning` amber for Preparing/In progress/Cancelling) while preserving complete status text in the detail dialog and in `semantics { contentDescription = statusLabel }`.
+  - Added compact directional icons (`CallMade` for Sent, `CallReceived` for Received) inside every row, including under the `All` filter.
+
+## Automated & Delivery Verification (`0.4.15`)
+
+- `./gradlew assembleDebug testDebugUnitTest lintDebug`: **PASSED** (`57` unit tests, `0` failed, `0` skipped; `0` lint errors).
+- `./gradlew connectedDebugAndroidTest`:
+  - **API 26 (`DroidBridge_API26`):** **PASSED** (`26` tests including `historyRow_showsStatusDotSemanticsAndFullStatusInDetails`, `0` failed, `0` skipped).
+  - **API 29 (`DroidBridge_API29`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+- **Exported & Retained Desktop APKs:**
+  - Latest: `~/Desktop/DroidBridge-Phase3-Test-v0.4.15.apk` (`SHA-256` `112b07e16a6c8d84a7e15911b28d6909aef37e7926fbb5e014b8ce7162ebb5fd`, `versionCode = 28`, `versionName = "0.4.15"`, `minSdk = 26`, `targetSdk = 36`, `apksigner verify` v2 valid)
+  - Previous: `~/Desktop/DroidBridge-Phase3-Test-v0.4.14.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Liquid Glass Production UI Refinement (`0.4.14`)
 

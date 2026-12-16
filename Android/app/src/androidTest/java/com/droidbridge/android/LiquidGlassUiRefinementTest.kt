@@ -130,8 +130,44 @@ class LiquidGlassUiRefinementTest {
         composeRule.onNodeWithText("Yesterday").assertIsDisplayed()
         composeRule.onNodeWithText("10:15 AM").assertIsDisplayed()
         composeRule.onNodeWithText("8:40 PM").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Sent").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Received").assertIsDisplayed()
         composeRule.onNodeWithText("Clear").performClick()
         assertTrue(cleared)
+    }
+
+    @Test
+    fun historyRow_showsStatusDotSemanticsAndFullStatusInDetails() {
+        val records = listOf(
+            TransferRecord(
+                id = "fail-1",
+                fileName = "broken.zip",
+                sizeBytes = 512,
+                deviceId = "mac",
+                deviceName = "MacBook Air",
+                direction = TransferDirection.SENT,
+                status = TransferStatus.FAILED,
+                timestampLabel = "Today, 2:10 PM",
+                errorDetail = "Connection lost",
+                isSimulated = false,
+            ),
+        )
+
+        composeRule.setContent {
+            DroidBridgeTheme(themeMode = ThemeMode.DARK) {
+                HistoryScreen(
+                    records = records,
+                    onClearHistory = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Failed").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Sent").assertIsDisplayed()
+        composeRule.onNodeWithText("Failed").assertDoesNotExist()
+        composeRule.onNodeWithText("broken.zip").performClick()
+        composeRule.onNodeWithText("Status: Failed").assertIsDisplayed()
+        composeRule.onNodeWithText("Connection lost").assertIsDisplayed()
     }
 
     @Test
