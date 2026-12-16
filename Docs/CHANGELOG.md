@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Text Bridge Protocol v1.0 Approved (2026-12-15)
+
+- Approved `Docs/TEXT_BRIDGE_PROTOCOL.md` (v1.0: additive `text_bridge_v1` capability, `POST /v1/text/messages`, `GET /v1/text/inbox`, `POST /v1/text/messages/{messageId}/ack`, 64 KiB UTF-8 limit, 50 pending/pair, 10-minute expiry, ~2s foreground polling, and privacy/no-clipboard-monitoring guarantees).
+- Added `Docs/TEXT_BRIDGE_ROADMAP.md` (TB-1 through TB-3 milestones and acceptance gates).
+- Added `Shared/TEXT_BRIDGE_FIXTURES.json` with deterministic interoperability fixtures.
+
 ### Phase 3 Remote Filesystem Protocol Finalized (2026-12-15)
 
 - Finalized `Docs/PHASE_3_PROTOCOL.md` (Protocol v1.1: in-directory search, cursor expiry, safe rename, `allowDelete`-gated delete with non-empty dir rejection, preview bounds, mutation deduplication, and shared concurrency).
