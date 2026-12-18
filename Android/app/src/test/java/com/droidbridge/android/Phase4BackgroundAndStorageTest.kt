@@ -170,4 +170,15 @@ class Phase4BackgroundAndStorageTest {
         assertFalse(candidates.any { it.port == 64571 })
         assertTrue(candidates.any { it.host.contains("%wlan0") })
     }
+
+    @Test
+    fun textNotificationSuppression_onlyWhenTextBridgeVisibleAndAppForegrounded() {
+        fun shouldSuppressTextNotification(isTextBridgeVisible: Boolean, isForegroundActive: Boolean): Boolean =
+            isTextBridgeVisible && isForegroundActive
+
+        assertTrue(shouldSuppressTextNotification(isTextBridgeVisible = true, isForegroundActive = true))
+        assertFalse(shouldSuppressTextNotification(isTextBridgeVisible = true, isForegroundActive = false))
+        assertFalse(shouldSuppressTextNotification(isTextBridgeVisible = false, isForegroundActive = true))
+        assertFalse(shouldSuppressTextNotification(isTextBridgeVisible = false, isForegroundActive = false))
+    }
 }

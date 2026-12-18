@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Phase 4 Physical Connectivity Recovery Verified (`0.5.2`, `versionCode = 31` — **Live Wi-Fi Auto-Reconnect, 5G+Wi-Fi Coexistence, `2s` Wi-Fi Recovery, `Browse Mac`, `Text Bridge`, & `connectedDevice` FGS Start/Stop Physically Verified on `Infinix_X6871` (`1206931477134931`) Against `Pritam's MacBook Air` (`64682`); 64/64 Unit Tests & Lint Passing**)
+- **Current Milestone:** Phase 4 Background Text Notification Fix & Consolidated Closure Prep (`0.5.3`, `versionCode = 32` — **66/66 Unit Tests on `sideload` & `standard` Flavors + 26/26 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`); Live `Connected` + All 4 Notification Channels Verified; Long-Duration Soak, 20/20/20 Latency & R4 Mutation Runs Pending Interactive MacBook Air Counterpart**)
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -29,6 +29,26 @@
 - **Synchronized `origin/main` Merge:** `8dd19f7` (merging `5cd97ed`)
 - **Phase 4 Initial Implementation Checkpoint:** `6f27139` (`0.5.0`, `versionCode = 29`)
 - **Connectivity Recovery Prep Checkpoint:** `bcef0d5` (`0.5.1`, `versionCode = 30`)
+- **Connectivity Loop Fix & Physical Recovery Checkpoint:** `c9fc325` + `0298da7` (`0.5.2`, `versionCode = 31`)
+
+## Background Text Bridge Notification Fix & Consolidated Verification (`0.5.3`)
+
+- **Confirmed Defect & Fix (`AppContainer.kt`, `Phase4BackgroundAndStorageTest.kt`):**
+  - Previously, `AppContainer` combined `textBridgeRepository.receivedMessages` only with `_isTextBridgeVisible`. When a user stayed on `TextBridgeScreen` and switched to another app or locked the screen (`DisposableEffect` remained active in the NavBackStack), `isTextBridgeVisible` stayed `true`, suppressing incoming Text Bridge notifications in `TransferNotificationManager.syncReceivedTexts(...)` even while DroidBridge was backgrounded.
+  - **Fix:** Combined `textBridgeRepository.receivedMessages`, `_isTextBridgeVisible`, and `connectionSupervisor.isForegroundActive` (`effectivelyVisible = visible && foreground`), so notifications are suppressed **only** when Text Bridge is actively visible in the foreground.
+- **Physical & Automated Verification (`0.5.3`):**
+  - `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest testStandardDebugUnitTest lintSideloadDebug lintStandardDebug`: **PASSED** (`66` unit tests on both `sideload` & `standard`, `0` failed, `0` skipped; `0` lint errors on both flavors).
+  - `./gradlew connectedSideloadDebugAndroidTest`:
+    - **API 26 (`DroidBridge_API26`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+    - **API 29 (`DroidBridge_API29`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+    - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **Physical Phone (`Infinix_X6871`, `1206931477134931`):** Installed `v0.5.3-sideload` (`versionCode = 32`) in place via `adb install -r` preserving all app data; verified live `Connected` to `Pritam's MacBook Air`, `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `MANAGE_EXTERNAL_STORAGE`, and all 4 registered notification channels (`droidbridge_incoming_offers`, `droidbridge_text_bridge`, `droidbridge_connection`, `droidbridge_transfers`) via `dumpsys`.
+  - **Not Executed (Pending Interactive Mac Counterpart):** 5/15/30-min background soak, 20/20/20 text delivery + p95/max latency, 10 background file offers, screen-off transfer SHA-256, 60-min idle battery, Mac sleep/wake, 2-Mac isolation, and R4 remote mutation acceptance (`RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED` remains `false`).
+  - **Exported & Retained Desktop APKs:**
+    - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.3-sideload.apk` (`versionCode = 32`, `versionName = "0.5.3"`, SHA-256 `feee40009b5b11c36269d64dd8e560f1f0e945d1dca80a2189d91f2c376d7e03`, `apksigner verify` v2 valid)
+    - Standard SAF APK: `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `c8588b97118519a68b62dfbba6e352d96a5267b58dd6e8d2b3c6efc306bb6778`)
+    - Previous Desktop: `~/Desktop/DroidBridge-Phase4-Test-v0.5.2-sideload.apk`
+    - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 
 ## Phase 4 Physical Connectivity Recovery Verified (`0.5.2`)
 

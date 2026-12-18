@@ -145,10 +145,11 @@ class AppContainer(context: Context) {
             kotlinx.coroutines.flow.combine(
                 textBridgeRepository.receivedMessages,
                 _isTextBridgeVisible,
-            ) { messages, visible ->
-                messages to visible
-            }.collect { (messages, visible) ->
-                transferNotificationManager.syncReceivedTexts(messages, visible)
+                connectionSupervisor.isForegroundActive,
+            ) { messages, visible, foreground ->
+                messages to (visible && foreground)
+            }.collect { (messages, effectivelyVisible) ->
+                transferNotificationManager.syncReceivedTexts(messages, effectivelyVisible)
             }
         }
     }
