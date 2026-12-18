@@ -125,9 +125,17 @@ class AppContainer(context: Context) {
     var isAppInForeground: Boolean = false
 
     private val _isTextBridgeVisible = MutableStateFlow(false)
+    private val _visibleTextBridgePairId = MutableStateFlow<String?>(null)
 
     fun setTextBridgeVisible(visible: Boolean) {
         _isTextBridgeVisible.value = visible
+        if (!visible) {
+            _visibleTextBridgePairId.value = null
+        }
+    }
+
+    fun setVisibleTextBridgePairId(pairId: String?) {
+        _visibleTextBridgePairId.value = pairId
     }
 
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -147,11 +155,13 @@ class AppContainer(context: Context) {
             kotlinx.coroutines.flow.combine(
                 textBridgeRepository.receivedMessages,
                 _isTextBridgeVisible,
+                _visibleTextBridgePairId,
                 connectionSupervisor.isForegroundActive,
-            ) { messages, visible, foreground ->
-                messages to (visible && foreground)
-            }.collect { (messages, effectivelyVisible) ->
-                transferNotificationManager.syncReceivedTexts(messages, effectivelyVisible)
+            ) { messages, visible, visiblePairId, foreground ->
+                val effectivePairId = if (visible && foreground) visiblePairId else null
+                messages to effectivePairId
+            }.collect { (messages, effectivePairId) ->
+                transferNotificationManager.syncReceivedTexts(messages, effectivePairId)
             }
         }
     }

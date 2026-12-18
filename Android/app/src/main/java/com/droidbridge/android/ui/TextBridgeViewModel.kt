@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 data class TextBridgeUiState(
     val connectedMacs: List<MacDevice> = emptyList(),
     val selectedMacId: String? = null,
+    val selectedPairId: String? = null,
     val draftText: String = "",
     val utf8Bytes: Int = 0,
     val isSending: Boolean = false,
@@ -75,17 +76,24 @@ class TextBridgeViewModel(
         } ?: defaultSelected?.takeIf {
             it.connectionState == DeviceConnectionState.CONNECTED
         }?.id ?: connected.firstOrNull()?.id
+        val resolvedPairId = resolvedMacId?.let { macId ->
+            wifiDeviceRepository.getAuthenticatedPeer(macId)?.pairId
+                ?: wifiDeviceRepository.trustedPeerFor(macId)?.pairId
+        }
+        val filteredSent = filterByPair(sent, resolvedPairId) { it.pairId }
+        val filteredReceived = filterByPair(received, resolvedPairId) { it.pairId }
 
         TextBridgeUiState(
             connectedMacs = connected,
             selectedMacId = resolvedMacId,
+            selectedPairId = resolvedPairId,
             draftText = draft,
             utf8Bytes = TextBridgeValidation.utf8ByteCount(draft),
             isSending = sending,
             errorMessage = error,
             statusBanner = banner,
-            sentMessages = sent,
-            receivedMessages = received,
+            sentMessages = filteredSent,
+            receivedMessages = filteredReceived,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, TextBridgeUiState())
 
@@ -151,11 +159,27 @@ class TextBridgeViewModel(
     }
 
     fun clearAllReceived() {
-        textBridgeRepository.clearAllReceived()
+        val pairId = uiState.value.selectedPairId
+        if (pairId != null) {
+            textBridgeRepository.clearReceivedForPair(pairId)
+        } else {
+            textBridgeRepository.clearAllReceived()
+        }
     }
 
     fun clearFeedback() {
         _errorMessage.value = null
         _statusBanner.value = null
+    }
+
+    companion object {
+        fun <T> filterByPair(
+            items: List<T>,
+            selectedPairId: String?,
+            pairIdSelector: (T) -> String,
+        ): List<T> {
+            if (selectedPairId.isNullOrBlank()) return emptyList()
+            return items.filter { pairIdSelector(it).equals(selectedPairId, ignoreCase = true) }
+        }
     }
 }

@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** **Feature Freeze & Consolidated Integration QA Preparation (`0.5.4`, `versionCode = 33`)** — Synchronized with macOS `334b8bc` (`1.4.0-phase4-test`, build `30`) and `origin/main` `5cd97ed`; **67/67 Unit Tests (`sideload` & `standard`) + 0 Lint Errors + 26/26 API 26/29/37 Instrumentation Tests Passing; `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` Preserved**
+- **Current Milestone:** **Consolidated QA Bug-Fix Batch 01 (`0.5.5`, `versionCode = 34`)** — Fixed `DB-QA-004`/`DB-QA-008` (parallel multi-peer heartbeat/offer/Text Bridge polling, heartbeat recovery on network error, `WAKE_LOCK` + `WifiLock` in `DroidBridgeConnectionService`), `DB-QA-005` (return Home after Home-initiated device selection), and `DB-QA-007` (per-pair Text Bridge conversation filtering, per-pair 20-item RAM cap, and per-pair notification suppression); **68/68 Unit Tests (`sideload` & `standard`) + 0 Lint Errors + 26/26 Physical `Infinix_X6871` (Android 16) Instrumentation Tests Passing; Synchronized with macOS `5e14e9f` (`1.4.0-phase4-qa`, build `31`)**
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -31,6 +31,22 @@
 - **Connectivity Recovery Prep Checkpoint:** `bcef0d5` (`0.5.1`, `versionCode = 30`)
 - **Connectivity Loop Fix & Physical Recovery Checkpoint:** `c9fc325` + `0298da7` (`0.5.2`, `versionCode = 31`)
 - **Background Text Notification Fix Checkpoint:** `16498a9` (`0.5.3`, `versionCode = 32`)
+
+## Consolidated QA Bug-Fix Batch 01 (`0.5.5`)
+
+- **Defects Resolved:**
+  - **`DB-QA-004` & `DB-QA-008` (`ConnectionSupervisor.kt`, `WifiTransferCoordinator.kt`, `DroidBridgeConnectionService.kt`, `AndroidManifest.xml`):**
+    - Parallelized per-peer loops in `ConnectionSupervisor.ensureHeartbeatLoop()` / `triggerImmediateHeartbeatForNewPeers()` and `WifiTransferCoordinator` (`textPollingJob`, `pollNow`), preventing one unreachable/slow Mac from delaying heartbeats or Text Bridge inbox polling for another connected Mac.
+    - Added throttled (`>= 5s` per peer) `verifyTrustedDevice(macId)` recovery in `ConnectionSupervisor.sendSingleHeartbeat` on network/HTTP errors (sleep/wake, IP/port change).
+    - Added `WAKE_LOCK` + `WifiManager.WifiLock` (`WIFI_MODE_FULL_LOW_LATENCY` / `WIFI_MODE_FULL_HIGH_PERF`) and `PARTIAL_WAKE_LOCK` inside `DroidBridgeConnectionService` (`connectedDevice` FGS), released cleanly on `ACTION_STOP` / `onDestroy()`.
+  - **`DB-QA-005` (`DroidBridgeNavGraph.kt`, `TextBridgeTest.kt`):** Added `DeviceSelectionNavigationPolicy` + `returnHomeAfterDeviceSelect` so explicit device selection initiated from `Home` automatically returns to `Home` with the newly selected Mac, while preserving the standalone `Devices` tab workflow.
+  - **`DB-QA-007` (`TextBridgeViewModel.kt`, `TextBridgeRepository.kt`, `AppContainer.kt`, `TransferNotificationManager.kt`):** Filtered `TextBridgeUiState.sentMessages` and `receivedMessages` strictly by `selectedPairId`, changed the 20-message RAM cap in `TextBridgeRepository` to per-`pairId` so switching Macs preserves independent histories, and updated `TransferNotificationManager.syncReceivedTexts(messages, visiblePairId)` so foreground suppression applies only to the currently visible `pairId`.
+- **Automated & Physical Verification (`0.5.5`):**
+  - `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest testStandardDebugUnitTest lintSideloadDebug lintStandardDebug`: **PASSED** (`68` unit tests on both `sideload` & `standard`, `0` failed, `0` skipped; `0` lint errors on both flavors).
+  - `./gradlew connectedSideloadDebugAndroidTest` on physical `Infinix_X6871` (`1206931477134931`, Android 16): **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - Installed `~/Desktop/DroidBridge-Phase4-Test-v0.5.5-sideload.apk` (`versionCode = 34`, SHA-256 `46ce1d64f7c7639d8dee72e1cc31bf632b3dcb4b73ccd06fb5b05d9d315aae85`, `apksigner verify` v2 valid) on `Infinix_X6871` (`1206931477134931`), verified cold launch (`TotalTime: 1326 ms`) and live LAN mDNS discovery of both `Sujit's MacBook Pro` and `Pritam's MacBook Air`.
+  - Standard SAF APK: `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `b5e886b66335ea9e1daa8a5bb2cf01ae795caf3d757b1295dbd2921a5842bd7f`).
+  - Live dual-Mac pairing, 5/15/30m soak, and 20/20/20 Text Bridge latency benchmarks remain **Pending Live Mac Retest**.
 
 ## Consolidated Feature Completion Checkpoint (`0.5.4`)
 

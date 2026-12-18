@@ -138,7 +138,10 @@ class TextBridgeRepository(
                         it.pairId.equals(peer.pairId, ignoreCase = true) &&
                             it.messageId.equals(msg.messageId, ignoreCase = true)
                     }
-                    (listOf(record) + filtered).take(TextBridgeValidation.MAX_IN_MEMORY_HISTORY)
+                    val thisPair = (listOf(record) + filtered.filter { it.pairId.equals(peer.pairId, ignoreCase = true) })
+                        .take(TextBridgeValidation.MAX_IN_MEMORY_HISTORY)
+                    val otherPairs = filtered.filterNot { it.pairId.equals(peer.pairId, ignoreCase = true) }
+                    thisPair + otherPairs
                 }
             }
 
@@ -171,6 +174,12 @@ class TextBridgeRepository(
         _receivedMessages.value = emptyList()
     }
 
+    fun clearReceivedForPair(pairId: String) {
+        _receivedMessages.update { list ->
+            list.filterNot { it.pairId.equals(pairId, ignoreCase = true) }
+        }
+    }
+
     fun clearForPair(pairId: String) {
         val prefix = "${pairId.lowercase()}::"
         synchronized(lock) {
@@ -191,7 +200,10 @@ class TextBridgeRepository(
                 it.pairId.equals(record.pairId, ignoreCase = true) &&
                     it.messageId.equals(record.messageId, ignoreCase = true)
             }
-            (listOf(record) + filtered).take(TextBridgeValidation.MAX_IN_MEMORY_HISTORY)
+            val thisPair = (listOf(record) + filtered.filter { it.pairId.equals(record.pairId, ignoreCase = true) })
+                .take(TextBridgeValidation.MAX_IN_MEMORY_HISTORY)
+            val otherPairs = filtered.filterNot { it.pairId.equals(record.pairId, ignoreCase = true) }
+            thisPair + otherPairs
         }
     }
 }

@@ -48,6 +48,12 @@ class TransferNotificationManager(
         private const val OFFER_ID_BASE = 10_000
         private const val TRANSFER_ID_BASE = 20_000
         private const val TEXT_ID_BASE = 30_000
+
+        fun shouldSuppressNotificationForPair(
+            messagePairId: String,
+            visiblePairId: String?,
+        ): Boolean = !visiblePairId.isNullOrBlank() &&
+            messagePairId.equals(visiblePairId, ignoreCase = true)
     }
 
     fun hasNotificationPermission(): Boolean {
@@ -224,7 +230,7 @@ class TransferNotificationManager(
 
     fun syncReceivedTexts(
         messages: List<ReceivedTextRecord>,
-        isTextBridgeVisible: Boolean,
+        visiblePairId: String?,
     ) {
         val activeKeys = messages.map { "${it.pairId.lowercase()}::${it.messageId.lowercase()}" }.toSet()
         // Remove notifications for deleted, cleared, or pair-revoked messages
@@ -234,19 +240,21 @@ class TransferNotificationManager(
         }
         notifiedTextKeys.retainAll(activeKeys)
 
-        if (isTextBridgeVisible) {
-            // Clear active text alerts when user is already viewing Text Bridge
-            shownTextNotifIds.keys.toList().forEach { key ->
+        if (!visiblePairId.isNullOrBlank()) {
+            // Clear active text alerts only for the currently visible conversation pair
+            val visiblePrefix = "${visiblePairId.lowercase()}::"
+            shownTextNotifIds.keys.filter { it.startsWith(visiblePrefix) }.forEach { key ->
                 shownTextNotifIds.remove(key)?.let { notificationManager?.cancel(it) }
             }
-            notifiedTextKeys.addAll(activeKeys)
-            return
+            messages.filter { it.pairId.equals(visiblePairId, ignoreCase = true) }
+                .forEach { notifiedTextKeys.add("${it.pairId.lowercase()}::${it.messageId.lowercase()}") }
         }
 
         if (!hasNotificationPermission() || notificationManager == null) return
         ensureChannels()
 
         for (record in messages) {
+            if (shouldSuppressNotificationForPair(record.pairId, visiblePairId)) continue
             val key = "${record.pairId.lowercase()}::${record.messageId.lowercase()}"
             if (!notifiedTextKeys.add(key)) continue
             val id = shownTextNotifIds.computeIfAbsent(key) {

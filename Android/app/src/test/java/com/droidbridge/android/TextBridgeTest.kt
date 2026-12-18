@@ -182,8 +182,38 @@ class TextBridgeTest {
             )
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"v":1,"messageId":"$idB","state":"delivered"}"""))
             repo.pollInboxForPeer(peerB)
-            assertEquals(20, repo.receivedMessages.value.size)
+            assertEquals(21, repo.receivedMessages.value.size)
+            assertEquals(20, repo.receivedMessages.value.count { it.pairId == "pair-a" })
+            assertEquals(1, repo.receivedMessages.value.count { it.pairId == "pair-b" })
             assertTrue(repo.receivedMessages.value.any { it.pairId == "pair-b" })
+
+            // Conversation filtering isolates pair-a vs pair-b
+            val convA = com.droidbridge.android.ui.TextBridgeViewModel.filterByPair(
+                repo.receivedMessages.value,
+                "pair-a",
+            ) { it.pairId }
+            val convB = com.droidbridge.android.ui.TextBridgeViewModel.filterByPair(
+                repo.receivedMessages.value,
+                "pair-b",
+            ) { it.pairId }
+            assertEquals(20, convA.size)
+            assertEquals(1, convB.size)
+            assertTrue(convA.all { it.pairId == "pair-a" })
+            assertTrue(convB.all { it.pairId == "pair-b" })
+
+            // Notification suppression applies only to the currently visible pairId
+            assertTrue(
+                com.droidbridge.android.notifications.TransferNotificationManager
+                    .shouldSuppressNotificationForPair("pair-a", "pair-a"),
+            )
+            assertFalse(
+                com.droidbridge.android.notifications.TransferNotificationManager
+                    .shouldSuppressNotificationForPair("pair-b", "pair-a"),
+            )
+            assertFalse(
+                com.droidbridge.android.notifications.TransferNotificationManager
+                    .shouldSuppressNotificationForPair("pair-a", null),
+            )
 
             repo.clearForPair("pair-a")
             assertEquals(1, repo.receivedMessages.value.size)
@@ -195,5 +225,17 @@ class TextBridgeTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun deviceSelectionNavigationPolicy_returnsHomeOnlyWhenInitiatedFromHome() {
+        assertTrue(
+            com.droidbridge.android.ui.navigation.DeviceSelectionNavigationPolicy
+                .shouldReturnHomeAfterSelection(initiatedFromHome = true),
+        )
+        assertFalse(
+            com.droidbridge.android.ui.navigation.DeviceSelectionNavigationPolicy
+                .shouldReturnHomeAfterSelection(initiatedFromHome = false),
+        )
     }
 }

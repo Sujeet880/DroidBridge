@@ -29,6 +29,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -159,8 +162,10 @@ class WifiTransferCoordinator(
                 while (isActive) {
                     val peers = wifiDeviceRepository.getAuthenticatedPeers()
                         .filter { it.supportsTextBridge }
-                    for (peer in peers) {
-                        textBridgeRepository.pollInboxForPeer(peer)
+                    coroutineScope {
+                        peers.map { peer ->
+                            async { textBridgeRepository.pollInboxForPeer(peer) }
+                        }.awaitAll()
                     }
                     delay(currentPollIntervalMs)
                 }
@@ -180,8 +185,10 @@ class WifiTransferCoordinator(
             scope.launch {
                 val peers = wifiDeviceRepository.getAuthenticatedPeers()
                     .filter { it.supportsTextBridge }
-                for (peer in peers) {
-                    textBridgeRepository.pollInboxForPeer(peer)
+                coroutineScope {
+                    peers.map { peer ->
+                        async { textBridgeRepository.pollInboxForPeer(peer) }
+                    }.awaitAll()
                 }
             }
         }

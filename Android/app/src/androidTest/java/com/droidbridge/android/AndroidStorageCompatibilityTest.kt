@@ -109,10 +109,10 @@ class AndroidStorageCompatibilityTest {
             createdAtEpochMs = 1765800000000L,
             receivedAtEpochMs = 1765800001000L,
         )
-        manager.syncReceivedTexts(listOf(msg), isTextBridgeVisible = false)
-        manager.syncReceivedTexts(listOf(msg), isTextBridgeVisible = true)
+        manager.syncReceivedTexts(listOf(msg), visiblePairId = null)
+        manager.syncReceivedTexts(listOf(msg), visiblePairId = "pair-1")
         manager.cancelTextNotification(msg.pairId, msg.messageId)
-        manager.syncReceivedTexts(emptyList(), isTextBridgeVisible = false)
+        manager.syncReceivedTexts(emptyList(), visiblePairId = null)
     }
 
     @Test

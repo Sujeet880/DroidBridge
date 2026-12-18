@@ -18,6 +18,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +78,7 @@ class ConnectionSupervisor(
     val connectionSummary: StateFlow<String> = _connectionSummary.asStateFlow()
 
     private val sessions = ConcurrentHashMap<String, PeerHeartbeatSession>()
+    private val lastHeartbeatReverifyMs = ConcurrentHashMap<String, Long>()
     private val localNetworks = ConcurrentHashMap.newKeySet<Network>()
     @Volatile
     private var isConnectivityRunning = false
@@ -205,11 +209,15 @@ class ConnectionSupervisor(
             val mode = if (_isForegroundActive.value) "foreground" else "background"
             val peers = wifiDeviceRepository.getAuthenticatedPeers()
                 .filter { it.supportsBackgroundV1 }
-            for (peer in peers) {
-                val existing = sessions[peer.pairId.lowercase()]
-                if (existing == null || existing.state != BackgroundLeaseState.CONNECTED) {
-                    sendSingleHeartbeat(peer, mode = mode, receivingEnabled = true)
-                }
+            coroutineScope {
+                peers.map { peer ->
+                    async {
+                        val existing = sessions[peer.pairId.lowercase()]
+                        if (existing == null || existing.state != BackgroundLeaseState.CONNECTED) {
+                            sendSingleHeartbeat(peer, mode = mode, receivingEnabled = true)
+                        }
+                    }
+                }.awaitAll()
             }
             refreshLeaseStates()
         }
@@ -222,8 +230,10 @@ class ConnectionSupervisor(
                 val peers = wifiDeviceRepository.getAuthenticatedPeers()
                     .filter { it.supportsBackgroundV1 }
                 val mode = if (_isForegroundActive.value) "foreground" else "background"
-                for (peer in peers) {
-                    sendSingleHeartbeat(peer, mode = mode, receivingEnabled = true)
+                coroutineScope {
+                    peers.map { peer ->
+                        async { sendSingleHeartbeat(peer, mode = mode, receivingEnabled = true) }
+                    }.awaitAll()
                 }
                 refreshLeaseStates()
                 delay(HEARTBEAT_INTERVAL_MS)
@@ -288,9 +298,23 @@ class ConnectionSupervisor(
                 } else if (result.httpCode == 409) {
                     // Retired or conflicting session (e.g. Mac server restarted) -> rotate sessionId
                     sessions[key] = PeerHeartbeatSession(sessionId = UUID.randomUUID().toString())
+                } else {
+                    scheduleHeartbeatRecovery(peer.macId)
                 }
             }
-            else -> Unit
+            else -> scheduleHeartbeatRecovery(peer.macId)
+        }
+    }
+
+    private fun scheduleHeartbeatRecovery(macId: String) {
+        val key = macId.lowercase()
+        val now = System.currentTimeMillis()
+        val prev = lastHeartbeatReverifyMs[key] ?: 0L
+        if (now - prev >= 5_000L) {
+            lastHeartbeatReverifyMs[key] = now
+            scope.launch {
+                wifiDeviceRepository.verifyTrustedDevice(macId)
+            }
         }
     }
 

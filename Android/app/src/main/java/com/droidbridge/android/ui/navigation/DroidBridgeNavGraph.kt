@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,6 +101,10 @@ sealed class DroidBridgeRoute(
     data object TextBridge : DroidBridgeRoute("text_bridge", "Text Bridge")
 }
 
+object DeviceSelectionNavigationPolicy {
+    fun shouldReturnHomeAfterSelection(initiatedFromHome: Boolean): Boolean = initiatedFromHome
+}
+
 private val bottomDestinations = listOf(
     DroidBridgeRoute.Home,
     DroidBridgeRoute.Devices,
@@ -116,6 +121,7 @@ fun DroidBridgeApp(container: AppContainer) {
     val currentDestination = navBackStackEntry?.destination
     var showHistoryMenu by remember { mutableStateOf(false) }
     var showHistoryClearDialog by remember { mutableStateOf(false) }
+    var returnHomeAfterDeviceSelect by rememberSaveable { mutableStateOf(false) }
     val isSubScreen = currentDestination?.route == DroidBridgeRoute.QrPairing.route ||
         currentDestination?.route?.startsWith("send_files") == true ||
         currentDestination?.route == DroidBridgeRoute.BrowseMac.route ||
@@ -296,7 +302,10 @@ fun DroidBridgeApp(container: AppContainer) {
                                             if (selected) colors.strongAccent.copy(alpha = 0.14f)
                                             else Color.Transparent,
                                         )
-                                        .clickable { navigateTopLevel(destination.route) },
+                                        .clickable {
+                                            returnHomeAfterDeviceSelect = false
+                                            navigateTopLevel(destination.route)
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Column(
@@ -342,7 +351,10 @@ fun DroidBridgeApp(container: AppContainer) {
                             launchSingleTop = true
                         }
                     },
-                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onChangeDevice = {
+                        returnHomeAfterDeviceSelect = true
+                        navigateTopLevel(DroidBridgeRoute.Devices.route)
+                    },
                     onReconnectDevice = { macId -> devicesVm.verifyTrustedDevice(macId) },
                     onCancelTransfer = vm::cancelTransfer,
                     onDismissTransfer = vm::dismissTransfer,
@@ -401,7 +413,10 @@ fun DroidBridgeApp(container: AppContainer) {
                     onRemoveFile = vm::removeFile,
                     onClearFiles = vm::clearFiles,
                     onDismissError = vm::dismissError,
-                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onChangeDevice = {
+                        returnHomeAfterDeviceSelect = true
+                        navigateTopLevel(DroidBridgeRoute.Devices.route)
+                    },
                     onAddDevice = {
                         navController.navigate(DroidBridgeRoute.QrPairing.route) {
                             launchSingleTop = true
@@ -428,7 +443,13 @@ fun DroidBridgeApp(container: AppContainer) {
                             launchSingleTop = true
                         }
                     },
-                    onSelectDevice = vm::selectDevice,
+                    onSelectDevice = { deviceId ->
+                        vm.selectDevice(deviceId)
+                        if (DeviceSelectionNavigationPolicy.shouldReturnHomeAfterSelection(returnHomeAfterDeviceSelect)) {
+                            returnHomeAfterDeviceSelect = false
+                            navigateTopLevel(DroidBridgeRoute.Home.route)
+                        }
+                    },
                     onVerifyDevice = vm::verifyTrustedDevice,
                     onUnpairDevice = vm::unpairDevice,
                     onOpenStorageAccess = {
@@ -464,7 +485,10 @@ fun DroidBridgeApp(container: AppContainer) {
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 BrowseMacScreen(
                     uiState = uiState,
-                    onChangeDevice = { navigateTopLevel(DroidBridgeRoute.Devices.route) },
+                    onChangeDevice = {
+                        returnHomeAfterDeviceSelect = true
+                        navigateTopLevel(DroidBridgeRoute.Devices.route)
+                    },
                     onSwitchDevice = vm::switchDevice,
                     onRefresh = vm::refreshCurrent,
                     onOpenGrant = vm::openGrant,
@@ -512,7 +536,13 @@ fun DroidBridgeApp(container: AppContainer) {
                 val sharedText by container.pendingSharedText.collectAsStateWithLifecycle()
                 DisposableEffect(container) {
                     container.setTextBridgeVisible(true)
-                    onDispose { container.setTextBridgeVisible(false) }
+                    onDispose {
+                        container.setTextBridgeVisible(false)
+                        container.setVisibleTextBridgePairId(null)
+                    }
+                }
+                LaunchedEffect(uiState.selectedPairId) {
+                    container.setVisibleTextBridgePairId(uiState.selectedPairId)
                 }
                 LaunchedEffect(sharedText) {
                     if (sharedText != null) {
