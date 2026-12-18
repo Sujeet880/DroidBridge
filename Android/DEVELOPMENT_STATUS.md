@@ -42,9 +42,18 @@
   - **Background Availability FGS (`DroidBridgeConnectionService`):** **PASS** — Toggling ON started `foregroundId=4101` (`types=0x00000010` `connectedDevice`, ongoing notification with `actions=2`), persisted across 5s in the Android launcher, and stopped cleanly on toggle OFF.
   - **Not Executed:** Interactive Mac-initiated file/text push, Mac app restart, two-Mac switching, and 5/15/30-min background soak (pending counterpart interaction).
 - **Automated Verification (`0.5.2`):**
-  - `./gradlew assembleSideloadDebug testSideloadDebugUnitTest lintSideloadDebug`: **PASSED** (`64` unit tests, `0` failed, `0` skipped; `0` lint errors).
+  - `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest testStandardDebugUnitTest lintSideloadDebug lintStandardDebug`: **PASSED** (`65` unit tests on both `sideload` & `standard` flavors including `resolveReconnectCandidates_skipsStaleLastKnownEndpointWhenMdnsResolved`, `0` failed, `0` skipped; `0` lint errors on both flavors).
+  - `./gradlew connectedSideloadDebugAndroidTest`:
+    - **API 26 (`DroidBridge_API26`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+    - **API 29 (`DroidBridge_API29`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+    - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - **Additional Physical Verification on `Infinix_X6871` (`1206931477134931`):**
+    - Verified persisted `droidbridge_folder_grants.json` & `droidbridge_trusted_peers.enc` across cold restart (`am start -S`).
+    - Verified manual `Reconnect` feedback (`Reconnecting…` -> `Server unavailable` -> `Reconnect`) when Mac server was offline, and confirmed clean bounded exponential backoff (`8s`, `12s`, `19s`, `24s`) in `droidbridge_w1_diag.log` with zero 20ms discovery loops.
+    - Long-duration 5/15/30-min background soak, screen-off receiving, 20/20/20 text latency, 10 background offers, 60-min battery, and R4 remote mutation acceptance remain **NOT TESTED** (pending live macOS `1332993` server on the LAN).
   - **Exported & Retained Desktop APKs:**
-    - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.2-sideload.apk` (`versionCode = 31`, `versionName = "0.5.2"`, `apksigner verify` v2 valid)
+    - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.2-sideload.apk` (`versionCode = 31`, `versionName = "0.5.2"`, SHA-256 `8b0d1f74f10c2ebbf2155c2a3949d2e33afcce770bc4c90b25f1035f184bc726`, `apksigner verify` v2 valid)
+    - Standard SAF APK: `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `58125fd165a4e98ef2042bc95c92d8026a0047cfc2835cabdb732515af442e76`)
     - Previous Desktop: `~/Desktop/DroidBridge-Phase4-Test-v0.5.1-sideload.apk`
     - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
 

@@ -5,6 +5,9 @@ import com.droidbridge.android.data.remotefs.RemoteFsSecurityGate
 import com.droidbridge.android.data.remotefs.SharedStorageAccessPolicy
 import com.droidbridge.android.lifecycle.BackgroundLeaseState
 import com.droidbridge.android.lifecycle.ConnectionSupervisor
+import com.droidbridge.android.network.EndpointCandidate
+import com.droidbridge.android.network.PeerEndpointResolver
+import com.droidbridge.android.network.discovery.DiscoveredMacEndpoint
 import com.droidbridge.android.network.protocol.BackgroundHeartbeatRequestDto
 import com.droidbridge.android.network.protocol.ProtocolJsonParser
 import com.droidbridge.android.network.protocol.ProtocolValidationException
@@ -142,5 +145,29 @@ class Phase4BackgroundAndStorageTest {
         assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, networkAvailable = true))
         assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, networkAvailable = false))
         assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = false, networkAvailable = true))
+    }
+
+    @Test
+    fun resolveReconnectCandidates_skipsStaleLastKnownEndpointWhenMdnsResolved() {
+        val macId = "856603d2-e5ce-478e-9cbb-747bfde08f71"
+        val discovered = listOf(
+            DiscoveredMacEndpoint(
+                serviceName = "Pritam's MacBook Air",
+                macId = macId,
+                displayName = "Pritam's MacBook Air",
+                host = "192.168.31.34",
+                port = 64682,
+                allLocalHosts = listOf("192.168.31.34", "fe80::1473:ded3:a5cd:74ef%wlan0"),
+            ),
+        )
+        val candidates = PeerEndpointResolver.resolveReconnectCandidates(
+            macId = macId,
+            manualEndpoint = null,
+            discoveredEndpoints = discovered,
+            lastKnownEndpoint = EndpointCandidate("fe80::1473:ded3:a5cd:74ef%wlan0", 64571),
+        )
+        assertTrue(candidates.all { it.port == 64682 })
+        assertFalse(candidates.any { it.port == 64571 })
+        assertTrue(candidates.any { it.host.contains("%wlan0") })
     }
 }
