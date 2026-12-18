@@ -267,6 +267,14 @@ class ConnectionSupervisor(
                 } else {
                     BackgroundLeaseState.CONNECTED
                 }
+                if (receivingEnabled &&
+                    (result.data.pendingFileOffers > 0 || result.data.pendingTextMessages > 0)
+                ) {
+                    wifiTransferCoordinator.pollNow(
+                        offers = result.data.pendingFileOffers > 0,
+                        text = result.data.pendingTextMessages > 0,
+                    )
+                }
             }
             is W2ApiResult.Unauthorized -> {
                 sessions.remove(key)

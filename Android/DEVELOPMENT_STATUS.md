@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Phase 4 Background Text Notification Fix & Consolidated Closure Prep (`0.5.3`, `versionCode = 32` — **66/66 Unit Tests on `sideload` & `standard` Flavors + 26/26 API 26/29/37 Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871` (`1206931477134931`); Live `Connected` + All 4 Notification Channels Verified; Long-Duration Soak, 20/20/20 Latency & R4 Mutation Runs Pending Interactive MacBook Air Counterpart**)
+- **Current Milestone:** Consolidated Feature Completion Checkpoint (`0.5.4`, `versionCode = 33` — **67/67 Unit Tests on `sideload` & `standard` Flavors + 0 Lint Errors Passing; `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` Preserved; Consolidated Cross-Platform Physical QA Pending**)
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -30,6 +30,29 @@
 - **Phase 4 Initial Implementation Checkpoint:** `6f27139` (`0.5.0`, `versionCode = 29`)
 - **Connectivity Recovery Prep Checkpoint:** `bcef0d5` (`0.5.1`, `versionCode = 30`)
 - **Connectivity Loop Fix & Physical Recovery Checkpoint:** `c9fc325` + `0298da7` (`0.5.2`, `versionCode = 31`)
+- **Background Text Notification Fix Checkpoint:** `16498a9` (`0.5.3`, `versionCode = 32`)
+
+## Consolidated Feature Completion Checkpoint (`0.5.4`)
+
+- **Remaining Implementation Gaps Resolved:**
+  - **Remote Revocation Cleanup (`WifiDeviceRepository.kt`, `WifiTransferCoordinator.kt`, `AppContainer.kt`):** `markPeerUnauthorized(macId, message)` now invokes `onPairRevoked(record.pairId)` so remote `401`/`403` revocation immediately clears folder grants, cancels active `AndroidRemoteFsRelay` operations, clears Text Bridge messages/notifications, and clears pending incoming file offers/notifications via `WifiTransferCoordinator.clearOffersForPair(pairId)`.
+  - **Heartbeat-Triggered Immediate Poll Dispatch (`ConnectionSupervisor.kt`, `WifiTransferCoordinator.kt`):** `sendSingleHeartbeat` now triggers `wifiTransferCoordinator.pollNow(offers, text)` whenever an accepted `background_v1` heartbeat reports `pendingFileOffers > 0` or `pendingTextMessages > 0`, eliminating up-to-5s background polling wait on pending deliveries.
+  - **Regression Test (`Phase4BackgroundAndStorageTest.kt`):** Added `backgroundHeartbeatResponse_parsesPendingOffersAndTextsForImmediateDispatch`.
+- **Automated Verification (`0.5.4`):**
+  - `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest testStandardDebugUnitTest lintSideloadDebug lintStandardDebug`: **PASSED** (`67` unit tests on both `sideload` & `standard`, `0` failed, `0` skipped; `0` lint errors on both flavors).
+  - API 26 / 29 / 37 instrumentation (`26/26` tests passing per API level) last verified at `0.5.3` (`16498a9`); no manifest, UI, or Android-framework storage changes in `0.5.4`.
+- **Security Gate Status:** `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` remains enforced until consolidated cross-platform security and R4 acceptance pass.
+- **Exported & Retained Desktop APKs:**
+  - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.4-sideload.apk` (`versionCode = 33`, `versionName = "0.5.4"`, SHA-256 `d3c60489e8b32c16d3304f6d7da53163a89adb3613f5d0f2df25682f7a9b0f36`, `apksigner verify` v2 valid)
+  - Standard SAF APK: `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `93a59283b55ee292d956d3354cd1f5a905fc1b2fb216a7a42f79daae85d9d198`)
+  - Previous Desktop: `~/Desktop/DroidBridge-Phase4-Test-v0.5.3-sideload.apk`
+  - Pre-Phase-3 Reference: `~/Desktop/DroidBridge-W3-Test-v0.3.2.apk`
+- **Consolidated Cross-Platform QA Checklist (Pending Interactive Dual-Device Execution):**
+  - **Background & Connectivity (B4):** 5/15/30-min background & screen-lock soak, Mac server restart/sleep-wake recovery, hotspot/router Wi-Fi switching, explicit Stop (`unavailable` heartbeat), 60-min idle battery measurement, and two-Mac isolation.
+  - **Notifications & Text Bridge:** 20 foreground + 20 active-other-app + 20 screen-lock Text Bridge deliveries (100% delivery, zero duplicates, p95 <= 5s, max <= 10s), `Copy Text` / `Open` actions, and notification permission denial/recovery.
+  - **Background File Receiving & W2/W3 Edge Cases:** >= 10 background file offers, notification `Review` / `Accept` / `Decline`, screen-off file transfer with SHA-256 verification, multi-file & document Share Menu, cancellation, collision, and insufficient-storage recovery.
+  - **Phase 3 Remote Filesystem (R4):** Cross-platform browsing, search, pagination, thumbnails, >25 MiB preview confirmation, `shared_storage` vs `selected_folder` isolation, and (once enabled for QA) `upload`, `mkdir`, `rename`, confirmed `delete`, and immediate `401`/`403` revocation cleanup.
+  - **Performance:** Cold-start timing comparison and large-file (`> 4 GiB`) streaming throughput.
 
 ## Background Text Bridge Notification Fix & Consolidated Verification (`0.5.3`)
 

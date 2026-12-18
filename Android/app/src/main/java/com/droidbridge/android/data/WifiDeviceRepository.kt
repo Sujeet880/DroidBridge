@@ -554,6 +554,9 @@ class WifiDeviceRepository(
 
     fun markPeerUnauthorized(macId: String, message: String) {
         _authStatuses.update { it + (macId.lowercase() to (PeerAuthStatus.AUTH_REJECTED to message)) }
+        _trustedRecords.value
+            .firstOrNull { it.macId.equals(macId, ignoreCase = true) }
+            ?.let { onPairRevoked(it.pairId) }
     }
 
     fun markPeerCertMismatch(macId: String, message: String) {

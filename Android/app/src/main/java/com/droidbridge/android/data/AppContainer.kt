@@ -55,6 +55,7 @@ class AppContainer(context: Context) {
     private val pairRevokedLock = Any()
     private var relayRef: AndroidRemoteFsRelay? = null
     private var textRepoRef: com.droidbridge.android.data.textbridge.TextBridgeRepository? = null
+    private var coordinatorRef: WifiTransferCoordinator? = null
 
     val wifiDeviceRepository = WifiDeviceRepository(
         trustedPeerStore = trustedPeerStore,
@@ -69,6 +70,7 @@ class AppContainer(context: Context) {
             }
             relayRef?.cancelOperationsForPair(pairId)
             textRepoRef?.clearForPair(pairId)
+            coordinatorRef?.clearOffersForPair(pairId)
         },
     )
 
@@ -98,7 +100,7 @@ class AppContainer(context: Context) {
         remoteFsRelay = androidRemoteFsRelay,
         textBridgeRepository = textBridgeRepository,
         sharedStreamBudget = sharedStreamBudget,
-    )
+    ).also { coordinatorRef = it }
 
     val remoteBrowseRepository = RemoteBrowseRepository(
         context = appContext,

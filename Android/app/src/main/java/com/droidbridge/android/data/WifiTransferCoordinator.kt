@@ -168,6 +168,25 @@ class WifiTransferCoordinator(
         }
     }
 
+    fun clearOffersForPair(pairId: String) {
+        _pendingOffers.update { list -> list.filterNot { it.pairId.equals(pairId, ignoreCase = true) } }
+    }
+
+    fun pollNow(offers: Boolean = true, text: Boolean = true) {
+        if (offers) {
+            scope.launch { pollOffersOnce() }
+        }
+        if (text && textBridgeRepository != null) {
+            scope.launch {
+                val peers = wifiDeviceRepository.getAuthenticatedPeers()
+                    .filter { it.supportsTextBridge }
+                for (peer in peers) {
+                    textBridgeRepository.pollInboxForPeer(peer)
+                }
+            }
+        }
+    }
+
     fun syncRemoteGrantsNow(pairId: String) {
         val relay = remoteFsRelay ?: return
         val prefix = "${pairId.lowercase()}@"

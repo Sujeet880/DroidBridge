@@ -181,4 +181,24 @@ class Phase4BackgroundAndStorageTest {
         assertFalse(shouldSuppressTextNotification(isTextBridgeVisible = false, isForegroundActive = true))
         assertFalse(shouldSuppressTextNotification(isTextBridgeVisible = false, isForegroundActive = false))
     }
+
+    @Test
+    fun backgroundHeartbeatResponse_parsesPendingOffersAndTextsForImmediateDispatch() {
+        val json = """
+            {
+              "v": 1,
+              "sessionId": "11111111-1111-4111-8111-111111111111",
+              "acceptedSequence": 4,
+              "leaseSeconds": 45,
+              "heartbeatIntervalSeconds": 15,
+              "pendingFileOffers": 2,
+              "pendingTextMessages": 1
+            }
+        """.trimIndent()
+        val parsed = ProtocolJsonParser.parseBackgroundHeartbeatResponse(json)
+        assertEquals(2, parsed.pendingFileOffers)
+        assertEquals(1, parsed.pendingTextMessages)
+        assertEquals(45, parsed.leaseSeconds)
+        assertEquals(15, parsed.heartbeatIntervalSeconds)
+    }
 }
