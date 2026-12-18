@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T09:10:00+05:30",
+  "updatedAt": "2026-12-18T10:15:00+05:30",
   "protocolBaseline": {
     "branch": "main",
     "commit": "5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b",
@@ -15,9 +15,9 @@
   },
   "android": {
     "branch": "dev/android",
-    "sourceCommit": "b28691a",
-    "versionName": "0.5.4",
-    "versionCode": 33,
+    "sourceCommit": "09d27a5",
+    "versionName": "0.5.5",
+    "versionCode": 34,
     "applicationId": "com.droidbridge.android",
     "minSdk": 26,
     "targetSdk": 36,
@@ -27,45 +27,43 @@
     "artifacts": [
       {
         "flavor": "sideload",
-        "filename": "DroidBridge-Phase4-Test-v0.5.4-sideload.apk",
+        "filename": "DroidBridge-Phase4-Test-v0.5.5-sideload.apk",
         "architecture": "universal",
         "signingStatus": "debug-signed (apksigner v2 verified)",
-        "sha256": "d3c60489e8b32c16d3304f6d7da53163a89adb3613f5d0f2df25682f7a9b0f36"
+        "sha256": "46ce1d64f7c7639d8dee72e1cc31bf632b3dcb4b73ccd06fb5b05d9d315aae85"
       },
       {
         "flavor": "standard",
         "filename": "app-standard-debug.apk",
         "architecture": "universal",
-        "signingStatus": "debug-signed",
-        "sha256": "93a59283b55ee292d956d3354cd1f5a905fc1b2fb216a7a42f79daae85d9d198"
+        "signingStatus": "debug-signed (apksigner v2 verified)",
+        "sha256": "b5e886b66335ea9e1daa8a5bb2cf01ae795caf3d757b1295dbd2921a5842bd7f"
       }
     ],
     "automatedVerification": {
-      "unitTestsSideload": "67/67 passed",
-      "unitTestsStandard": "67/67 passed",
+      "unitTestsSideload": "68/68 passed",
+      "unitTestsStandard": "68/68 passed",
       "lintSideload": "0 errors",
       "lintStandard": "0 errors",
-      "instrumentationApi26": "26/26 passed",
-      "instrumentationApi29": "26/26 passed",
-      "instrumentationApi37": "26/26 passed"
+      "instrumentationPhysicalInfinixApi36": "26/26 passed"
     }
   },
   "macOS": {
     "branch": "dev/macos",
-    "sourceCommit": "334b8bc",
-    "versionName": "1.4.0-phase4-test",
-    "buildNumber": 30,
+    "sourceCommit": "5e14e9f",
+    "versionName": "1.4.0-phase4-qa",
+    "buildNumber": 31,
     "bundleId": "com.droidbridge.macos",
     "securityGates": {
       "productionMutationsEnabled": false
     },
     "artifacts": [
       {
-        "channel": "phase4-test",
-        "filename": "DroidBridge-1.4.0-Phase4-Test-arm64.dmg",
+        "channel": "phase4-qa",
+        "filename": "DroidBridge-1.4.0-Phase4-QA-arm64.dmg",
         "architecture": "arm64",
         "signingStatus": "ad-hoc signed (codesign --verify --deep --strict PASS; hdiutil verify VALID)",
-        "sha256": "d898d20c9afbf98770a02fe5719c9f07e4e3657e0ac40939159578baf06c760c"
+        "sha256": "9c527650a87db3146e89ff9fdea85e7a6b721569b35351737e74a9958ef6a674"
       },
       {
         "channel": "stable-usb-preserved",
@@ -78,7 +76,7 @@
       }
     ],
     "automatedVerification": {
-      "coreTests": "32/32 passed",
+      "coreTests": "33/33 passed",
       "appTests": "35/35 passed"
     }
   }

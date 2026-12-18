@@ -1,6 +1,6 @@
 # DroidBridge — Feature Tracker
 
-Tracks implementation and verification status across **macOS** (`dev/macos` `334b8bc`, `1.4.0-phase4-test` build `30`, plus preserved USB `1.0.2` build `3`) and **Android** (`dev/android` `b28691a`, `0.5.4` build `33`) against [MASTER_SPEC.md](MASTER_SPEC.md) and [CONSOLIDATED_QA_PLAN.md](CONSOLIDATED_QA_PLAN.md).
+Tracks implementation and verification status across **macOS** (`dev/macos` `5e14e9f`, `1.4.0-phase4-qa` build `31`, plus preserved USB `1.0.2` build `3`) and **Android** (`dev/android` `09d27a5`, `0.5.5` build `34`) against [MASTER_SPEC.md](MASTER_SPEC.md) and [CONSOLIDATED_QA_PLAN.md](CONSOLIDATED_QA_PLAN.md).
 
 Status legend:
 - `Verified`: Automated + physical acceptance verified on the applicable platform/baseline.
