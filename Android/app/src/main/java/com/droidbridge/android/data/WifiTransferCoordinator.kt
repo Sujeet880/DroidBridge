@@ -29,9 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -102,6 +99,8 @@ class WifiTransferCoordinator(
     private val lastReverifyMs = ConcurrentHashMap<String, Long>()
     private val syncedRelayPeers = ConcurrentHashMap.newKeySet<String>()
     private val grantSyncMutex = Mutex()
+    private val perPeerTextJobs = ConcurrentHashMap<String, Job>()
+    private val immediatePollJobs = ConcurrentHashMap.newKeySet<Job>()
     private var pollingJob: Job? = null
     private var relayPollingJob: Job? = null
     private var textPollingJob: Job? = null
@@ -162,10 +161,24 @@ class WifiTransferCoordinator(
                 while (isActive) {
                     val peers = wifiDeviceRepository.getAuthenticatedPeers()
                         .filter { it.supportsTextBridge }
-                    coroutineScope {
-                        peers.map { peer ->
-                            async { textBridgeRepository.pollInboxForPeer(peer) }
-                        }.awaitAll()
+                    val activeKeys = peers.map { it.pairId.lowercase() }.toSet()
+                    perPeerTextJobs.keys.filter { it !in activeKeys }.forEach { staleKey ->
+                        perPeerTextJobs.remove(staleKey)?.cancel()
+                    }
+                    for (peer in peers) {
+                        val key = peer.pairId.lowercase()
+                        if (perPeerTextJobs[key]?.isActive != true) {
+                            perPeerTextJobs[key] = scope.launch {
+                                while (isActive) {
+                                    val currentPeer = wifiDeviceRepository.getAuthenticatedPeers()
+                                        .firstOrNull { it.pairId.equals(key, ignoreCase = true) && it.supportsTextBridge }
+                                        ?: break
+                                    textBridgeRepository.pollInboxForPeer(currentPeer)
+                                    delay(currentPollIntervalMs)
+                                }
+                                perPeerTextJobs.remove(key)
+                            }
+                        }
                     }
                     delay(currentPollIntervalMs)
                 }
@@ -179,20 +192,26 @@ class WifiTransferCoordinator(
 
     fun pollNow(offers: Boolean = true, text: Boolean = true) {
         if (offers) {
-            scope.launch { pollOffersOnce() }
+            val job = scope.launch { pollOffersOnce() }
+            trackImmediatePollJob(job)
         }
         if (text && textBridgeRepository != null) {
-            scope.launch {
-                val peers = wifiDeviceRepository.getAuthenticatedPeers()
-                    .filter { it.supportsTextBridge }
-                coroutineScope {
-                    peers.map { peer ->
-                        async { textBridgeRepository.pollInboxForPeer(peer) }
-                    }.awaitAll()
-                }
+            val peers = wifiDeviceRepository.getAuthenticatedPeers()
+                .filter { it.supportsTextBridge }
+            for (peer in peers) {
+                val job = scope.launch { textBridgeRepository.pollInboxForPeer(peer) }
+                trackImmediatePollJob(job)
             }
         }
     }
+
+    private fun trackImmediatePollJob(job: Job) {
+        immediatePollJobs.add(job)
+        job.invokeOnCompletion { immediatePollJobs.remove(job) }
+    }
+
+    internal fun activeImmediatePollJobCountForTest(): Int =
+        immediatePollJobs.count { it.isActive }
 
     fun syncRemoteGrantsNow(pairId: String) {
         val relay = remoteFsRelay ?: return
@@ -232,6 +251,10 @@ class WifiTransferCoordinator(
         relayPollingJob = null
         textPollingJob?.cancel()
         textPollingJob = null
+        perPeerTextJobs.values.forEach { it.cancel() }
+        perPeerTextJobs.clear()
+        immediatePollJobs.toList().forEach { it.cancel() }
+        immediatePollJobs.clear()
         syncedRelayPeers.clear()
     }
 

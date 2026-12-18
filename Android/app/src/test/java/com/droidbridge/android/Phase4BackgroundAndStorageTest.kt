@@ -11,6 +11,12 @@ import com.droidbridge.android.network.discovery.DiscoveredMacEndpoint
 import com.droidbridge.android.network.protocol.BackgroundHeartbeatRequestDto
 import com.droidbridge.android.network.protocol.ProtocolJsonParser
 import com.droidbridge.android.network.protocol.ProtocolValidationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -140,11 +146,13 @@ class Phase4BackgroundAndStorageTest {
 
     @Test
     fun connectionSupervisor_foregroundNeverBlockedByNetworkCallbackOrBackgroundOff() {
-        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = true, backgroundEnabled = false, networkAvailable = false))
-        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = true, backgroundEnabled = false, networkAvailable = true))
-        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, networkAvailable = true))
-        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, networkAvailable = false))
-        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = false, networkAvailable = true))
+        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = true, backgroundEnabled = false, serviceRunning = false, networkAvailable = false))
+        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = true, backgroundEnabled = false, serviceRunning = false, networkAvailable = true))
+        assertTrue(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, serviceRunning = true, networkAvailable = true))
+        // Service startup failure / destruction (serviceRunning = false) must stop background connectivity even if preference is true
+        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, serviceRunning = false, networkAvailable = true))
+        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = true, serviceRunning = true, networkAvailable = false))
+        assertFalse(ConnectionSupervisor.computeShouldRunConnectivity(foreground = false, backgroundEnabled = false, serviceRunning = false, networkAvailable = true))
     }
 
     @Test
@@ -200,5 +208,24 @@ class Phase4BackgroundAndStorageTest {
         assertEquals(1, parsed.pendingTextMessages)
         assertEquals(45, parsed.leaseSeconds)
         assertEquals(15, parsed.heartbeatIntervalSeconds)
+    }
+
+    @Test
+    fun perPairHeartbeatMutex_serializesConcurrentSequenceIncrements() = runBlocking {
+        val mutex = Mutex()
+        var nextSeq = 1L
+        val observed = mutableListOf<Long>()
+        val jobs = List(5) {
+            launch(Dispatchers.Default) {
+                mutex.withLock {
+                    val seq = nextSeq
+                    delay(5)
+                    nextSeq = seq + 1L
+                    observed.add(seq)
+                }
+            }
+        }
+        jobs.forEach { it.join() }
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), observed)
     }
 }

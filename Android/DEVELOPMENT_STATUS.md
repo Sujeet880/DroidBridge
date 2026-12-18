@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** **Consolidated QA Bug-Fix Batch 01 (`0.5.5`, `versionCode = 34`)** — Fixed `DB-QA-004`/`DB-QA-008` (parallel multi-peer heartbeat/offer/Text Bridge polling, heartbeat recovery on network error, `WAKE_LOCK` + `WifiLock` in `DroidBridgeConnectionService`), `DB-QA-005` (return Home after Home-initiated device selection), and `DB-QA-007` (per-pair Text Bridge conversation filtering, per-pair 20-item RAM cap, and per-pair notification suppression); **68/68 Unit Tests (`sideload` & `standard`) + 0 Lint Errors + 26/26 Physical `Infinix_X6871` (Android 16) Instrumentation Tests Passing; Synchronized with macOS `5e14e9f` (`1.4.0-phase4-qa`, build `31`)**
+- **Current Milestone:** **Evidence-Led Bug-Fix Batch 02 (`0.5.6`, `versionCode = 35`)** — Fixed Master Control supervisor/service/concurrency findings (`ConnectionSupervisor` confirmed-service-running reconciliation, `onServiceForegroundPromoted()` promotion gate, legitimate foreground recovery of previously enabled Background Availability, per-pair serialized heartbeat `Mutex`, independent per-peer loops without `awaitAll` barriers, `stopPolling()` cancellation of immediate poll jobs, and removal of continuous `WAKE_LOCK`/`WifiLock` retention); **69/69 Unit Tests (`sideload` & `standard`) + 0 Lint Errors + 26/26 Physical `Infinix_X6871` (Android 16) Instrumentation Tests Passing; Installed In-Place on `Infinix_X6871`; Synchronized with macOS `09e0280` (`1.4.0-phase4-qa`, build `32`)**
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -31,6 +31,22 @@
 - **Connectivity Recovery Prep Checkpoint:** `bcef0d5` (`0.5.1`, `versionCode = 30`)
 - **Connectivity Loop Fix & Physical Recovery Checkpoint:** `c9fc325` + `0298da7` (`0.5.2`, `versionCode = 31`)
 - **Background Text Notification Fix Checkpoint:** `16498a9` (`0.5.3`, `versionCode = 32`)
+
+## Evidence-Led Bug-Fix Batch 02 (`0.5.6`)
+
+- **Confirmed Lifecycle & Concurrency Fixes (`ConnectionSupervisor.kt`, `DroidBridgeConnectionService.kt`, `WifiTransferCoordinator.kt`, `AndroidManifest.xml`):**
+  - **Confirmed Service-Running Reconciliation:** `ConnectionSupervisor.computeShouldRunConnectivity(...)` now requires `serviceRunning` (`foreground || (backgroundEnabled && serviceRunning && networkAvailable)`). `_isBackgroundServiceRunning` is set **only** after `startForeground(...)` succeeds (`onServiceForegroundPromoted()`), never before promotion.
+  - **Legitimate Foreground Recovery & Permission/Stop Respect:** `onForegroundChanged(true)` recovers `DroidBridgeConnectionService` if `backgroundAvailabilityEnabled == true` and `hasNotificationPermission == true` (e.g., after an in-place app update), while respecting explicit `Stop`, permission denial, and force-stop.
+  - **Per-Pair Heartbeat Serialization & Independent Peer Loops:** Added per-`pairId` `Mutex` (`pairHeartbeatLocks`) in `sendSingleHeartbeat(...)` to prevent overlapping scheduled/immediate heartbeats, replaced `awaitAll` barriers with independent per-peer `peerHeartbeatJobs` and `perPeerTextJobs`, and tracked `immediatePollJobs` so `stopPolling()` cancels all in-flight immediate polls.
+  - **Removed Continuous Lock Retention:** Removed continuous `PARTIAL_WAKE_LOCK` / `WifiLock` retention from `DroidBridgeConnectionService` and `WAKE_LOCK` from `AndroidManifest.xml`.
+- **Trusted-Pair Recovery Diagnosis (`DB-QA-009` Provisional):**
+  - Physical `Infinix_X6871` diagnostics showed `files/droidbridge_trusted_peers.enc` (402 bytes) had been reset during `connectedSideloadDebugAndroidTest` execution on the physical phone (`10:05`), while `selected_mac_id` remained in `droidbridge_settings.xml`. `TrustedPeerStore` (`AndroidKeyStore` AES-256-GCM) itself preserves pairings across `adb install -r` with the same signing key (`2640ee07`).
+- **Automated & Physical Verification (`0.5.6`):**
+  - `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest testStandardDebugUnitTest lintSideloadDebug lintStandardDebug`: **PASSED** (`69` unit tests on both `sideload` & `standard`, `0` failed, `0` skipped; `0` lint errors on both flavors).
+  - `./gradlew connectedSideloadDebugAndroidTest` on physical `Infinix_X6871` (`1206931477134931`, Android 16): **PASSED** (`26` tests, `0` failed, `0` skipped).
+  - Installed `~/Desktop/DroidBridge-Phase4-Test-v0.5.6-sideload.apk` (`versionCode = 35`, SHA-256 `5b2ae22e8ca712b41bfa7fd6a68761ffee1a8ff8deb2ec27bb241cde2712c250`, `apksigner verify` v2 valid) via `adb install -r`, granted `POST_NOTIFICATIONS`, and verified cold launch (`TotalTime: 1505 ms`).
+  - Standard SAF APK: `Android/app/build/outputs/apk/standard/debug/app-standard-debug.apk` (SHA-256 `a2bcf4d6011030b4183e4c8fc4a7756f538a15d58bd97b49c4f5fdf7360efded`).
+  - **Two-Minute Physical Smoke Gate & Full Soak:** Pending interactive QR re-pairing on `Infinix_X6871` with MacBook Air/Pro.
 
 ## Consolidated QA Bug-Fix Batch 01 (`0.5.5`)
 
