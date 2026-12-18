@@ -1,6 +1,6 @@
 # DroidBridge — Android Development Status
 
-- **Current Milestone:** Consolidated Feature Completion Checkpoint (`0.5.4`, `versionCode = 33` — **67/67 Unit Tests on `sideload` & `standard` Flavors + 0 Lint Errors Passing; `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` Preserved; Consolidated Cross-Platform Physical QA Pending**)
+- **Current Milestone:** **Feature Freeze & Consolidated Integration QA Preparation (`0.5.4`, `versionCode = 33`)** — Synchronized with macOS `334b8bc` (`1.4.0-phase4-test`, build `30`) and `origin/main` `5cd97ed`; **67/67 Unit Tests (`sideload` & `standard`) + 0 Lint Errors + 26/26 API 26/29/37 Instrumentation Tests Passing; `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` Preserved**
 - **Protocol Version & Baseline:** `origin/main` `5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b` (`Docs/PROTOCOL.md` v1.0, `Docs/PHASE_3_PROTOCOL.md` v1.1 [PR #2 merged], `Docs/TEXT_BRIDGE_PROTOCOL.md` v1.0 [PR #3 merged], `Docs/PHASE_4_PROTOCOL.md` v1.0 + `Docs/PHASE_4_ROADMAP.md` + `Docs/UI_UX_DESIGN_SYSTEM.md` + `Docs/STORAGE_AUTHORIZATION.md` + `Shared/BACKGROUND_V1_FIXTURES.json` [PR #4 merged])
 - **Active Branch:** `dev/android`
 - **Accepted Phase 1 Checkpoint:** `1a3568037e7644ec2d44624881ec73962f1dafdd`
@@ -40,7 +40,14 @@
   - **Regression Test (`Phase4BackgroundAndStorageTest.kt`):** Added `backgroundHeartbeatResponse_parsesPendingOffersAndTextsForImmediateDispatch`.
 - **Automated Verification (`0.5.4`):**
   - `./gradlew assembleSideloadDebug assembleStandardDebug testSideloadDebugUnitTest testStandardDebugUnitTest lintSideloadDebug lintStandardDebug`: **PASSED** (`67` unit tests on both `sideload` & `standard`, `0` failed, `0` skipped; `0` lint errors on both flavors).
-  - API 26 / 29 / 37 instrumentation (`26/26` tests passing per API level) last verified at `0.5.3` (`16498a9`); no manifest, UI, or Android-framework storage changes in `0.5.4`.
+  - `./gradlew connectedSideloadDebugAndroidTest` (final-revision `b28691a` / `v0.5.4`):
+    - **API 26 (`DroidBridge_API26`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+    - **API 29 (`DroidBridge_API29`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+    - **API 37 (`Medium_Phone_API_37.0`):** **PASSED** (`26` tests, `0` failed, `0` skipped).
+- **Feature Freeze & Multi-Device QA Preparation:**
+  - Approved feature scope and Concept 02 Liquid Glass UI frozen at `b28691a` (`0.5.4`, `versionCode = 33`), synchronized with macOS `334b8bc` (`1.4.0-phase4-test`, build `30`) and `origin/main` `5cd97ed`.
+  - Install in place across test devices with `adb install -r ~/Desktop/DroidBridge-Phase4-Test-v0.5.4-sideload.apk` (preserves existing trusted pairings, folder grants, settings, and history). Physical `Infinix_X6871` (`1206931477134931`) was not attached during freeze prep; in-place physical install/smoke check remains pending attachment.
+  - **Isolated Mutation Test Data Rule:** Create dedicated disposable test folders (`DroidBridge_QA_Sandbox/`) with synthetic test files for R4 upload/mkdir/rename/delete verification; never run destructive mutation tests against personal folders.
 - **Security Gate Status:** `RemoteFsSecurityGate.REMOTE_MUTATIONS_ENABLED = false` remains enforced until consolidated cross-platform security and R4 acceptance pass.
 - **Exported & Retained Desktop APKs:**
   - Latest (`sideload`): `~/Desktop/DroidBridge-Phase4-Test-v0.5.4-sideload.apk` (`versionCode = 33`, `versionName = "0.5.4"`, SHA-256 `d3c60489e8b32c16d3304f6d7da53163a89adb3613f5d0f2df25682f7a9b0f36`, `apksigner verify` v2 valid)
