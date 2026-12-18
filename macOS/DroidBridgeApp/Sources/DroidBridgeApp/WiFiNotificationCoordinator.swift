@@ -1,94 +1,39 @@
 import AppKit
 import Foundation
+import OSLog
 @preconcurrency import UserNotifications
 
-/// Local macOS notification coordinator for incoming Wi-Fi file offers and Text Bridge messages.
-/// Safely no-ops inside headless test binaries (`swift test`) where `Bundle.main` is not an `.app` bundle.
 @MainActor
-public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCenterDelegate {
-    private var authorizationRequested = false
-    private var delegateInstalled = false
-    private var notifiedTextIDs: [String] = []
+public protocol WiFiNotificationBackend: AnyObject {
+    func installDelegate(_ delegate: UNUserNotificationCenterDelegate)
+    func currentAuthorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization() async -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+    func removeTextNotifications(withPrefix prefix: String)
+}
 
-    public var onOpenTextBridge: ((_ pairId: UUID, _ messageId: UUID) -> Void)?
+@MainActor
+private final class SystemWiFiNotificationBackend: WiFiNotificationBackend {
+    private let center = UNUserNotificationCenter.current()
 
-    public override init() {
-        super.init()
+    func installDelegate(_ delegate: UNUserNotificationCenterDelegate) {
+        center.delegate = delegate
     }
 
-    private var isAppBundle: Bool {
-        Bundle.main.bundleURL.pathExtension.lowercased() == "app"
+    func currentAuthorizationStatus() async -> UNAuthorizationStatus {
+        await center.notificationSettings().authorizationStatus
     }
 
-    private func ensureDelegateAndAuth(_ center: UNUserNotificationCenter) {
-        if !delegateInstalled {
-            delegateInstalled = true
-            center.delegate = self
-        }
-        if !authorizationRequested {
-            authorizationRequested = true
-            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
-        }
+    func requestAuthorization() async -> Bool {
+        (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
-    public func notifyIncomingOfferIfInactive(phoneName: String, fileCount: Int, transferId: UUID) {
-        guard isAppBundle, NSApp != nil, !NSApp.isActive else { return }
-        let center = UNUserNotificationCenter.current()
-        ensureDelegateAndAuth(center)
-        let content = UNMutableNotificationContent()
-        content.title = "Incoming Files from \(phoneName)"
-        content.body = fileCount == 1
-            ? "Open DroidBridge to accept and save 1 file."
-            : "Open DroidBridge to accept and save \(fileCount) files."
-        content.sound = .default
-        let req = UNNotificationRequest(
-            identifier: "wifi-offer-\(transferId.uuidString.lowercased())",
-            content: content,
-            trigger: nil
-        )
-        center.add(req, withCompletionHandler: nil)
+    func add(_ request: UNNotificationRequest) async throws {
+        try await center.add(request)
     }
 
-    public func notifyIncomingTextIfAppropriate(
-        senderName: String,
-        pairId: UUID,
-        messageId: UUID,
-        isTextBridgeVisible: Bool
-    ) {
-        guard isAppBundle, NSApp != nil else { return }
-        guard !NSApp.isActive || !isTextBridgeVisible else { return }
-
-        let dedupeKey = "\(pairId.uuidString.lowercased()):\(messageId.uuidString.lowercased())"
-        guard !notifiedTextIDs.contains(dedupeKey) else { return }
-        notifiedTextIDs.append(dedupeKey)
-        if notifiedTextIDs.count > 100 {
-            notifiedTextIDs.removeFirst(notifiedTextIDs.count - 100)
-        }
-
-        let center = UNUserNotificationCenter.current()
-        ensureDelegateAndAuth(center)
-        let content = UNMutableNotificationContent()
-        content.title = "Text from \(senderName)"
-        // Privacy: never expose private message contents in system notifications by default.
-        content.body = "New text message received"
-        content.sound = .default
-        content.userInfo = [
-            "kind": "text_bridge",
-            "pairId": pairId.uuidString.lowercased(),
-            "messageId": messageId.uuidString.lowercased()
-        ]
-        let req = UNNotificationRequest(
-            identifier: "text-bridge-\(dedupeKey)",
-            content: content,
-            trigger: nil
-        )
-        center.add(req, withCompletionHandler: nil)
-    }
-
-    public func clearTextNotifications(for pairId: UUID? = nil) {
-        guard isAppBundle else { return }
-        let prefix = pairId.map { "text-bridge-\($0.uuidString.lowercased()):" } ?? "text-bridge-"
-        let center = UNUserNotificationCenter.current()
+    func removeTextNotifications(withPrefix prefix: String) {
+        let center = self.center
         center.getDeliveredNotifications { notifications in
             let ids = notifications.map(\.request.identifier).filter { $0.hasPrefix(prefix) }
             if !ids.isEmpty {
@@ -102,11 +47,180 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
             }
         }
     }
+}
+
+/// Local macOS notification coordinator for incoming Wi-Fi file offers and Text Bridge messages.
+/// Safely no-ops inside headless test binaries (`swift test`) unless an explicit backend is injected.
+@MainActor
+public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCenterDelegate {
+    private var authorizationRequested = false
+    private var delegateInstalled = false
+    private var notifiedTextIDs: [String] = []
+    private let backend: WiFiNotificationBackend?
+    private let logger = Logger(subsystem: "com.droidbridge.macos", category: "Notifications")
+
+    public var onOpenTextBridge: ((_ pairId: UUID, _ messageId: UUID) -> Void)?
+
+    public init(backend: WiFiNotificationBackend? = nil) {
+        if let backend {
+            self.backend = backend
+        } else if Bundle.main.bundleURL.pathExtension.lowercased() == "app" {
+            self.backend = SystemWiFiNotificationBackend()
+        } else {
+            self.backend = nil
+        }
+        super.init()
+    }
+
+    public func prepareOnLaunch() {
+        guard let backend else { return }
+        if !delegateInstalled {
+            delegateInstalled = true
+            backend.installDelegate(self)
+        }
+        Task { @MainActor [weak self] in
+            guard let self, let backend = self.backend else { return }
+            let status = await backend.currentAuthorizationStatus()
+            self.logger.notice("Notification authorization status on launch: \(status.rawValue, privacy: .public)")
+            if status == .notDetermined && !self.authorizationRequested {
+                self.authorizationRequested = true
+                let granted = await backend.requestAuthorization()
+                self.logger.notice("Launch notification authorization prompt result: \(granted, privacy: .public)")
+            }
+        }
+    }
+
+    public func notifyIncomingOfferIfInactive(phoneName: String, fileCount: Int, transferId: UUID) {
+        guard backend != nil, NSApp != nil, !NSApp.isActive else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Incoming Files from \(phoneName)"
+        content.body = fileCount == 1
+            ? "Open DroidBridge to accept and save 1 file."
+            : "Open DroidBridge to accept and save \(fileCount) files."
+        content.sound = .default
+        let req = UNNotificationRequest(
+            identifier: "wifi-offer-\(transferId.uuidString.lowercased())",
+            content: content,
+            trigger: nil
+        )
+        Task { @MainActor [weak self] in
+            guard let self, let backend = self.backend else { return }
+            guard await self.ensureAuthorizedForDelivery(backend) else { return }
+            try? await backend.add(req)
+        }
+    }
+
+    public func notifyIncomingTextIfAppropriate(
+        senderName: String,
+        pairId: UUID,
+        messageId: UUID,
+        isTextBridgeVisible: Bool,
+        notifyPreference: Bool = true
+    ) {
+        let isAppActive = NSApp?.isActive ?? false
+        Task { @MainActor [weak self] in
+            _ = await self?.scheduleIncomingTextNotification(
+                senderName: senderName,
+                pairId: pairId,
+                messageId: messageId,
+                isAppActive: isAppActive,
+                isTextBridgeVisible: isTextBridgeVisible,
+                notifyPreference: notifyPreference
+            )
+        }
+    }
+
+    @discardableResult
+    public func scheduleIncomingTextNotification(
+        senderName: String,
+        pairId: UUID,
+        messageId: UUID,
+        isAppActive: Bool,
+        isTextBridgeVisible: Bool,
+        notifyPreference: Bool = true
+    ) async -> Bool {
+        guard let backend else { return false }
+        guard notifyPreference else { return false }
+        guard !isAppActive || !isTextBridgeVisible else { return false }
+
+        if !delegateInstalled {
+            delegateInstalled = true
+            backend.installDelegate(self)
+        }
+
+        let dedupeKey = "\(pairId.uuidString.lowercased()):\(messageId.uuidString.lowercased())"
+        guard !notifiedTextIDs.contains(dedupeKey) else { return false }
+
+        guard await ensureAuthorizedForDelivery(backend) else {
+            logger.notice("Suppressed incoming text notification (pairId=\(pairId.uuidString.lowercased(), privacy: .public)): OS permission not granted.")
+            return false
+        }
+
+        guard !notifiedTextIDs.contains(dedupeKey) else { return false }
+        notifiedTextIDs.append(dedupeKey)
+        if notifiedTextIDs.count > 100 {
+            notifiedTextIDs.removeFirst(notifiedTextIDs.count - 100)
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Text from \(senderName)"
+        // Privacy: never expose private message contents in system notifications.
+        content.body = "New text message received"
+        content.sound = .default
+        content.userInfo = [
+            "kind": "text_bridge",
+            "pairId": pairId.uuidString.lowercased(),
+            "messageId": messageId.uuidString.lowercased()
+        ]
+        let req = UNNotificationRequest(
+            identifier: "text-bridge-\(dedupeKey)",
+            content: content,
+            trigger: nil
+        )
+        do {
+            try await backend.add(req)
+            logger.notice("Scheduled incoming text notification (pairId=\(pairId.uuidString.lowercased(), privacy: .public), active=\(isAppActive, privacy: .public))")
+            return true
+        } catch {
+            logger.notice("Failed to schedule incoming text notification: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    private func ensureAuthorizedForDelivery(_ backend: WiFiNotificationBackend) async -> Bool {
+        let status = await backend.currentAuthorizationStatus()
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            return true
+        case .notDetermined:
+            if !authorizationRequested {
+                authorizationRequested = true
+                return await backend.requestAuthorization()
+            }
+            return false
+        case .denied:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    public func clearTextNotifications(for pairId: UUID? = nil) {
+        if let pairId {
+            let prefix = "\(pairId.uuidString.lowercased()):"
+            notifiedTextIDs.removeAll { $0.hasPrefix(prefix) }
+        } else {
+            notifiedTextIDs.removeAll()
+        }
+        guard let backend else { return }
+        let notifPrefix = pairId.map { "text-bridge-\($0.uuidString.lowercased()):" } ?? "text-bridge-"
+        backend.removeTextNotifications(withPrefix: notifPrefix)
+    }
 
     public func currentAuthorizationSummary() async -> String {
-        guard isAppBundle else { return "Requires App Bundle" }
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        switch settings.authorizationStatus {
+        guard let backend else { return "Requires App Bundle" }
+        let status = await backend.currentAuthorizationStatus()
+        switch status {
         case .authorized, .ephemeral: return "Allowed"
         case .provisional: return "Quiet / Provisional"
         case .denied: return "Denied in System Settings"
@@ -116,9 +230,11 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
     }
 
     public func requestAuthorization() {
-        guard isAppBundle else { return }
+        guard let backend else { return }
         authorizationRequested = true
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        Task { @MainActor in
+            _ = await backend.requestAuthorization()
+        }
     }
 
     public func openSystemNotificationSettings() {

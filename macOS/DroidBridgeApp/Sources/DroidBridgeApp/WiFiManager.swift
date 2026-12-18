@@ -251,6 +251,7 @@ public final class WiFiManager: ObservableObject {
     public func startServicesIfEnabled() async {
         guard isEnabled else { return }
         statusErrorMessage = nil
+        notificationCoordinator.prepareOnLaunch()
 
         do {
             if serverService == nil {
@@ -406,6 +407,9 @@ public final class WiFiManager: ObservableObject {
         guard let pairId, trustedDevices.contains(where: { $0.pairId == pairId }) else {
             return .notPaired
         }
+        if activeWiFiTransfers.contains(where: { $0.pairId == pairId }) {
+            return .connected
+        }
         if let leaseState = serverService?.backgroundSessionCoordinator.state(for: pairId),
            leaseState != .legacy {
             switch leaseState {
@@ -415,9 +419,6 @@ public final class WiFiManager: ObservableObject {
             case .unavailable: return .unavailable
             case .legacy: break
             }
-        }
-        if activeWiFiTransfers.contains(where: { $0.pairId == pairId }) {
-            return .connected
         }
         if let lastAuth = lastAuthenticatedDateByPairId[pairId] {
             let elapsed = Date().timeIntervalSince(lastAuth)

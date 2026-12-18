@@ -620,6 +620,7 @@ public final class WiFiServerService: @unchecked Sendable {
                 pendingFileOffers: pendingOffers,
                 pendingTextMessages: pendingText
             )
+            logger.notice("Heartbeat pairId=\(pairIdStr, privacy: .public) mode=\(req.mode, privacy: .public) seq=\(req.sequence, privacy: .public) status=\(st.code, privacy: .public) offers=\(pendingOffers, privacy: .public) texts=\(pendingText, privacy: .public)")
             return (st, dt, jsonType)
         }
 
@@ -627,6 +628,7 @@ public final class WiFiServerService: @unchecked Sendable {
             let pairIdStr = peer.pairId.uuidString.lowercased()
             stateLock.withLock { authenticatedRequestHandler }?("POST", "/v1/text/messages", pairIdStr)
             let (st, dt) = textBridgeCoordinator.handleSubmitAndroidMessage(pairId: peer.pairId, peerName: peer.name, bodyData: body)
+            logger.notice("Text submit pairId=\(pairIdStr, privacy: .public) status=\(st.code, privacy: .public)")
             return (st, dt, jsonType)
         }
 
