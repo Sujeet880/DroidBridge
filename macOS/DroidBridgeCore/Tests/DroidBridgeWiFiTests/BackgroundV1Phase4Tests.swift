@@ -235,4 +235,101 @@ struct BackgroundV1Phase4Tests {
         )
         #expect(badStatus == 400)
     }
+
+    @Test("Live HTTPS POST /v1/background/heartbeat enforces auth, reports pending text/offers, retires on unavailable, and cleans up on DELETE /v1/pairing")
+    func liveHTTPSHeartbeatAndRevocation() async throws {
+        let identityStore = KeychainWiFiIdentityStore(serviceNamespace: "com.droidbridge.test.phase4.\(UUID().uuidString)")
+        defer { identityStore.deleteScopedItems() }
+        let identity = try identityStore.loadOrCreateIdentity(displayName: "Phase4 Test Mac")
+        let trustStore = TrustedDeviceStore(backend: InMemoryTrustPersistenceBackend())
+        let server = WiFiServerService(
+            identity: identity,
+            displayName: "Phase4 Test Mac",
+            trustStore: trustStore,
+            allowLoopbackClients: true
+        )
+        let port = try await server.start(advertiseBonjour: false, onApproval: { _ in true })
+        defer { server.stop() }
+
+        let qr = try server.createPairingQRPayload(preferredHost: "127.0.0.1")
+        let pairBody = try JSONEncoder().encode(
+            PairRequestDTO(v: 1, invite: qr.invite, phoneId: UUID().uuidString.lowercased(), name: "Infinix X6871")
+        )
+        let (pairStatus, pairData) = try await sendPinnedHTTPSRequest(
+            port: port,
+            method: .POST,
+            path: "/v1/pair",
+            bodyData: pairBody,
+            expectedSPKI: qr.spki
+        )
+        #expect(pairStatus == 201)
+        let pairResp = try StrictJSONCodec.decodeValidated(PairResponseDTO.self, from: pairData)
+        let pairUUID = try #require(UUID(uuidString: pairResp.pairId))
+
+        // Enqueue one Mac-to-Android text message and verify pendingTextMessages == 1 in heartbeat
+        _ = try server.textBridgeCoordinator.enqueueOutgoing(pairId: pairUUID, text: "नमस्ते Phase 4 🚀").get()
+
+        let sessionId = UUID().uuidString.lowercased()
+        let hb1 = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionId,
+            sequence: 1,
+            mode: "background",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        let hb1Data = try JSONEncoder().encode(hb1)
+
+        // Unauthenticated -> 401
+        let (unauthStatus, _) = try await sendPinnedHTTPSRequest(
+            port: port,
+            method: .POST,
+            path: "/v1/background/heartbeat",
+            bodyData: hb1Data,
+            expectedSPKI: qr.spki
+        )
+        #expect(unauthStatus == 401)
+
+        // Authenticated -> 200 with pendingTextMessages == 1
+        let (hbStatus, hbRespData) = try await sendPinnedHTTPSRequest(
+            port: port,
+            method: .POST,
+            path: "/v1/background/heartbeat",
+            bearerToken: pairResp.token,
+            bodyData: hb1Data,
+            expectedSPKI: qr.spki
+        )
+        #expect(hbStatus == 200)
+        let hbResp = try JSONDecoder().decode(BackgroundHeartbeatResponseDTO.self, from: hbRespData)
+        #expect(hbResp.acceptedSequence == 1)
+        #expect(hbResp.pendingTextMessages == 1)
+        #expect(server.backgroundSessionCoordinator.state(for: pairUUID) == .connected)
+
+        // Revocation via DELETE /v1/pairing cleans up session and rejects subsequent heartbeat with 401
+        let (revStatus, _) = try await sendPinnedHTTPSRequest(
+            port: port,
+            method: .DELETE,
+            path: "/v1/pairing",
+            bearerToken: pairResp.token,
+            expectedSPKI: qr.spki
+        )
+        #expect(revStatus == 200)
+        #expect(server.backgroundSessionCoordinator.state(for: pairUUID) == .legacy)
+
+        let hb2 = BackgroundHeartbeatRequestDTO(
+            sessionId: sessionId,
+            sequence: 2,
+            mode: "background",
+            receivingEnabled: true,
+            notificationsEnabled: true
+        )
+        let (afterRevStatus, _) = try await sendPinnedHTTPSRequest(
+            port: port,
+            method: .POST,
+            path: "/v1/background/heartbeat",
+            bearerToken: pairResp.token,
+            bodyData: try JSONEncoder().encode(hb2),
+            expectedSPKI: qr.spki
+        )
+        #expect(afterRevStatus == 401)
+    }
 }

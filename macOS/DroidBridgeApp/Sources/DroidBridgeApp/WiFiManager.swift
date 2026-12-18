@@ -114,6 +114,7 @@ public final class WiFiManager: ObservableObject {
     private var idleExpirationTask: Task<Void, Never>?
     private var reachabilityExpiryTask: Task<Void, Never>?
     private nonisolated(unsafe) var terminationObserver: (any NSObjectProtocol)?
+    private nonisolated(unsafe) var wakeObserver: (any NSObjectProtocol)?
     private var inviteExpiresAt: Date?
     private var approvalDeadline: Date?
     private var queuedIncomingOffers: [IncomingWiFiTransferOffer] = []
@@ -210,11 +211,25 @@ public final class WiFiManager: ObservableObject {
                 self?.stopServices()
             }
         }
+
+        self.wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled else { return }
+                await self.checkConnectionNow()
+            }
+        }
     }
 
     deinit {
         if let terminationObserver {
             NotificationCenter.default.removeObserver(terminationObserver)
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
         countdownTask?.cancel()
         idleExpirationTask?.cancel()
@@ -401,7 +416,7 @@ public final class WiFiManager: ObservableObject {
             case .legacy: break
             }
         }
-        if !activeWiFiTransfers.isEmpty {
+        if activeWiFiTransfers.contains(where: { $0.pairId == pairId }) {
             return .connected
         }
         if let lastAuth = lastAuthenticatedDateByPairId[pairId] {
@@ -423,7 +438,7 @@ public final class WiFiManager: ObservableObject {
            leaseState != .legacy {
             return leaseState == .connected
         }
-        if !activeWiFiTransfers.isEmpty {
+        if activeWiFiTransfers.contains(where: { $0.pairId == pairId }) {
             return true
         }
         if let lastAuth = lastAuthenticatedDateByPairId[pairId], Date().timeIntervalSince(lastAuth) <= window {
