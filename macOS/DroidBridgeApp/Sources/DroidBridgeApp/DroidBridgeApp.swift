@@ -116,6 +116,10 @@ struct DroidBridgeApplication: App {
         Settings {
             SettingsRootWrapper(viewModel: viewModel)
         }
+
+        MenuBarExtra("DroidBridge", systemImage: "arrow.left.arrow.right.circle") {
+            MenuBarStatusView(viewModel: viewModel)
+        }
     }
 
     private var isTextFieldFocused: Bool {
@@ -169,5 +173,56 @@ private struct SettingsRootWrapper: View {
         SettingsView(viewModel: viewModel, isModalSheet: false)
             .environment(\.dbPalette, palette)
             .preferredColorScheme(viewModel.appearancePreference.preferredColorScheme)
+    }
+}
+
+private struct MenuBarStatusView: View {
+    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject private var wifiManager: WiFiManager
+
+    init(viewModel: AppViewModel) {
+        self.viewModel = viewModel
+        self.wifiManager = viewModel.wifiManager
+    }
+
+    var body: some View {
+        Text(statusSummary)
+        if !wifiManager.activeWiFiTransfers.isEmpty || viewModel.transferPhase.isActive {
+            Text("Transfer in progress")
+        }
+        Divider()
+        Button("Open DroidBridge") {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first { $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
+        }
+        Button("Check Connection Now") {
+            Task { await viewModel.checkConnectionNow() }
+        }
+        .disabled(wifiManager.isCheckingConnection)
+        Divider()
+        Button("Quit DroidBridge") {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    private var statusSummary: String {
+        if viewModel.isUSBConnected {
+            return "USB: Connected"
+        }
+        if let peer = wifiManager.trustedDevices.first {
+            switch wifiManager.peerConnectionState(for: peer.pairId) {
+            case .connected:
+                return "\(peer.name): Connected"
+            case .temporarilyUnavailable:
+                return "\(peer.name): Reconnecting…"
+            case .unavailable:
+                return "\(peer.name): Unavailable"
+            case .authRejected:
+                return "\(peer.name): Authentication Rejected"
+            case .disconnected, .notPaired:
+                return "\(peer.name): Offline"
+            }
+        }
+        return wifiManager.isEnabled ? "Wi-Fi: Ready to Pair" : "Disconnected"
     }
 }
