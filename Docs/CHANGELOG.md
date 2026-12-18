@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Consolidated QA Bug-Fix Batch 01 Reconciliation (2026-12-18)
+
+- Updated `Docs/QA_DEFECT_TRACKER.md` with Round 1 findings (`DB-QA-003` through `DB-QA-008`), duplicate root-cause links, and Batch 01 fixes (`Android 0.5.5` `09d27a5` for `DB-QA-004`/`DB-QA-005`/`DB-QA-007`/`DB-QA-008`; `macOS 1.4.0-phase4-qa` `5e14e9f` build `31`).
+- Updated `Shared/QA_ARTIFACT_BASELINE.json` and `Docs/FEATURE_TRACKER.md` to `Android 0.5.5` (build `34`, `09d27a5`) and `macOS 1.4.0-phase4-qa` (build `31`, `5e14e9f`).
+
 ### Consolidated Integration QA Plan & Frozen Artifact Baseline (2026-12-18)
 
 - Added `Docs/CONSOLIDATED_QA_PLAN.md` (QA-1 installation/connectivity, QA-2 core functionality, QA-3 reliability/background/security, isolated mutation sandbox rules, and release gates).
