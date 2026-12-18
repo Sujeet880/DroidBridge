@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-18T09:10:00+05:30",
+  "protocolBaseline": {
+    "branch": "main",
+    "commit": "5cd97ed1dd3156e0c9ba439e2744323eb6a3c33b",
+    "specs": [
+      "Docs/PROTOCOL.md",
+      "Docs/PHASE_3_PROTOCOL.md",
+      "Docs/TEXT_BRIDGE_PROTOCOL.md",
+      "Docs/PHASE_4_PROTOCOL.md",
+      "Docs/STORAGE_AUTHORIZATION.md",
+      "Docs/UI_UX_DESIGN_SYSTEM.md"
+    ]
+  },
+  "android": {
+    "branch": "dev/android",
+    "sourceCommit": "b28691a",
+    "versionName": "0.5.4",
+    "versionCode": 33,
+    "applicationId": "com.droidbridge.android",
+    "minSdk": 26,
+    "targetSdk": 36,
+    "securityGates": {
+      "remoteMutationsEnabled": false
+    },
+    "artifacts": [
+      {
+        "flavor": "sideload",
+        "filename": "DroidBridge-Phase4-Test-v0.5.4-sideload.apk",
+        "architecture": "universal",
+        "signingStatus": "debug-signed (apksigner v2 verified)",
+        "sha256": "d3c60489e8b32c16d3304f6d7da53163a89adb3613f5d0f2df25682f7a9b0f36"
+      },
+      {
+        "flavor": "standard",
+        "filename": "app-standard-debug.apk",
+        "architecture": "universal",
+        "signingStatus": "debug-signed",
+        "sha256": "93a59283b55ee292d956d3354cd1f5a905fc1b2fb216a7a42f79daae85d9d198"
+      }
+    ],
+    "automatedVerification": {
+      "unitTestsSideload": "67/67 passed",
+      "unitTestsStandard": "67/67 passed",
+      "lintSideload": "0 errors",
+      "lintStandard": "0 errors",
+      "instrumentationApi26": "26/26 passed",
+      "instrumentationApi29": "26/26 passed",
+      "instrumentationApi37": "26/26 passed"
+    }
+  },
+  "macOS": {
+    "branch": "dev/macos",
+    "sourceCommit": "334b8bc",
+    "versionName": "1.4.0-phase4-test",
+    "buildNumber": 30,
+    "bundleId": "com.droidbridge.macos",
+    "securityGates": {
+      "productionMutationsEnabled": false
+    },
+    "artifacts": [
+      {
+        "channel": "phase4-test",
+        "filename": "DroidBridge-1.4.0-Phase4-Test-arm64.dmg",
+        "architecture": "arm64",
+        "signingStatus": "ad-hoc signed (codesign --verify --deep --strict PASS; hdiutil verify VALID)",
+        "sha256": "d898d20c9afbf98770a02fe5719c9f07e4e3657e0ac40939159578baf06c760c"
+      },
+      {
+        "channel": "stable-usb-preserved",
+        "filename": "DroidBridge-1.0.2-arm64-USB.dmg",
+        "versionName": "1.0.2",
+        "buildNumber": 3,
+        "architecture": "arm64",
+        "signingStatus": "ad-hoc signed (installed in /Applications/DroidBridge.app)",
+        "sha256": "1117b9610a1f0f3aa7595f26b54c1e93ba5c5c2d2411106b4ea10dfd5310d0d1"
+      }
+    ],
+    "automatedVerification": {
+      "coreTests": "32/32 passed",
+      "appTests": "35/35 passed"
+    }
+  }
+}

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Consolidated Integration QA Plan & Frozen Artifact Baseline (2026-12-18)
+
+- Added `Docs/CONSOLIDATED_QA_PLAN.md` (QA-1 installation/connectivity, QA-2 core functionality, QA-3 reliability/background/security, isolated mutation sandbox rules, and release gates).
+- Added `Shared/QA_ARTIFACT_BASELINE.json` recording frozen testing artifacts (`Android 0.5.4` build `33` `b28691a`, `macOS 1.4.0-phase4-test` build `30` `334b8bc`, preserved `macOS USB 1.0.2` build `3`) and verified SHA-256 hashes.
+- Added `Docs/QA_DEFECT_TRACKER.md` with P0–P3 severity definitions and tracked defects (`DB-QA-001`, `DB-QA-002`).
+- Reconciled `Docs/FEATURE_TRACKER.md` across Phases 1–4, Text Bridge, and security-gated remote mutations.
+
 ### Phase 4 Background Connectivity, Storage Authorization & Design System Approved (2026-12-16)
 
 - Approved `Docs/PHASE_4_PROTOCOL.md` (`background_v1` capability, `POST /v1/background/heartbeat`, 15s heartbeat / 45s lease / 90s offline semantics, monotonic sequence & idempotency rules, background file/text delivery invariants).
