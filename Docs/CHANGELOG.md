@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Evidence-Led QA Bug-Fix Batch 02 Reconciliation (2026-12-18)
+
+- Updated `Docs/QA_DEFECT_TRACKER.md` with Round 2 findings: registered provisional `DB-QA-009` (trusted-pair reset caused by running instrumentation on physical device), updated `DB-QA-004`/`DB-QA-008` (`Android 0.5.6` `6410305`, `macOS` build `32` `09e0280`), and recorded `DB-QA-003`/`DB-QA-006` macOS build `32` fixes.
+- Updated `Shared/QA_ARTIFACT_BASELINE.json` and `Docs/FEATURE_TRACKER.md` to `Android 0.5.6` (build `35`, `6410305`) and `macOS 1.4.0-phase4-qa` (build `32`, `09e0280`).
+
 ### Consolidated QA Bug-Fix Batch 01 Reconciliation (2026-12-18)
 
 - Updated `Docs/QA_DEFECT_TRACKER.md` with Round 1 findings (`DB-QA-003` through `DB-QA-008`), duplicate root-cause links, and Batch 01 fixes (`Android 0.5.5` `09d27a5` for `DB-QA-004`/`DB-QA-005`/`DB-QA-007`/`DB-QA-008`; `macOS 1.4.0-phase4-qa` `5e14e9f` build `31`).
