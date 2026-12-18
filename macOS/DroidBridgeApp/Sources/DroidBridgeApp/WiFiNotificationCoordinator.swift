@@ -53,9 +53,11 @@ private final class SystemWiFiNotificationBackend: WiFiNotificationBackend {
 /// Safely no-ops inside headless test binaries (`swift test`) unless an explicit backend is injected.
 @MainActor
 public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCenterDelegate {
-    private var authorizationRequested = false
+    private var hasCompletedAuthorizationPrompt = false
+    private var inFlightAuthorizationTask: Task<Bool, Never>?
     private var delegateInstalled = false
     private var notifiedTextIDs: [String] = []
+    private var inFlightTextIDs: Set<String> = []
     private let backend: WiFiNotificationBackend?
     private let logger = Logger(subsystem: "com.droidbridge.macos", category: "Notifications")
 
@@ -82,9 +84,8 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
             guard let self, let backend = self.backend else { return }
             let status = await backend.currentAuthorizationStatus()
             self.logger.notice("Notification authorization status on launch: \(status.rawValue, privacy: .public)")
-            if status == .notDetermined && !self.authorizationRequested {
-                self.authorizationRequested = true
-                let granted = await backend.requestAuthorization()
+            if status == .notDetermined {
+                let granted = await self.requestAuthorizationCoalesced(backend)
                 self.logger.notice("Launch notification authorization prompt result: \(granted, privacy: .public)")
             }
         }
@@ -149,7 +150,9 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
         }
 
         let dedupeKey = "\(pairId.uuidString.lowercased()):\(messageId.uuidString.lowercased())"
-        guard !notifiedTextIDs.contains(dedupeKey) else { return false }
+        guard !notifiedTextIDs.contains(dedupeKey), !inFlightTextIDs.contains(dedupeKey) else { return false }
+        inFlightTextIDs.insert(dedupeKey)
+        defer { inFlightTextIDs.remove(dedupeKey) }
 
         guard await ensureAuthorizedForDelivery(backend) else {
             logger.notice("Suppressed incoming text notification (pairId=\(pairId.uuidString.lowercased(), privacy: .public)): OS permission not granted.")
@@ -157,10 +160,6 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
         }
 
         guard !notifiedTextIDs.contains(dedupeKey) else { return false }
-        notifiedTextIDs.append(dedupeKey)
-        if notifiedTextIDs.count > 100 {
-            notifiedTextIDs.removeFirst(notifiedTextIDs.count - 100)
-        }
 
         let content = UNMutableNotificationContent()
         content.title = "Text from \(senderName)"
@@ -179,6 +178,11 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
         )
         do {
             try await backend.add(req)
+            // Commit deduplication only after backend scheduling succeeds so transient failures can retry safely.
+            notifiedTextIDs.append(dedupeKey)
+            if notifiedTextIDs.count > 100 {
+                notifiedTextIDs.removeFirst(notifiedTextIDs.count - 100)
+            }
             logger.notice("Scheduled incoming text notification (pairId=\(pairId.uuidString.lowercased(), privacy: .public), active=\(isAppActive, privacy: .public))")
             return true
         } catch {
@@ -188,16 +192,16 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
     }
 
     private func ensureAuthorizedForDelivery(_ backend: WiFiNotificationBackend) async -> Bool {
+        if let inFlight = inFlightAuthorizationTask {
+            return await inFlight.value
+        }
         let status = await backend.currentAuthorizationStatus()
         switch status {
         case .authorized, .provisional, .ephemeral:
             return true
         case .notDetermined:
-            if !authorizationRequested {
-                authorizationRequested = true
-                return await backend.requestAuthorization()
-            }
-            return false
+            guard !hasCompletedAuthorizationPrompt else { return false }
+            return await requestAuthorizationCoalesced(backend)
         case .denied:
             return false
         @unknown default:
@@ -205,12 +209,28 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
         }
     }
 
+    private func requestAuthorizationCoalesced(_ backend: WiFiNotificationBackend) async -> Bool {
+        if let existing = inFlightAuthorizationTask {
+            return await existing.value
+        }
+        let task = Task<Bool, Never> { @MainActor in
+            let granted = await backend.requestAuthorization()
+            self.hasCompletedAuthorizationPrompt = true
+            self.inFlightAuthorizationTask = nil
+            return granted
+        }
+        inFlightAuthorizationTask = task
+        return await task.value
+    }
+
     public func clearTextNotifications(for pairId: UUID? = nil) {
         if let pairId {
             let prefix = "\(pairId.uuidString.lowercased()):"
             notifiedTextIDs.removeAll { $0.hasPrefix(prefix) }
+            inFlightTextIDs = inFlightTextIDs.filter { !$0.hasPrefix(prefix) }
         } else {
             notifiedTextIDs.removeAll()
+            inFlightTextIDs.removeAll()
         }
         guard let backend else { return }
         let notifPrefix = pairId.map { "text-bridge-\($0.uuidString.lowercased()):" } ?? "text-bridge-"
@@ -231,9 +251,9 @@ public final class WiFiNotificationCoordinator: NSObject, UNUserNotificationCent
 
     public func requestAuthorization() {
         guard let backend else { return }
-        authorizationRequested = true
-        Task { @MainActor in
-            _ = await backend.requestAuthorization()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.requestAuthorizationCoalesced(backend)
         }
     }
 

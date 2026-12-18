@@ -1,9 +1,9 @@
 # DroidBridge — macOS Development Status
 
-- **Current Phase & Milestone:** **QA Bug-Fix Batch 01 Complete (`1.4.0-phase4-qa` Build `32`); Physical Cross-Platform QA Pending (`origin/dev/android` `0abf12b` `0.5.4`)**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`33/33` Core + `37/37` App = `70/70` tests **PASS**).
+- **Current Phase & Milestone:** **Evidence-Led QA Bug-Fix Batch 02 Complete (`1.4.0-phase4-qa` Build `33`, `PID 15123`); Physical Cross-Platform QA Pending (`origin/dev/android` `71c2c99` `0.5.5`)**; **M3-B / USB `1.0.2` Preserved in `/Applications`**. (`34/34` Core + `38/38` App = `72/72` tests **PASS**).
 - **Active Branch:** `dev/macos`
-- **Last Synchronized Protocol Baseline:** `562b13e` (Merge PR #5: `Docs/CONSOLIDATED_QA_PLAN.md`, `Docs/QA_DEFECT_TRACKER.md`, `Shared/QA_ARTIFACT_BASELINE.json`, `Docs/FEATURE_TRACKER.md`, plus `5cd97ed` Phase 4/3/Text Bridge protocols)
-- **Cross-Platform Context:** Verified `origin/dev/android` (`0abf12b`, `0.5.4`, `versionCode = 33`, `67/67` unit + `26/26` API 26/29/37 instrumentation tests passing; synchronized with `562b13e`).
+- **Last Synchronized Protocol Baseline:** `b75641c` (Merge PR #6: Batch 01 QA Defect Reconciliation + `562b13e` QA Plan + `5cd97ed` Phase 4/3/Text Bridge protocols)
+- **Cross-Platform Context:** Verified `origin/dev/android` (`71c2c99`, `0.5.5`, `versionCode = 34`, `68/68` unit + `26/26` physical `Infinix_X6871` instrumentation tests passing; synchronized with `b75641c`).
 
 ---
 
@@ -95,12 +95,11 @@
 - **Prompt 29 Automatic Connection & Reconnect Recovery (`macOS/`):**
   - Diagnosed live `1.4.0-phase4-dev`: `NWListener` (`*:64665`), Bonjour (`_droidbridge._tcp`), and TLS 1.3 `/v1/info` were reachable (`401` unauthenticated), but: (1) `NWPathMonitor` skipped `refreshBonjourAdvertisement()` when Wi-Fi toggled off/on with the same DHCP IP, (2) `BackgroundSessionCoordinator.onSessionUpdated` and the `45s`/`90s` lease-expiry timer were not wired in `WiFiManager`, (3) `AppViewModel.refreshRemote()` fell through to USB-only `connectToDeviceIfAvailable()` in Wi-Fi mode, and (4) `wifiTargetPaneView` lacked a `Check Again` action while the Android pane Refresh button was disabled when offline.
   - Fixed all four defects (`WiFiDiscoveryAndServer.swift`, `WiFiManager.swift`, `AppViewModel.swift`, `ContentView.swift`) plus sanitized `401` request logging; `32/32` Core + `35/35` App = `67/67` automated tests **PASS**.
-- **QA Bug-Fix Batch 01 (`1.4.0-phase4-qa` Build `32`, [QA Report](Docs/Phase4-Consolidated-QA-Report.md)):**
-  - `DB-QA-004` / `DB-QA-008`: Prioritized per-pair active transfers in `WiFiManager.peerConnectionState(for:)`, added sanitized `OSLog` observability on `/v1/background/heartbeat` and `/v1/text/messages`; preserved `15s`/`45s`/`90s` protocol thresholds.
-  - `DB-QA-006`: Added `WiFiNotificationCoordinator.prepareOnLaunch()`, awaited `.notDetermined` authorization before delivery, and added `TextBridgeNotificationQATests` (`70/70` total tests **PASS**).
-  - `DB-QA-007`: Audited and verified strict `pairId` filtering in `TextBridgeStore` & `TextBridgeSheet` with `multiPairConversationIsolation` test.
-  - `DB-QA-003`: Updated DMG `README_QA_BUILD.txt` with `hdiutil verify` + `shasum -a 256` + Privacy & Security `Open Anyway` guidance and Developer ID notarization requirements.
-  - Packaged `~/Desktop/DroidBridge-1.4.0-Phase4-QA-b32-arm64.dmg` (`7.4 MiB`, SHA-256 `3d0536d7ef151aaca5df67d68f923a18709f9e77ac37805901055e1278415a48`, `hdiutil verify` **VALID**); preserved Build `31`, Build `30`, `/Applications/DroidBridge.app` (`1.0.2`), Keychain trust, and `RemoteFsCoordinator.productionMutationsEnabled == false`.
+- **Evidence-Led QA Bug-Fix Batch 02 (`1.4.0-phase4-qa` Build `33`, [QA Report](Docs/Phase4-Consolidated-QA-Report.md)):**
+  - `DB-QA-004` / `DB-QA-008`: Evaluated `background_v1` `leaseState` before `activeWiFiTransfers` so active transfers cannot hide an expired authenticated lease; verified `(pairId, messageId)`-scoped ACK delivery.
+  - `DB-QA-006`: Deferred notification deduplication commit until after `backend.add(req)` succeeds (with `inFlightTextIDs` guard for safe transient retry) and coalesced concurrent startup `requestAuthorization()` via `inFlightAuthorizationTask`.
+  - `DB-QA-009`: Exposed `TrustedDeviceStore.isTrustLoadBlockedByAuthorization`, refused `persistLocked()` overwrite when Keychain load is blocked, added `reloadFromBackendIfNeeded()`, and surfaced clear Keychain authorization prompts in `WiFiManager` (`72/72` total tests **PASS**).
+  - Packaged `~/Desktop/DroidBridge-1.4.0-Phase4-QA-b33-arm64.dmg` (`7.4 MiB`, SHA-256 `d7b55a2caa62a035395ed09eb06c34782505ef9ec4a20fdc8b3093402b630484`, `hdiutil verify` **VALID**); preserved Build `32`, `31`, `30`, `/Applications/DroidBridge.app` (`1.0.2`), Keychain trust, and `RemoteFsCoordinator.productionMutationsEnabled == false`.
 - **Deferred Physical QA Checklist (Consolidated Integration Testing):**
   - Interactive Mac restart test via `DroidBridge-1.4.0-Phase4-Test-arm64.dmg`, Android `0.5.3` Text Bridge background/Home notifications, 5/15/30-min background & screen-lock soak, `>= 20` foreground / `>= 20` other-app / `>= 20` screen-lock text deliveries + `>= 10` background file offers, screen-off transfer SHA-256, 2-Mac switching, R3/R4 mutation security gates (`RemoteFsCoordinator.productionMutationsEnabled == false` until passed), and USB/MTP regression.
 

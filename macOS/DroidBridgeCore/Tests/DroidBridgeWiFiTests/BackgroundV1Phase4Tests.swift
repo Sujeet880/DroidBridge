@@ -332,4 +332,59 @@ struct BackgroundV1Phase4Tests {
         )
         #expect(afterRevStatus == 401)
     }
+
+    @Test("DB-QA-009 & DB-QA-008: TrustedDeviceStore refuses to overwrite trust when Keychain load is blocked, and TextBridge ACK requires matching pairId")
+    func trustLoadBlockProtectionAndPairScopedAck() throws {
+        final class FlakyTrustBackend: TrustPersistenceBackend, @unchecked Sendable {
+            var blockReads = true
+            var storedData: Data?
+            func loadRawData() throws -> Data? {
+                if blockReads {
+                    throw WiFiCryptoError.keychainFailure(errSecAuthFailed, "test auth blocked")
+                }
+                return storedData
+            }
+            func saveRawData(_ data: Data) throws { storedData = data }
+            func deleteAllRawData() throws { storedData = nil }
+        }
+
+        // Seed initial trust
+        let seedBackend = FlakyTrustBackend()
+        seedBackend.blockReads = false
+        let initialStore = TrustedDeviceStore(backend: seedBackend)
+        let original = try initialStore.registerPairedDevice(phoneId: UUID(), name: "Infinix X6871", rawBearerToken: String(repeating: "a", count: 64))
+
+        // Simulate rebuild where Keychain read is temporarily blocked
+        seedBackend.blockReads = true
+        let blockedStore = TrustedDeviceStore(backend: seedBackend)
+        #expect(blockedStore.isTrustLoadBlockedByAuthorization == true)
+        #expect(blockedStore.listTrustedDevices().isEmpty)
+        #expect(throws: WiFiCryptoError.self) {
+            _ = try blockedStore.registerPairedDevice(phoneId: UUID(), name: "Overwrite Attempt", rawBearerToken: String(repeating: "b", count: 64))
+        }
+
+        // Unblock and reload -> original trust record is preserved intact
+        seedBackend.blockReads = false
+        blockedStore.reloadFromBackendIfNeeded()
+        #expect(blockedStore.isTrustLoadBlockedByAuthorization == false)
+        #expect(blockedStore.listTrustedDevices().map(\.pairId) == [original.pairId])
+
+        // Pair-scoped ACK check
+        let textStore = TextBridgeCoordinator()
+        final class DeliveredBox: @unchecked Sendable { var ids: [(UUID, UUID)] = [] }
+        let delivered = DeliveredBox()
+        textStore.onOutgoingDelivered = { pid, mid in delivered.ids.append((pid, mid)) }
+
+        let pairA = UUID()
+        let pairB = UUID()
+        let dto = try textStore.enqueueOutgoing(pairId: pairA, text: "Ping").get()
+        let (wrongStatus, _) = textStore.handleAckMessage(pairId: pairB, messageIdRaw: dto.messageId)
+        #expect(wrongStatus == .notFound)
+        #expect(delivered.ids.isEmpty)
+
+        let (okStatus, _) = textStore.handleAckMessage(pairId: pairA, messageIdRaw: dto.messageId)
+        #expect(okStatus == .ok)
+        #expect(delivered.ids.count == 1)
+        #expect(delivered.ids.first?.0 == pairA)
+    }
 }

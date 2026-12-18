@@ -175,6 +175,29 @@ public final class TrustedDeviceStore: @unchecked Sendable {
         }
     }
 
+    public var isTrustLoadBlockedByAuthorization: Bool {
+        lock.withLock { didFailInitialLoad }
+    }
+
+    public func reloadFromBackendIfNeeded() {
+        lock.withLock {
+            guard didFailInitialLoad else { return }
+            do {
+                if let data = try backend.loadRawData() {
+                    if let decoded = try? JSONDecoder().decode([PairedDeviceRecord].self, from: data) {
+                        cachedRecords = decoded
+                        didFailInitialLoad = false
+                    }
+                } else {
+                    cachedRecords = []
+                    didFailInitialLoad = false
+                }
+            } catch {
+                // Keep didFailInitialLoad = true on Keychain authorization failure.
+            }
+        }
+    }
+
     public func listTrustedDevices() -> [TrustedDeviceSummary] {
         lock.withLock {
             cachedRecords
@@ -246,6 +269,9 @@ public final class TrustedDeviceStore: @unchecked Sendable {
     }
 
     private func persistLocked() throws {
+        if didFailInitialLoad {
+            throw WiFiCryptoError.keychainFailure(errSecAuthFailed, "load trusted devices before writing")
+        }
         let data = try JSONEncoder().encode(cachedRecords)
         try backend.saveRawData(data)
     }

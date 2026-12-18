@@ -7,6 +7,9 @@ import Testing
 private final class MockWiFiNotificationBackend: WiFiNotificationBackend {
     var status: UNAuthorizationStatus = .authorized
     var requestGrantResult = true
+    var requestAuthDelayNanoseconds: UInt64 = 0
+    var requestAuthCallCount = 0
+    var shouldFailNextAdd = false
     var delegateInstalled = false
     var scheduledRequests: [UNNotificationRequest] = []
     var clearedPrefixes: [String] = []
@@ -20,10 +23,22 @@ private final class MockWiFiNotificationBackend: WiFiNotificationBackend {
     }
 
     func requestAuthorization() async -> Bool {
-        requestGrantResult
+        requestAuthCallCount += 1
+        if requestAuthDelayNanoseconds > 0 {
+            try? await Task.sleep(nanoseconds: requestAuthDelayNanoseconds)
+        }
+        if requestGrantResult {
+            status = .authorized
+        } else {
+            status = .denied
+        }
+        return requestGrantResult
     }
 
     func add(_ request: UNNotificationRequest) async throws {
+        if shouldFailNextAdd {
+            throw NSError(domain: "TestNotificationError", code: 1)
+        }
         scheduledRequests.append(request)
     }
 
@@ -164,5 +179,64 @@ struct TextBridgeNotificationQATests {
         store.clearMessages(for: pairA)
         #expect(store.messages(for: pairA).isEmpty)
         #expect(store.messages(for: pairB).map(\.text) == ["Reply B", "Hello Phone B"])
+    }
+
+    @Test("DB-QA-006: transient scheduling failure allows retry, and concurrent startup authorization requests coalesce cleanly")
+    @MainActor
+    func retryAfterFailureAndConcurrentAuthCoalescing() async {
+        let backend = MockWiFiNotificationBackend()
+        backend.status = .notDetermined
+        backend.requestGrantResult = true
+        backend.requestAuthDelayNanoseconds = 30_000_000
+        let coordinator = WiFiNotificationCoordinator(backend: backend)
+
+        let pairId = UUID()
+        let msgRetry = UUID()
+        let msgConcurrent = UUID()
+
+        // Launch preparation + two concurrent notifications while .notDetermined -> only 1 OS prompt
+        coordinator.prepareOnLaunch()
+        backend.shouldFailNextAdd = true
+        async let first = coordinator.scheduleIncomingTextNotification(
+            senderName: "Infinix X6871",
+            pairId: pairId,
+            messageId: msgRetry,
+            isAppActive: false,
+            isTextBridgeVisible: false
+        )
+        async let second = coordinator.scheduleIncomingTextNotification(
+            senderName: "Infinix X6871",
+            pairId: pairId,
+            messageId: msgConcurrent,
+            isAppActive: false,
+            isTextBridgeVisible: false
+        )
+        let (firstResult, secondResult) = await (first, second)
+        #expect(backend.requestAuthCallCount == 1)
+        #expect(firstResult == false)
+        #expect(secondResult == false)
+        #expect(backend.scheduledRequests.isEmpty)
+
+        // Retry after transient failure -> succeeds once, then deduplicates
+        backend.shouldFailNextAdd = false
+        let retryResult = await coordinator.scheduleIncomingTextNotification(
+            senderName: "Infinix X6871",
+            pairId: pairId,
+            messageId: msgRetry,
+            isAppActive: false,
+            isTextBridgeVisible: false
+        )
+        #expect(retryResult == true)
+        #expect(backend.scheduledRequests.count == 1)
+
+        let dupAfterRetry = await coordinator.scheduleIncomingTextNotification(
+            senderName: "Infinix X6871",
+            pairId: pairId,
+            messageId: msgRetry,
+            isAppActive: false,
+            isTextBridgeVisible: false
+        )
+        #expect(dupAfterRetry == false)
+        #expect(backend.scheduledRequests.count == 1)
     }
 }
